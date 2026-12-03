@@ -1,0 +1,135 @@
+package com.watchparty.app
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+
+sealed interface Screen {
+    object Home : Screen
+    data class Room(val code: String, val name: String) : Screen
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences("watchparty", 0)
+
+    private val _screen = MutableStateFlow<Screen>(Screen.Home)
+    val screen: StateFlow<Screen> = _screen.asStateFlow()
+
+    private val _peers = MutableStateFlow<List<Peer>>(emptyList())
+    val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<ChatMsg>>(emptyList())
+    val messages: StateFlow<List<ChatMsg>> = _messages.asStateFlow()
+
+    private val _connection = MutableStateFlow("Offline")
+    val connection: StateFlow<String> = _connection.asStateFlow()
+
+    private val _currentVideoId = MutableStateFlow("")
+    val currentVideoId: StateFlow<String> = _currentVideoId.asStateFlow()
+
+    val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
+    val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    private var client: RoomClient? = null
+
+    val clientId: String = prefs.getString("clientId", null) ?: UUID.randomUUID().toString().also {
+        prefs.edit().putString("clientId", it).apply()
+    }
+
+    var savedName: String
+        get() = prefs.getString("name", "") ?: ""
+        set(value) {
+            prefs.edit().putString("name", value).apply()
+        }
+
+    fun createRoom(name: String): String {
+        val code = generateCode()
+        joinRoom(code, name)
+        return code
+    }
+
+    fun joinRoom(code: String, name: String) {
+        val cleanCode = code.trim().uppercase()
+        val cleanName = name.trim().ifBlank { "Guest" }
+        savedName = cleanName
+
+        stopClient()
+        _messages.value = emptyList()
+        _peers.value = emptyList()
+        _currentVideoId.value = ""
+        _connection.value = "Connecting…"
+
+        val c = RoomClient(
+            roomCode = cleanCode,
+            clientId = clientId,
+            displayName = cleanName,
+            onPeers = { _peers.value = it },
+            onChat = { msg -> _messages.value = (_messages.value + msg).takeLast(300) },
+            onPlayer = { cmd ->
+                if (cmd is PlayerCmd.Load) _currentVideoId.value = cmd.videoId
+                playerCmd.tryEmit(cmd)
+            },
+            onStatus = { _connection.value = it },
+            onPeerJoined = { peerJoined.tryEmit(it) },
+        )
+        client = c
+        c.start()
+
+        _screen.value = Screen.Room(cleanCode, cleanName)
+    }
+
+    fun leaveRoom() {
+        stopClient()
+        _screen.value = Screen.Home
+        _peers.value = emptyList()
+        _messages.value = emptyList()
+        _currentVideoId.value = ""
+        _connection.value = "Offline"
+    }
+
+    fun sendChat(text: String) {
+        if (text.isNotBlank()) client?.sendChat(text)
+    }
+
+    fun loadVideo(videoId: String) {
+        if (videoId.isBlank()) return
+        _currentVideoId.value = videoId
+        client?.sendLoad(videoId)
+    }
+
+    fun sendPlay(t: Double) {
+        client?.sendPlay(t)
+    }
+
+    fun sendPause(t: Double) {
+        client?.sendPause(t)
+    }
+
+    fun sendSeek(t: Double) {
+        client?.sendSeek(t)
+    }
+
+    fun sendState(videoId: String, t: Double, playing: Boolean) {
+        client?.sendState(videoId, t, playing)
+    }
+
+    private fun stopClient() {
+        client?.stop()
+        client = null
+    }
+
+    override fun onCleared() {
+        stopClient()
+        super.onCleared()
+    }
+
+    private fun generateCode(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        return (1..6).map { alphabet.random() }.joinToString("")
+    }
+}
