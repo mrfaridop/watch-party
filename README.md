@@ -18,7 +18,7 @@ no HTML UI. Inspired by Teleparty's hybrid playback model, rebuilt from scratch.
 |---|---|
 | UI | Jetpack Compose (Material 3), fully native |
 | Video | One `WebView` running the real YouTube web player |
-| Sync / chat / presence | Public MQTT broker (`broker.emqx.io`, fallback `broker.hivemq.com`) |
+| Sync / chat / presence | Public MQTT broker, chosen deterministically from the room code (`broker.emqx.io` or `broker.hivemq.com`) |
 | MQTT client | `MqttMini` — a tiny hand-written MQTT 3.1.1 client, no third-party dependency |
 | Transport topics | `watchparty/v1/<ROOM>/ev` and `watchparty/v1/<ROOM>/p/<clientId>` |
 
@@ -35,15 +35,25 @@ and controls are 100% Compose. There is no bundled HTML web app.
 Every player action carries a timestamp and the current video position:
 
 ```
+{"type":"load","vid":"dQw4w9WgXcQ"}
 {"type":"play","t":42.3,"ts":…}
 {"type":"pause","t":42.3,"ts":…}
 {"type":"seek","t":90.0,"ts":…}
+{"type":"state","vid":"…","t":42.3,"playing":true}   // heartbeat
 ```
 
-Receivers apply the command and suppress their own echo for 1.5 s. While
-playing, each side compares its position with the sender's projected position
-and corrects drift above 2.5 s. The latest action wins, so either person can
-control playback.
+- Events fired before MQTT finishes connecting are kept in an outbox and
+  flushed on CONNACK.
+- A phone that joins sends `syncreq`; the other side resends the video,
+  position and play/pause state three times.
+- The peer that performed the last action is the **leader** and broadcasts a
+  `state` heartbeat every 2.5 s. Receivers apply commands and suppress their
+  own echo for 1.5 s; drift above 2.5 s is corrected. Either person can take
+  control by pressing Play/Pause/Seek.
+- A play/pause/seek is retried for up to 40 s until the YouTube `<video>` is
+  genuinely ready, so a slow embed or watch-page fallback cannot swallow it.
+- If the leader is silent for 8 s (offline or simultaneous action), the other
+  peer takes over.
 
 ## Build
 
