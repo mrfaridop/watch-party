@@ -5,26 +5,47 @@ import android.content.Context
 import android.graphics.Color
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
 import org.json.JSONTokener
 
-/** YouTube embed URL. The web player solves BotGuard/403 for every video. */
+/** YouTube embed URL. `origin`/`widget_referrer` are required since the 2025 referer change. */
 fun embedUrl(videoId: String): String =
     "https://www.youtube.com/embed/$videoId" +
-        "?autoplay=0&playsinline=1&rel=0&modestbranding=1&controls=1&fs=1&enablejsapi=1"
+        "?autoplay=0&playsinline=1&rel=0&modestbranding=1&controls=1&fs=1&enablejsapi=1" +
+        "&origin=https%3A%2F%2Fwww.youtube.com" +
+        "&widget_referrer=https%3A%2F%2Fwww.youtube.com"
+
+fun watchUrl(videoId: String): String = "https://m.youtube.com/watch?v=$videoId"
 
 /**
  * Native wrapper around a single YouTube WebView.
  *
- * The real YouTube web player runs inside the WebView (exactly the hybrid
- * approach Teleparty uses) so blocked / BotGuard videos still play. Compose
- * draws the surrounding UI and the player is controlled through injected JS.
+ * The real YouTube web player runs inside the WebView (Teleparty's hybrid
+ * model) so BotGuard / 403 videos still play.
+ *
+ * Since late 2025 YouTube rejects embedded players that arrive without a valid
+ * Referer/Origin (error 153). We therefore:
+ *   1. load the embed with a youtube.com Referer + origin params, and
+ *   2. automatically fall back to the full m.youtube.com watch page if the
+ *      embed reports 153/150/101 or never creates a <video> element.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class YoutubePlayerView(context: Context) {
+
+    private var loaded = ""
+    private var videoId = ""
+    private var usingWatchPage = false
+
+    private val errorCheck = object : Runnable {
+        override fun run() {
+            if (usingWatchPage || videoId.isBlank()) return
+            checkEmbedError(0)
+        }
+    }
 
     val webView: WebView = WebView(context).apply {
         setBackgroundColor(Color.BLACK)
@@ -37,10 +58,10 @@ class YoutubePlayerView(context: Context) {
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.allowFileAccess = false
-        settings.allowContentAccess = false
+        settings.allowContentAccess = true
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.userAgentString =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 " +
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
         try {
@@ -51,20 +72,77 @@ class YoutubePlayerView(context: Context) {
 
         webChromeClient = WebChromeClient()
         webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                return !isAllowedUrl(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                view?.evaluateJavascript(UNMUTE_JS, null)
+                if (usingWatchPage) {
+                    view?.evaluateJavascript(WATCH_INJECT_JS, null)
+                } else {
+                    view?.evaluateJavascript(UNMUTE_JS, null)
+                }
             }
         }
     }
 
-    private var loaded = ""
+    fun load(id: String) {
+        if (id.isBlank() || id == loaded) return
+        loaded = id
+        videoId = id
+        usingWatchPage = false
+        webView.removeCallbacks(errorCheck)
+        loadEmbed()
+        webView.postDelayed(errorCheck, 4_500L)
+    }
 
-    fun load(videoId: String) {
-        if (videoId.isBlank() || videoId == loaded) return
-        loaded = videoId
+    private fun loadEmbed() {
+        val url = embedUrl(videoId)
         try {
-            webView.loadUrl(embedUrl(videoId))
+            webView.loadUrl(url, mapOf("Referer" to "https://www.youtube.com/"))
+        } catch (_: Throwable) {
+            try {
+                webView.loadUrl(url)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun loadWatchPage() {
+        if (usingWatchPage) return
+        usingWatchPage = true
+        webView.removeCallbacks(errorCheck)
+        try {
+            webView.loadUrl(watchUrl(videoId), mapOf("Referer" to "https://www.youtube.com/"))
+        } catch (_: Throwable) {
+            try {
+                webView.loadUrl(watchUrl(videoId))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun checkEmbedError(attempt: Int) {
+        if (usingWatchPage || videoId.isBlank()) return
+        try {
+            webView.evaluateJavascript(ERROR_JS) { raw ->
+                if (usingWatchPage || videoId.isBlank()) return@evaluateJavascript
+                val o = parseJson(raw) ?: return@evaluateJavascript
+                if (o.optBoolean("err", false)) {
+                    loadWatchPage()
+                } else if (!o.optBoolean("hasVideo", false)) {
+                    if (attempt < 2) {
+                        webView.postDelayed({ checkEmbedError(attempt + 1) }, 3_500L)
+                    } else {
+                        loadWatchPage()
+                    }
+                }
+            }
         } catch (_: Throwable) {
         }
     }
@@ -79,9 +157,9 @@ class YoutubePlayerView(context: Context) {
     fun seek(t: Double) = runWhenReady("v.currentTime=" + t + ";")
 
     /**
-     * Runs [action] as soon as a <video> element exists. YouTube's embed takes
-     * a moment to create the element, so a play/pause command that arrives
-     * right after a load must wait instead of being dropped.
+     * Runs [action] as soon as a <video> element exists. YouTube's player takes
+     * a moment to create the element, so a command that arrives right after a
+     * load (or the watch-page fallback) must wait instead of being dropped.
      */
     private fun runWhenReady(action: String) {
         val script = "(function(){var run=function(){var v=document.querySelector('video');" +
@@ -94,21 +172,16 @@ class YoutubePlayerView(context: Context) {
     fun readState(cb: (time: Double, duration: Double, paused: Boolean) -> Unit) {
         try {
             webView.evaluateJavascript(STATE_JS) { raw ->
-                try {
-                    if (raw == null || raw == "null") return@evaluateJavascript
-                    val parsed = JSONTokener(raw).nextValue()
-                    val text = if (parsed is String) parsed else raw
-                    val o = JSONObject(text)
-                    if (o.has("no")) return@evaluateJavascript
-                    cb(o.optDouble("t", 0.0), o.optDouble("d", 0.0), o.optBoolean("p", true))
-                } catch (_: Throwable) {
-                }
+                val o = parseJson(raw) ?: return@evaluateJavascript
+                if (o.has("no")) return@evaluateJavascript
+                cb(o.optDouble("t", 0.0), o.optDouble("d", 0.0), o.optBoolean("p", true))
             }
         } catch (_: Throwable) {
         }
     }
 
     fun destroy() {
+        webView.removeCallbacks(errorCheck)
         try {
             webView.loadUrl("about:blank")
         } catch (_: Throwable) {
@@ -123,6 +196,17 @@ class YoutubePlayerView(context: Context) {
         }
     }
 
+    private fun parseJson(raw: String?): JSONObject? {
+        if (raw == null || raw == "null") return null
+        return try {
+            val parsed = JSONTokener(raw).nextValue()
+            val text = if (parsed is String) parsed else raw
+            JSONObject(text)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun js(code: String) {
         try {
             webView.evaluateJavascript(code, null)
@@ -131,15 +215,47 @@ class YoutubePlayerView(context: Context) {
     }
 
     companion object {
+        private fun isAllowedUrl(url: String): Boolean =
+            url.startsWith("https://www.youtube.com/") ||
+                url.startsWith("https://m.youtube.com/") ||
+                url.startsWith("https://youtube.com/") ||
+                url.startsWith("https://youtu.be/") ||
+                url.startsWith("https://consent.youtube.com/") ||
+                url.startsWith("https://accounts.google.com/")
+
         private const val STATE_JS =
             "(function(){try{var v=document.querySelector('video');if(!v)return '{\"no\":1}';" +
                 "return JSON.stringify({t:v.currentTime||0,d:v.duration||0,p:!!v.paused});" +
                 "}catch(e){return '{}'}})()"
+
+        private const val ERROR_JS =
+            "(function(){try{var b=document.body?document.body.innerText:'';" +
+                "var err=/Error\\s*1(?:53|50|01)|configuration error|Video unavailable|" +
+                "This video is unavailable/i.test(b);" +
+                "var e=!!document.querySelector('.ytp-error, .ytp-error-content-wrap, #error-screen');" +
+                "var v=document.querySelector('video');" +
+                "return JSON.stringify({err:!!(err||e),hasVideo:!!v});}catch(e){return '{}'}})()"
 
         private const val UNMUTE_JS =
             "(function(){var run=function(){var v=document.querySelector('video');" +
                 "if(!v)return false;try{v.muted=false;v.volume=1;}catch(e){}return true;};" +
                 "if(run())return;var n=0;var iv=setInterval(function(){" +
                 "if(run()||++n>24)clearInterval(iv);},250);})()"
+
+        private const val WATCH_INJECT_JS =
+            "(function(){try{" +
+                "var st=document.getElementById('wp-hide');" +
+                "if(!st){st=document.createElement('style');st.id='wp-hide';" +
+                "st.textContent=" +
+                "'#masthead-container,ytm-header,#header,.ytp-pause-overlay,.ytp-chrome-top{display:none!important}'+" +
+                "'html,body{margin:0!important;padding:0!important;background:#000!important;overflow:hidden!important}'+" +
+                "'ytm-player{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;z-index:9!important}'+" +
+                "'video{object-fit:contain!important}';" +
+                "document.head.appendChild(st);}" +
+                "var bs=document.querySelectorAll('button');" +
+                "for(var i=0;i<bs.length;i++){var t=(bs[i].innerText||'').toLowerCase();" +
+                "if(t.indexOf('accept all')>=0||t.indexOf('reject all')>=0){bs[i].click();break;}}" +
+                "var v=document.querySelector('video');if(v){v.muted=false;v.volume=1;}" +
+                "}catch(e){}})()"
     }
 }
