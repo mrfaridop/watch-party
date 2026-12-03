@@ -40,6 +40,13 @@ class YoutubePlayerView(context: Context) {
     private var videoId = ""
     private var usingWatchPage = false
 
+    // A play/pause/seek that arrives while YouTube is still creating its
+    // <video> element is kept here and applied as soon as the player is ready.
+    // Only the newest command matters, so play → pause ends paused.
+    private var pendingAction: String? = null
+    private var pendingVideoId = ""
+    private var pollerRunning = false
+
     private val errorCheck = object : Runnable {
         override fun run() {
             if (usingWatchPage || videoId.isBlank()) return
@@ -96,6 +103,7 @@ class YoutubePlayerView(context: Context) {
         loaded = id
         videoId = id
         usingWatchPage = false
+        cancelPending()
         webView.removeCallbacks(errorCheck)
         loadEmbed()
         webView.postDelayed(errorCheck, 4_500L)
@@ -157,16 +165,61 @@ class YoutubePlayerView(context: Context) {
     fun seek(t: Double) = runWhenReady("v.currentTime=" + t + ";")
 
     /**
-     * Runs [action] as soon as a <video> element exists. YouTube's player takes
-     * a moment to create the element, so a command that arrives right after a
-     * load (or the watch-page fallback) must wait instead of being dropped.
+     * Keeps the newest command until the YouTube player is genuinely ready.
+     * The old implementation polled for only ~6 s, so a slow embed/fallback
+     * swallowed the peer's play command and the second phone stayed paused.
      */
     private fun runWhenReady(action: String) {
-        val script = "(function(){var run=function(){var v=document.querySelector('video');" +
-            "if(!v)return false;try{" + action + "}catch(e){}return true;};" +
-            "if(run())return;var n=0;var iv=setInterval(function(){" +
-            "if(run()||++n>24)clearInterval(iv);},250);})()"
-        js(script)
+        val target = videoId
+        if (target.isBlank()) return
+        pendingVideoId = target
+        pendingAction = action
+        if (pollerRunning) return
+        pollerRunning = true
+        val deadline = System.currentTimeMillis() + 40_000L
+
+        val poll = object : Runnable {
+            override fun run() {
+                if (!pollerRunning) return
+                if (videoId.isBlank() || pendingVideoId != videoId) {
+                    cancelPending()
+                    return
+                }
+                try {
+                    webView.evaluateJavascript(READY_JS) { raw ->
+                        if (!pollerRunning) return@evaluateJavascript
+                        if (pendingVideoId != videoId) {
+                            cancelPending()
+                            return@evaluateJavascript
+                        }
+                        if (raw?.trim('"') == "1") {
+                            val act = pendingAction
+                            pendingAction = null
+                            pollerRunning = false
+                            if (act != null) {
+                                js(
+                                    "(function(){try{var v=document.querySelector('video');" +
+                                        "if(!v)return;try{" + act + "}catch(e){}}catch(e){}})()",
+                                )
+                            }
+                        } else if (System.currentTimeMillis() > deadline) {
+                            cancelPending()
+                        } else {
+                            webView.postDelayed(this, 300L)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    cancelPending()
+                }
+            }
+        }
+        webView.post(poll)
+    }
+
+    private fun cancelPending() {
+        pendingAction = null
+        pendingVideoId = ""
+        pollerRunning = false
     }
 
     fun readState(cb: (time: Double, duration: Double, paused: Boolean) -> Unit) {
@@ -181,6 +234,7 @@ class YoutubePlayerView(context: Context) {
     }
 
     fun destroy() {
+        cancelPending()
         webView.removeCallbacks(errorCheck)
         try {
             webView.loadUrl("about:blank")
@@ -227,6 +281,11 @@ class YoutubePlayerView(context: Context) {
             "(function(){try{var v=document.querySelector('video');if(!v)return '{\"no\":1}';" +
                 "return JSON.stringify({t:v.currentTime||0,d:v.duration||0,p:!!v.paused});" +
                 "}catch(e){return '{}'}})()"
+
+        private const val READY_JS =
+            "(function(){try{var v=document.querySelector('video');if(!v)return 0;" +
+                "if(v.duration>0||v.readyState>0||v.currentSrc)return 1;return 0;" +
+                "}catch(e){return 0}})()"
 
         private const val ERROR_JS =
             "(function(){try{var b=document.body?document.body.innerText:'';" +

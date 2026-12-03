@@ -71,8 +71,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             onPeers = { _peers.value = it },
             onChat = { msg -> _messages.value = (_messages.value + msg).takeLast(300) },
             onPlayer = { cmd ->
-                if (cmd is PlayerCmd.Load) _currentVideoId.value = cmd.videoId
-                playerCmd.tryEmit(cmd)
+                var out = cmd
+                when (cmd) {
+                    is PlayerCmd.Load -> _currentVideoId.value = cmd.videoId
+                    is PlayerCmd.Sync -> {
+                        val changed = cmd.videoId.isNotBlank() &&
+                            cmd.videoId != _currentVideoId.value
+                        if (changed) {
+                            _currentVideoId.value = cmd.videoId
+                            out = cmd.copy(newVideo = true)
+                        }
+                    }
+                    else -> Unit
+                }
+                playerCmd.tryEmit(out)
             },
             onStatus = { _connection.value = it },
             onPeerJoined = { peerJoined.tryEmit(it) },
@@ -116,6 +128,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendState(videoId: String, t: Double, playing: Boolean) {
         client?.sendState(videoId, t, playing)
+    }
+
+    fun sendSync(videoId: String, t: Double, playing: Boolean) {
+        client?.sendSync(videoId, t, playing)
     }
 
     private fun stopClient() {

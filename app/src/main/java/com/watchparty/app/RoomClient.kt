@@ -23,6 +23,15 @@ sealed interface PlayerCmd {
     data class Play(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Pause(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Seek(val t: Double, val ts: Long, val by: String) : PlayerCmd
+    data class Sync(
+        val videoId: String,
+        val t: Double,
+        val playing: Boolean,
+        val ts: Long,
+        val by: String,
+        /** Set by the VM when this heartbeat introduced a video we didn't have. */
+        val newVideo: Boolean = false,
+    ) : PlayerCmd
 }
 
 /**
@@ -50,6 +59,17 @@ class RoomClient(
     private val presenceTopic = "$base/p/$clientId"
     private val peers = LinkedHashMap<String, Peer>()
     private val main = Handler(Looper.getMainLooper())
+
+    private data class OutEvent(
+        val topic: String,
+        val payload: String,
+        val retain: Boolean,
+        val at: Long,
+    )
+
+    // MQTT is QoS 0, and the socket may still be connecting when the user hits
+    // Load/Play. Keep recent events and flush them as soon as CONNACK arrives.
+    private val outbox = java.util.ArrayDeque<OutEvent>()
 
     @Volatile
     private var mqtt: MqttMini? = null
@@ -83,11 +103,17 @@ class RoomClient(
         val listener = object : MqttMini.Listener {
             override fun onConnected() {
                 m.subscribe("$base/#")
+                flushOutbox()
                 publishPresence(true)
                 sendEvent("join", JSONObject().put("name", displayName))
                 main.post { onStatus("Connected") }
                 main.removeCallbacks(presenceTick)
                 main.post(presenceTick)
+
+                // Ask whoever is already in the room to resend video + position.
+                // Send twice because the first one may race our SUBSCRIBE.
+                main.postDelayed({ if (running) sendEvent("syncreq") }, 800L)
+                main.postDelayed({ if (running) sendEvent("syncreq") }, 2_600L)
             }
 
             override fun onMessage(topic: String, payload: String, retained: Boolean) {
@@ -99,8 +125,14 @@ class RoomClient(
             }
         }
 
+        // Pick the broker from the room code. If each phone independently
+        // fell back to a different broker, both would show "Connected" but
+        // never receive each other's events.
+        val hosts = arrayOf("broker.emqx.io", "broker.hivemq.com")
+        val broker = hosts[Math.floorMod(roomCode.uppercase().hashCode(), hosts.size)]
+
         m = MqttMini(
-            arrayOf("broker.emqx.io", "broker.hivemq.com"),
+            arrayOf(broker),
             1883,
             "wp-${clientId.take(12)}",
             presenceTopic,
@@ -114,6 +146,7 @@ class RoomClient(
     fun stop() {
         running = false
         main.removeCallbacks(presenceTick)
+        synchronized(outbox) { outbox.clear() }
         try {
             publishPresence(false)
         } catch (_: Throwable) {
@@ -150,11 +183,24 @@ class RoomClient(
         sendEvent("seek", JSONObject().put("t", t))
     }
 
+    /** Lightweight heartbeat so a lost play/pause/seek fixes itself. */
+    fun sendSync(videoId: String, t: Double, playing: Boolean) {
+        if (videoId.isBlank()) return
+        sendEvent(
+            "state",
+            JSONObject()
+                .put("vid", videoId)
+                .put("t", t)
+                .put("playing", playing),
+        )
+    }
+
     /** Sends the current room state to a peer who just joined. */
     fun sendState(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
         sendEvent("load", JSONObject().put("vid", videoId))
         sendEvent(if (playing) "play" else "pause", JSONObject().put("t", t))
+        sendSync(videoId, t, playing)
     }
 
     private fun handle(payload: String) {
@@ -183,7 +229,7 @@ class RoomClient(
                 emitPeers()
             }
 
-            "join", "ping" -> {
+            "join", "ping", "syncreq" -> {
                 synchronized(peers) {
                     peers[from] = Peer(from, name, System.currentTimeMillis())
                 }
@@ -192,8 +238,9 @@ class RoomClient(
                     // Make sure the newcomer gets our retained presence too.
                     publishPresence(true)
                     sendEvent("ping", JSONObject().put("name", displayName))
-                    main.post { onPeerJoined(from) }
                 }
+                // Both join and syncreq ask us for the current video state.
+                if (type != "ping") main.post { onPeerJoined(from) }
             }
 
             "chat" -> {
@@ -214,6 +261,23 @@ class RoomClient(
             "play" -> main.post { onPlayer(PlayerCmd.Play(o.optDouble("t", 0.0), ts, from)) }
             "pause" -> main.post { onPlayer(PlayerCmd.Pause(o.optDouble("t", 0.0), ts, from)) }
             "seek" -> main.post { onPlayer(PlayerCmd.Seek(o.optDouble("t", 0.0), ts, from)) }
+
+            "state" -> {
+                val vid = o.optString("vid")
+                if (vid.isNotBlank()) {
+                    main.post {
+                        onPlayer(
+                            PlayerCmd.Sync(
+                                videoId = vid,
+                                t = o.optDouble("t", 0.0),
+                                playing = o.optBoolean("playing", false),
+                                ts = ts,
+                                by = from,
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -229,8 +293,32 @@ class RoomClient(
             val k = keys.next()
             o.put(k, extra.get(k))
         }
-        mqtt?.publish(evTopic, o.toString(), false)
+        val payload = o.toString()
+        if (!publish(evTopic, payload, false)) {
+            synchronized(outbox) {
+                if (outbox.size >= 120) outbox.removeFirst()
+                outbox.addLast(OutEvent(evTopic, payload, false, System.currentTimeMillis()))
+            }
+        }
     }
+
+    private fun flushOutbox() {
+        synchronized(outbox) {
+            val now = System.currentTimeMillis()
+            while (true) {
+                val first = outbox.peekFirst() ?: break
+                if (now - first.at > 30_000L) outbox.removeFirst() else break
+            }
+            while (true) {
+                val e = outbox.peekFirst() ?: break
+                if (!publish(e.topic, e.payload, e.retain)) return
+                outbox.removeFirst()
+            }
+        }
+    }
+
+    private fun publish(topic: String, payload: String, retain: Boolean): Boolean =
+        mqtt?.publish(topic, payload, retain) ?: false
 
     private fun publishPresence(online: Boolean) {
         val o = JSONObject()

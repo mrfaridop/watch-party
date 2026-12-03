@@ -106,11 +106,30 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     var refT by remember { mutableDoubleStateOf(0.0) }
     var refAt by remember { mutableLongStateOf(0L) }
     var refPlaying by remember { mutableStateOf(false) }
+    var intendedPlaying by remember { mutableStateOf(false) }
+    var pendingSince by remember { mutableLongStateOf(0L) }
+
+    // The peer that did the last load/play/pause/seek owns the sync heartbeat.
+    // Without this both phones broadcast state while one is still loading and
+    // keep pausing each other.
+    var leaderId by remember { mutableStateOf("") }
+    var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
 
     fun nowMs() = SystemClock.elapsedRealtime()
 
+    fun resetForLoad() {
+        intendedPlaying = false
+        lastPaused = true
+        pendingSince = 0L
+        refPlaying = false
+        // Ignore the old video's state while WebView navigates to the new one.
+        suppressUntil = nowMs() + 1500
+    }
+
     fun doPlay(t: Double) {
         suppressUntil = nowMs() + 1500
+        pendingSince = nowMs()
+        intendedPlaying = true
         lastT = t
         lastPaused = false
         refT = t
@@ -121,6 +140,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
 
     fun doPause(t: Double) {
         suppressUntil = nowMs() + 1500
+        pendingSince = nowMs()
+        intendedPlaying = false
         lastT = t
         lastPaused = true
         refPlaying = false
@@ -142,18 +163,101 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     LaunchedEffect(player) {
         vm.playerCmd.collect { cmd ->
             when (cmd) {
-                is PlayerCmd.Load -> Unit // applied through currentVideoId
-                is PlayerCmd.Play -> doPlay(cmd.t)
-                is PlayerCmd.Pause -> doPause(cmd.t)
-                is PlayerCmd.Seek -> doSeek(cmd.t)
+                is PlayerCmd.Load -> {
+                    leaderId = cmd.by
+                    lastLeaderSeenAt = nowMs()
+                    resetForLoad()
+                    player.load(cmd.videoId)
+                }
+
+                is PlayerCmd.Play -> {
+                    leaderId = cmd.by
+                    lastLeaderSeenAt = nowMs()
+                    doPlay(cmd.t)
+                }
+
+                is PlayerCmd.Pause -> {
+                    leaderId = cmd.by
+                    lastLeaderSeenAt = nowMs()
+                    doPause(cmd.t)
+                }
+
+                is PlayerCmd.Seek -> {
+                    leaderId = cmd.by
+                    lastLeaderSeenAt = nowMs()
+                    doSeek(cmd.t)
+                }
+
+                is PlayerCmd.Sync -> {
+                    if (cmd.newVideo) {
+                        leaderId = cmd.by
+                        lastLeaderSeenAt = nowMs()
+                        resetForLoad()
+                        player.load(cmd.videoId)
+                        if (cmd.playing) doPlay(cmd.t) else doPause(cmd.t)
+                    } else if (nowMs() > suppressUntil) {
+                        // Ignore a heartbeat that arrives while we are still
+                        // applying our own action; otherwise an old leader's
+                        // in-flight heartbeat can steal leadership back.
+                        leaderId = cmd.by
+                        lastLeaderSeenAt = nowMs()
+                        if (cmd.playing) {
+                            if (paused) {
+                                doPlay(cmd.t)
+                            } else if (duration > 0.0 && abs(position - cmd.t) > 2.5) {
+                                doSeek(cmd.t)
+                            }
+                        } else {
+                            if (!paused) {
+                                doPause(cmd.t)
+                            } else if (duration > 0.0 && abs(position - cmd.t) > 2.5) {
+                                doSeek(cmd.t)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     LaunchedEffect(Unit) {
         vm.peerJoined.collect {
-            if (currentVideoId.isNotBlank()) {
-                vm.sendState(currentVideoId, position, !paused)
+            // Only the leader owns the state. Resend a few times because the
+            // newcomer's SUBSCRIBE and QoS-0 delivery can race.
+            if (currentVideoId.isNotBlank() && leaderId == vm.clientId) {
+                val playing = if (paused != !intendedPlaying) intendedPlaying else !paused
+                repeat(3) { attempt ->
+                    vm.sendState(currentVideoId, position, playing)
+                    if (attempt < 2) delay(900L)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(player, currentVideoId, connection, leaderId) {
+        while (true) {
+            delay(2_500L)
+            if (currentVideoId.isBlank() || connection != "Connected") continue
+            if (leaderId != vm.clientId) continue
+            val n = nowMs()
+            if (n <= suppressUntil) continue
+            if (duration <= 0.0) continue
+            // Wait until the player actually reaches the intended state, so a
+            // slow load doesn't publish a wrong "paused" heartbeat.
+            if (paused != !intendedPlaying) continue
+            vm.sendSync(currentVideoId, position, !paused)
+        }
+    }
+
+    LaunchedEffect(currentVideoId, leaderId, connection) {
+        while (true) {
+            delay(3_000L)
+            if (currentVideoId.isBlank() || connection != "Connected") continue
+            if (leaderId.isBlank() || leaderId == vm.clientId) continue
+            // Leader went offline or both peers acted at the same moment.
+            // Take over so sync doesn't freeze without a heartbeat.
+            if (nowMs() - lastLeaderSeenAt > 8_000L) {
+                leaderId = vm.clientId
             }
         }
     }
@@ -170,26 +274,40 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 val n = nowMs()
                 if (n <= suppressUntil) {
                     lastT = t
-                    lastPaused = p
                     return@readState
                 }
 
+                val isLeader = leaderId == vm.clientId
                 if (p != lastPaused) {
-                    if (p) vm.sendPause(t) else vm.sendPlay(t)
-                    lastPaused = p
-                    lastT = t
-                    if (p) {
-                        refPlaying = false
+                    val wantedPaused = !intendedPlaying
+                    val waiting = p != wantedPaused && (
+                        (pendingSince > 0L && n - pendingSince < 12_000L) ||
+                            (intendedPlaying && p && duration <= 0.0)
+                        )
+                    if (waiting) {
+                        // The play/pause command is still being applied to a
+                        // slow YouTube player. Do not echo a wrong state.
+                        lastT = t
                     } else {
-                        refT = t
-                        refAt = n
-                        refPlaying = true
+                        intendedPlaying = !p
+                        pendingSince = 0L
+                        lastPaused = p
+                        lastT = t
+                        if (p) {
+                            refPlaying = false
+                            if (isLeader) vm.sendPause(t)
+                        } else {
+                            refT = t
+                            refAt = n
+                            refPlaying = true
+                            if (isLeader) vm.sendPlay(t)
+                        }
                     }
                 } else if (duration > 0.0 && abs(t - lastT) > 2.0) {
-                    vm.sendSeek(t)
                     lastT = t
                     refT = t
                     refAt = n
+                    if (isLeader) vm.sendSeek(t)
                 } else if (refPlaying) {
                     val expected = refT + (n - refAt) / 1000.0
                     if (abs(t - expected) > 2.5) {
@@ -309,6 +427,9 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             Button(
                 onClick = {
                     if (vid != null) {
+                        leaderId = vm.clientId
+                        resetForLoad()
+                        player.load(vid)
                         vm.loadVideo(vid)
                         urlInput = ""
                     }
@@ -327,12 +448,15 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         ) {
             Button(
                 onClick = {
-                    if (paused) {
-                        doPlay(position)
-                        vm.sendPlay(position)
-                    } else {
-                        doPause(position)
-                        vm.sendPause(position)
+                    if (currentVideoId.isNotBlank()) {
+                        leaderId = vm.clientId
+                        if (paused) {
+                            doPlay(position)
+                            vm.sendPlay(position)
+                        } else {
+                            doPause(position)
+                            vm.sendPause(position)
+                        }
                     }
                 },
                 enabled = currentVideoId.isNotBlank(),
@@ -358,6 +482,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                     val t = seekValue.toDouble() * duration
                     userSeeking = false
                     if (duration > 0.0) {
+                        leaderId = vm.clientId
                         doSeek(t)
                         vm.sendSeek(t)
                     }
