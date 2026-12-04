@@ -141,16 +141,16 @@ class ExoYoutubePlayer(context: Context) {
                 if (vid.isBlank()) return
                 retrySeekMs = if (player.currentPosition > 0) player.currentPosition else retrySeekMs
                 resumeAfterRetry = player.playWhenReady || player.isPlaying
-                if (errorRetries < 2) {
+                if (errorRetries < 5) {
                     errorRetries++
-                    onStatus?.invoke("Reconnecting stream…")
-                    // Fresh signed URLs usually fix 401/403/expired googlevideo URLs.
+                    onStatus?.invoke("Reconnecting stream… (${errorRetries}/5)")
+                    // Fresh signed URLs / different client usually fixes 403/expired URLs.
                     scope.launch(Dispatchers.Main) {
                         delay(700L * errorRetries)
                         startLoad(vid, fresh = false, attempt = errorRetries, useCache = false)
                     }
                 } else {
-                    // Native keeps failing — hand off to the real web player.
+                    // Native keeps failing on every client — last resort only.
                     activateFallback(vid)
                 }
             }
@@ -204,14 +204,29 @@ class ExoYoutubePlayer(context: Context) {
     private suspend fun doResolve(videoId: String, attempt: Int, useCache: Boolean) {
         try {
             if (pendingTarget != videoId) return
-            val streams = try {
-                if (useCache) YoutubeResolver.resolveStreams(videoId)
-                else YoutubeResolver.resolveStreams(videoId, attempt)
-            } catch (_: Throwable) {
-                null
+            // Try several client rotations before giving up on native playback.
+            var streams: YoutubeResolver.Streams? = null
+            var lastErr: String? = null
+            val maxTries = if (useCache) 1 else 3
+            for (tryN in 0 until maxTries) {
+                if (pendingTarget != videoId) return
+                val a = attempt + tryN
+                val s = try {
+                    if (useCache && tryN == 0) YoutubeResolver.resolveStreams(videoId)
+                    else YoutubeResolver.resolveStreams(videoId, a)
+                } catch (t: Throwable) {
+                    lastErr = t.message
+                    null
+                }
+                if (s != null && s.playable() && s.error.isNullOrBlank()) {
+                    streams = s
+                    break
+                }
+                lastErr = s?.error ?: lastErr
+                if (tryN < maxTries - 1) delay(350L)
             }
             if (pendingTarget != videoId) return
-            if (streams != null && streams.playable() && streams.error.isNullOrBlank()) {
+            if (streams != null) {
                 withContext(Dispatchers.Main) {
                     if (pendingTarget != videoId) return@withContext
                     try {
@@ -224,14 +239,35 @@ class ExoYoutubePlayer(context: Context) {
                         applyPending()
                         onStatus?.invoke("")
                     } catch (_: Throwable) {
-                        activateFallback(videoId)
+                        // Build/prepare failed on this stream set — rotate client.
+                        errorRetries++
+                        if (errorRetries < 5) {
+                            onStatus?.invoke("Reconnecting stream… (${errorRetries}/5)")
+                            startLoad(videoId, fresh = false, attempt = errorRetries, useCache = false)
+                        } else {
+                            activateFallback(videoId)
+                        }
                     }
                 }
             } else {
-                // Native blocked/failed: use the real YouTube web player.
-                withContext(Dispatchers.Main) {
-                    if (pendingTarget != videoId) return@withContext
-                    activateFallback(videoId)
+                // Native resolve failed on all tried clients. Try one more fresh
+                // rotation before falling back to the web player.
+                if (errorRetries < 4) {
+                    errorRetries++
+                    val next = errorRetries
+                    withContext(Dispatchers.Main) {
+                        if (pendingTarget != videoId) return@withContext
+                        onStatus?.invoke("Reconnecting stream… (${next}/5)")
+                    }
+                    delay(500L)
+                    startLoad(videoId, fresh = false, attempt = next, useCache = false)
+                } else {
+                    withContext(Dispatchers.Main) {
+                        if (pendingTarget != videoId) return@withContext
+                        // Last resort only: web player.
+                        onStatus?.invoke(errorText(lastErr))
+                        activateFallback(videoId)
+                    }
                 }
             }
         } finally {
