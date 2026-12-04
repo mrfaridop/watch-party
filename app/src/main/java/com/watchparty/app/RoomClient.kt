@@ -3,6 +3,8 @@ package com.watchparty.app
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentHashMap
 
 data class Peer(
     val id: String,
@@ -35,7 +37,7 @@ sealed interface PlayerCmd {
 }
 
 /**
- * One room connection over the public MQTT broker.
+ * One room connection over the public MQTT brokers.
  *
  * Topics:
  *   watchparty/v1/<ROOM>/ev       -> chat + player commands (QoS 0)
@@ -43,6 +45,12 @@ sealed interface PlayerCmd {
  *
  * The app is private (2 users) so a random 6-char room code is enough to keep
  * the topic out of sight; there is no account or paid service involved.
+ *
+ * Reliability: we connect to BOTH public brokers at the same time and publish
+ * to whichever are connected. If one broker is blocked or unreachable on one
+ * phone's network, both phones still meet on the other broker. Every event
+ * carries its own (type, from, ts) so the duplicate copy that arrives from the
+ * second broker is dropped instead of showing up twice.
  */
 class RoomClient(
     private val roomCode: String,
@@ -67,15 +75,24 @@ class RoomClient(
         val at: Long,
     )
 
-    // MQTT is QoS 0, and the socket may still be connecting when the user hits
-    // Load/Play. Keep recent events and flush them as soon as CONNACK arrives.
+    // MQTT is QoS 0, and a socket may still be connecting when the user hits
+    // Load/Play. Keep recent events and flush them as soon as a broker connects.
     private val outbox = java.util.ArrayDeque<OutEvent>()
 
-    @Volatile
-    private var mqtt: MqttMini? = null
+    /** All broker clients (one per host). */
+    private val mqtts = CopyOnWriteArrayList<MqttMini>()
+
+    /** Brokers that are connected right now. */
+    private val live = java.util.Collections.newSetFromMap(
+        ConcurrentHashMap<MqttMini, Boolean>()
+    )
 
     @Volatile
     private var running = false
+
+    // Duplicate suppression: the same event arrives once per broker. Keyed by
+    // type|from|ts|payload so a copy received on the second broker is ignored.
+    private val seen = LinkedHashSet<String>()
 
     private val presenceTick = object : Runnable {
         override fun run() {
@@ -90,57 +107,41 @@ class RoomClient(
         if (running) return
         running = true
 
-        val will = JSONObject().apply {
-            put("v", 1)
-            put("type", "presence")
-            put("from", clientId)
-            put("name", displayName)
-            put("online", false)
-            put("ts", System.currentTimeMillis())
-        }.toString()
-
-        lateinit var m: MqttMini
-        val listener = object : MqttMini.Listener {
-            override fun onConnected() {
-                m.subscribe("$base/#")
-                flushOutbox()
-                publishPresence(true)
-                sendEvent("join", JSONObject().put("name", displayName))
-                main.post { onStatus("Connected") }
-                main.removeCallbacks(presenceTick)
-                main.post(presenceTick)
-
-                // Ask whoever is already in the room to resend video + position.
-                // Send twice because the first one may race our SUBSCRIBE.
-                main.postDelayed({ if (running) sendEvent("syncreq") }, 800L)
-                main.postDelayed({ if (running) sendEvent("syncreq") }, 2_600L)
-            }
-
-            override fun onMessage(topic: String, payload: String, retained: Boolean) {
-                handle(payload)
-            }
-
-            override fun onDisconnected(reason: String) {
-                main.post { onStatus("Reconnecting…") }
-            }
-        }
-
-        // Pick the broker from the room code. If each phone independently
-        // fell back to a different broker, both would show "Connected" but
-        // never receive each other's events.
+        // No Last-Will: with two simultaneous connections a drop on one broker
+        // would publish a false "offline" while the other is still connected.
+        // Presence is refreshed every 20s and stale peers are pruned after 70s.
         val hosts = arrayOf("broker.emqx.io", "broker.hivemq.com")
-        val broker = hosts[Math.floorMod(roomCode.uppercase().hashCode(), hosts.size)]
+        val started = ArrayList<MqttMini>()
+        for ((idx, host) in hosts.withIndex()) {
+            val holder = arrayOfNulls<MqttMini>(1)
+            val listener = object : MqttMini.Listener {
+                override fun onConnected() {
+                    val m = holder[0] ?: return
+                    m.subscribe("$base/#")
+                    onAnyConnected(m)
+                }
 
-        m = MqttMini(
-            arrayOf(broker),
-            1883,
-            "wp-${clientId.take(12)}",
-            presenceTopic,
-            will,
-            listener,
-        )
-        mqtt = m
-        m.start()
+                override fun onMessage(topic: String, payload: String, retained: Boolean) {
+                    handle(payload)
+                }
+
+                override fun onDisconnected(reason: String) {
+                    onAnyDisconnected(holder[0])
+                }
+            }
+            val m = MqttMini(
+                arrayOf(host),
+                1883,
+                "wp-${clientId.take(10)}-$idx",
+                null, // no will (see note above)
+                null,
+                listener,
+            )
+            holder[0] = m
+            started.add(m)
+        }
+        mqtts.addAll(started)
+        for (m in started) m.start()
     }
 
     fun stop() {
@@ -151,11 +152,45 @@ class RoomClient(
             publishPresence(false)
         } catch (_: Throwable) {
         }
-        try {
-            mqtt?.stop()
-        } catch (_: Throwable) {
+        for (m in mqtts) {
+            try {
+                m.stop()
+            } catch (_: Throwable) {
+            }
         }
-        mqtt = null
+        mqtts.clear()
+        synchronized(live) { live.clear() }
+    }
+
+    private fun onAnyConnected(m: MqttMini) {
+        val first: Boolean
+        synchronized(live) {
+            first = live.isEmpty()
+            live.add(m)
+        }
+        flushOutbox()
+        publishPresence(true)
+        main.post { onStatus("Connected") }
+        main.removeCallbacks(presenceTick)
+        main.post(presenceTick)
+
+        if (first) {
+            sendEvent("join", JSONObject().put("name", displayName))
+            // Ask whoever is already in the room to resend video + position.
+            // Send twice because the first one may race our SUBSCRIBE.
+            main.postDelayed({ if (running) sendEvent("syncreq") }, 800L)
+            main.postDelayed({ if (running) sendEvent("syncreq") }, 2_600L)
+        }
+    }
+
+    private fun onAnyDisconnected(m: MqttMini?) {
+        if (m == null) return
+        val none: Boolean
+        synchronized(live) {
+            live.remove(m)
+            none = live.isEmpty()
+        }
+        if (none && running) main.post { onStatus("Reconnecting…") }
     }
 
     fun sendChat(text: String) {
@@ -215,6 +250,24 @@ class RoomClient(
 
         val name = o.optString("name", "Guest")
         val ts = o.optLong("ts", System.currentTimeMillis())
+
+        // Presence is idempotent and retained (replayed on every subscribe), so
+        // do not de-duplicate it. Everything else arrives once per broker.
+        if (type != "presence") {
+            val key = type + "|" + from + "|" + ts + "|" +
+                o.optString("text") + "|" + o.optString("vid") + "|" +
+                o.optDouble("t") + "|" + o.optBoolean("playing")
+            synchronized(seen) {
+                if (!seen.add(key)) return
+                if (seen.size > 900) {
+                    val it = seen.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+        }
 
         when (type) {
             "presence" -> {
@@ -317,8 +370,18 @@ class RoomClient(
         }
     }
 
-    private fun publish(topic: String, payload: String, retain: Boolean): Boolean =
-        mqtt?.publish(topic, payload, retain) ?: false
+    /** Publish to every connected broker; success if at least one took it. */
+    private fun publish(topic: String, payload: String, retain: Boolean): Boolean {
+        var ok = false
+        for (m in mqtts) {
+            if (!m.isConnected()) continue
+            try {
+                if (m.publish(topic, payload, retain)) ok = true
+            } catch (_: Throwable) {
+            }
+        }
+        return ok
+    }
 
     private fun publishPresence(online: Boolean) {
         val o = JSONObject()
@@ -328,7 +391,13 @@ class RoomClient(
         o.put("name", displayName)
         o.put("online", online)
         o.put("ts", System.currentTimeMillis())
-        mqtt?.publish(presenceTopic, o.toString(), true)
+        val payload = o.toString()
+        for (m in mqtts) {
+            try {
+                if (m.isConnected()) m.publish(presenceTopic, payload, true)
+            } catch (_: Throwable) {
+            }
+        }
 
         if (online) {
             synchronized(peers) {
