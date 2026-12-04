@@ -18,8 +18,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.2.9"
+        versionCode = 14
+        versionName = "0.3.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
