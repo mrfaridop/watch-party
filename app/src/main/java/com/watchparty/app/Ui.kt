@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -152,8 +153,9 @@ fun WaTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     textStyle: TextStyle? = null,
+    cornerRadius: Dp = 14.dp,
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     val background = if (dark) Wa.DarkCard else Wa.LightCard
     val line = if (dark) Wa.DarkLine else Wa.LightLine
     val ink = if (dark) Wa.DarkText else Wa.Ink
@@ -216,6 +218,8 @@ fun GradientButton(
     }
     Box(
         modifier = modifier
+            .widthIn(min = 72.dp)
+            .padding(horizontal = 14.dp)
             .height(height)
             .shadow(
                 elevation = if (enabled) 8.dp else 0.dp,
