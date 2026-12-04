@@ -108,6 +108,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isNotBlank()) client?.sendChat(text)
     }
 
+    /** Local-only system message (Teleparty-style "started playing / jumped to").
+     *  Not sent over MQTT; each phone adds it when it processes a peer command
+     *  or a local action, so both sides see the same timeline. */
+    fun addSystemMessage(text: String) {
+        val msg = ChatMsg(
+            id = System.nanoTime().toString(),
+            name = "System",
+            text = text,
+            ts = System.currentTimeMillis(),
+            mine = false,
+        )
+        _messages.value = (_messages.value + msg).takeLast(300)
+    }
+
     fun loadVideo(videoId: String) {
         if (videoId.isBlank()) return
         _currentVideoId.value = videoId

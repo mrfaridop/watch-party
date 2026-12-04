@@ -31,15 +31,19 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,6 +52,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,7 +105,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
 
-    val player = remember { YoutubePlayerView(context) }
+    val player = remember { ExoYoutubePlayer(context) }
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -109,6 +114,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             player.destroy()
         }
     }
+
+    var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
 
     var position by remember { mutableDoubleStateOf(0.0) }
     var duration by remember { mutableDoubleStateOf(0.0) }
@@ -127,51 +134,69 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     var intendedPlaying by remember { mutableStateOf(false) }
     var pendingSince by remember { mutableLongStateOf(0L) }
 
-    // The peer that did the last load/play/pause/seek owns the sync heartbeat.
-    // Without this both phones broadcast state while one is still loading and
-    // keep pausing each other.
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
 
     fun nowMs() = SystemClock.elapsedRealtime()
+
+    val peerById = peers.associateBy { it.id }
+    fun peerName(id: String): String =
+        peerById[id]?.name ?: if (id == vm.clientId) name else "Friend"
 
     fun resetForLoad() {
         intendedPlaying = false
         lastPaused = true
         pendingSince = 0L
         refPlaying = false
-        // Ignore the old video's state while WebView navigates to the new one.
         suppressUntil = nowMs() + 1500
     }
 
-    fun doPlay(t: Double) {
+    fun doPlay(t: Double, fromId: String?) {
         suppressUntil = nowMs() + 1500
         pendingSince = nowMs()
         intendedPlaying = true
-        lastT = t
-        lastPaused = false
-        refT = t
-        refAt = nowMs()
-        refPlaying = true
+        lastT = t; lastPaused = false
+        refT = t; refAt = nowMs(); refPlaying = true
         player.play(t)
+        if (fromId != null && fromId != vm.clientId) {
+            vm.addSystemMessage("${peerName(fromId)} started playing the video")
+        } else if (fromId == vm.clientId) {
+            vm.addSystemMessage("You started playing the video")
+        }
     }
 
-    fun doPause(t: Double) {
+    fun doPause(t: Double, fromId: String?) {
         suppressUntil = nowMs() + 1500
         pendingSince = nowMs()
         intendedPlaying = false
-        lastT = t
-        lastPaused = true
+        lastT = t; lastPaused = true
         refPlaying = false
         player.pause(t)
+        if (fromId != null && fromId != vm.clientId) {
+            vm.addSystemMessage("${peerName(fromId)} paused the video")
+        } else if (fromId == vm.clientId) {
+            vm.addSystemMessage("You paused the video")
+        }
     }
 
-    fun doSeek(t: Double) {
+    fun doSeek(t: Double, fromId: String?) {
         suppressUntil = nowMs() + 1500
-        lastT = t
-        refT = t
-        refAt = nowMs()
+        lastT = t; refT = t; refAt = nowMs()
         player.seek(t)
+        if (fromId != null && fromId != vm.clientId) {
+            vm.addSystemMessage("${peerName(fromId)} jumped to ${fmt(t)}")
+        } else if (fromId == vm.clientId) {
+            vm.addSystemMessage("You jumped to ${fmt(t)}")
+        }
+    }
+
+    fun skipBy(delta: Double) {
+        if (currentVideoId.isBlank()) return
+        val maxT = if (duration > 0) duration else Double.MAX_VALUE
+        val t = (position + delta).coerceIn(0.0, maxT)
+        leaderId = vm.clientId
+        doSeek(t, vm.clientId)
+        vm.sendSeek(t)
     }
 
     LaunchedEffect(currentVideoId) {
@@ -186,51 +211,38 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                     lastLeaderSeenAt = nowMs()
                     resetForLoad()
                     player.load(cmd.videoId)
+                    if (cmd.by != vm.clientId) {
+                        vm.addSystemMessage("${peerName(cmd.by)} started watching a video")
+                    } else {
+                        vm.addSystemMessage("You loaded a video")
+                    }
                 }
-
                 is PlayerCmd.Play -> {
-                    leaderId = cmd.by
-                    lastLeaderSeenAt = nowMs()
-                    doPlay(cmd.t)
+                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
+                    doPlay(cmd.t, cmd.by)
                 }
-
                 is PlayerCmd.Pause -> {
-                    leaderId = cmd.by
-                    lastLeaderSeenAt = nowMs()
-                    doPause(cmd.t)
+                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
+                    doPause(cmd.t, cmd.by)
                 }
-
                 is PlayerCmd.Seek -> {
-                    leaderId = cmd.by
-                    lastLeaderSeenAt = nowMs()
-                    doSeek(cmd.t)
+                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
+                    doSeek(cmd.t, cmd.by)
                 }
-
                 is PlayerCmd.Sync -> {
                     if (cmd.newVideo) {
-                        leaderId = cmd.by
-                        lastLeaderSeenAt = nowMs()
+                        leaderId = cmd.by; lastLeaderSeenAt = nowMs()
                         resetForLoad()
                         player.load(cmd.videoId)
-                        if (cmd.playing) doPlay(cmd.t) else doPause(cmd.t)
+                        if (cmd.playing) doPlay(cmd.t, cmd.by) else doPause(cmd.t, cmd.by)
                     } else if (nowMs() > suppressUntil) {
-                        // Ignore a heartbeat that arrives while we are still
-                        // applying our own action; otherwise an old leader's
-                        // in-flight heartbeat can steal leadership back.
-                        leaderId = cmd.by
-                        lastLeaderSeenAt = nowMs()
+                        leaderId = cmd.by; lastLeaderSeenAt = nowMs()
                         if (cmd.playing) {
-                            if (paused) {
-                                doPlay(cmd.t)
-                            } else if (duration > 0.0 && abs(position - cmd.t) > 2.5) {
-                                doSeek(cmd.t)
-                            }
+                            if (paused) doPlay(cmd.t, cmd.by)
+                            else if (duration > 0.0 && abs(position - cmd.t) > 2.5) doSeek(cmd.t, cmd.by)
                         } else {
-                            if (!paused) {
-                                doPause(cmd.t)
-                            } else if (duration > 0.0 && abs(position - cmd.t) > 2.5) {
-                                doSeek(cmd.t)
-                            }
+                            if (!paused) doPause(cmd.t, cmd.by)
+                            else if (duration > 0.0 && abs(position - cmd.t) > 2.5) doSeek(cmd.t, cmd.by)
                         }
                     }
                 }
@@ -240,8 +252,6 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
 
     LaunchedEffect(Unit) {
         vm.peerJoined.collect {
-            // Only the leader owns the state. Resend a few times because the
-            // newcomer's SUBSCRIBE and QoS-0 delivery can race.
             if (currentVideoId.isNotBlank() && leaderId == vm.clientId) {
                 val playing = if (paused != !intendedPlaying) intendedPlaying else !paused
                 repeat(3) { attempt ->
@@ -260,8 +270,6 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             val n = nowMs()
             if (n <= suppressUntil) continue
             if (duration <= 0.0) continue
-            // Wait until the player actually reaches the intended state, so a
-            // slow load doesn't publish a wrong "paused" heartbeat.
             if (paused != !intendedPlaying) continue
             vm.sendSync(currentVideoId, position, !paused)
         }
@@ -272,11 +280,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             delay(3_000L)
             if (currentVideoId.isBlank() || connection != "Connected") continue
             if (leaderId.isBlank() || leaderId == vm.clientId) continue
-            // Leader went offline or both peers acted at the same moment.
-            // Take over so sync doesn't freeze without a heartbeat.
-            if (nowMs() - lastLeaderSeenAt > 8_000L) {
-                leaderId = vm.clientId
-            }
+            if (nowMs() - lastLeaderSeenAt > 8_000L) leaderId = vm.clientId
         }
     }
 
@@ -288,13 +292,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 position = t
                 if (d.isFinite() && d > 0.0) duration = d
                 paused = p
-
                 val n = nowMs()
-                if (n <= suppressUntil) {
-                    lastT = t
-                    return@readState
-                }
-
+                if (n <= suppressUntil) { lastT = t; return@readState }
                 val isLeader = leaderId == vm.clientId
                 if (p != lastPaused) {
                     val wantedPaused = !intendedPlaying
@@ -302,50 +301,32 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         (pendingSince > 0L && n - pendingSince < 12_000L) ||
                             (intendedPlaying && p && duration <= 0.0)
                         )
-                    if (waiting) {
-                        // The play/pause command is still being applied to a
-                        // slow YouTube player. Do not echo a wrong state.
-                        lastT = t
-                    } else {
-                        intendedPlaying = !p
-                        pendingSince = 0L
-                        lastPaused = p
-                        lastT = t
+                    if (waiting) { lastT = t }
+                    else {
+                        intendedPlaying = !p; pendingSince = 0L; lastPaused = p; lastT = t
                         if (p) {
                             refPlaying = false
                             if (isLeader) vm.sendPause(t)
                         } else {
-                            refT = t
-                            refAt = n
-                            refPlaying = true
+                            refT = t; refAt = n; refPlaying = true
                             if (isLeader) vm.sendPlay(t)
                         }
                     }
                 } else if (duration > 0.0 && abs(t - lastT) > 2.0) {
-                    lastT = t
-                    refT = t
-                    refAt = n
+                    lastT = t; refT = t; refAt = n
                     if (isLeader) vm.sendSeek(t)
                 } else if (refPlaying) {
                     val expected = refT + (n - refAt) / 1000.0
                     if (abs(t - expected) > 2.5) {
-                        suppressUntil = n + 1200
-                        lastT = expected
-                        player.seek(expected)
-                    } else {
-                        lastT = t
-                    }
-                } else {
-                    lastT = t
-                }
+                        suppressUntil = n + 1200; lastT = expected; player.seek(expected)
+                    } else { lastT = t }
+                } else { lastT = t }
             }
         }
     }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
     BackHandler { vm.leaveRoom() }
@@ -353,12 +334,6 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     SystemBars(light = false, color = Wa.DarkHeader)
 
     val connected = connection == "Connected"
-    val syncLabel = when {
-        connected -> "SYNC ON"
-        connection.startsWith("Connect") -> "CONNECTING"
-        connection.startsWith("Reconnect") -> "RECONNECTING"
-        else -> connection.uppercase()
-    }
 
     Column(
         modifier = Modifier
@@ -366,7 +341,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             .background(Wa.DarkBg)
             .imePadding(),
     ) {
-        // ---- DuoCall-style room header -------------------------------------
+        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -375,571 +350,363 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { vm.leaveRoom() }) {
-                Icon(
-                    Icons.Filled.ArrowBack,
-                    contentDescription = "Leave room",
-                    tint = Wa.Green,
-                    modifier = Modifier.size(22.dp),
-                )
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Wa.DarkMuted)
             }
-            Box {
-                InitialsAvatar(name = name, size = 42.dp)
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(13.dp)
-                        .clip(CircleShape)
-                        .background(Wa.DarkHeader)
-                        .padding(2.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .background(if (connected) Wa.Green else Wa.Amber),
-                    )
-                }
-            }
+            StatusDot(online = connected, size = 10.dp)
             Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Room $code",
                     color = Wa.DarkText,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.3.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = 1.sp,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(11.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        text = if (connected) "$name • Connected" else connection,
-                        color = if (connected) Wa.Green else Wa.Amber,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(text = "•", color = Wa.DarkMuted, fontSize = 11.sp)
-                    Text(
-                        text = "${peers.size} online",
-                        color = Wa.DarkMuted,
-                        fontSize = 11.sp,
+                        text = if (connected) {
+                            "${peers.size} ${if (peers.size == 1) "person" else "people"} in room"
+                        } else connection,
+                        color = if (connected) Wa.Green else Wa.Red,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.SansSerif,
                     )
                 }
             }
-            HeaderAction(
-                icon = Icons.Filled.Share,
-                description = "Copy room code",
-                onClick = {
-                    clipboard.setText(AnnotatedString(code))
-                    Toast.makeText(context, "Room code copied", Toast.LENGTH_SHORT).show()
-                },
-            )
-            Spacer(Modifier.width(6.dp))
-        }
-
-        // ---- Now playing label ---------------------------------------------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SectionLabel("Now playing", dark = true)
-            if (currentVideoId.isNotBlank()) {
-                Text(
-                    text = "  •  ${currentVideoId.take(6)}…",
-                    color = Wa.DarkMuted,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Wa.DarkCard)
-                    .border(1.dp, Wa.DarkLine, CircleShape)
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                StatusDot(online = connected, size = 6.dp)
-                Text(
-                    text = syncLabel,
-                    color = if (connected) Wa.Green else Wa.Amber,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.7.sp,
-                )
-            }
-        }
-
-        // ---- Player --------------------------------------------------------
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.Black)
-                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
-                .aspectRatio(16f / 9f),
-        ) {
-            AndroidView(
-                factory = { player.webView },
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (currentVideoId.isBlank()) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF0E3B33), Color(0xFF070C10)),
-                            ),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(Wa.Green.copy(alpha = 0.18f))
-                                .border(1.dp, Wa.Green.copy(alpha = 0.5f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = Wa.Green,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "YouTube link paste karo",
-                            color = Wa.DarkText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Neeche link daal ke Load dabao",
-                            color = Wa.DarkMuted,
-                            fontSize = 10.5.sp,
-                        )
-                    }
-                }
-            }
-        }
-
-        // ---- Link composer -------------------------------------------------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WaTextField(
-                value = urlInput,
-                onValueChange = { urlInput = it },
-                placeholder = "youtube.com/watch?v=…",
-                modifier = Modifier.weight(1f),
-                dark = true,
-                height = 46.dp,
-                leading = {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = Wa.Green,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = Wa.DarkText,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
-            )
-            Spacer(Modifier.width(8.dp))
-            val vid = extractVideoId(urlInput)
-            GradientButton(
-                text = "Load",
-                enabled = vid != null,
-                onClick = {
-                    if (vid != null) {
-                        leaderId = vm.clientId
-                        resetForLoad()
-                        player.load(vid)
-                        vm.loadVideo(vid)
-                        urlInput = ""
-                    }
-                },
-                modifier = Modifier.width(78.dp),
-                height = 46.dp,
-            )
-        }
-
-        // ---- Play / pause + seek -------------------------------------------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PlayPauseButton(
-                playing = !paused,
-                enabled = currentVideoId.isNotBlank(),
-                onClick = {
-                    if (currentVideoId.isNotBlank()) {
-                        leaderId = vm.clientId
-                        if (paused) {
-                            doPlay(position)
-                            vm.sendPlay(position)
-                        } else {
-                            doPause(position)
-                            vm.sendPause(position)
-                        }
-                    }
-                },
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                val progress = if (userSeeking) {
-                    seekValue
-                } else if (duration > 0.0) {
-                    (position / duration).coerceIn(0.0, 1.0).toFloat()
-                } else {
-                    0f
-                }
-                Slider(
-                    value = progress,
-                    onValueChange = {
-                        userSeeking = true
-                        seekValue = it
-                    },
-                    onValueChangeFinished = {
-                        val t = seekValue.toDouble() * duration
-                        userSeeking = false
-                        if (duration > 0.0) {
-                            leaderId = vm.clientId
-                            doSeek(t)
-                            vm.sendSeek(t)
-                        }
-                    },
-                    enabled = currentVideoId.isNotBlank() && duration > 0.0,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(26.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Wa.Green,
-                        activeTrackColor = Wa.Green,
-                        inactiveTrackColor = Wa.DarkLine,
-                    ),
-                )
-                Row(Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "${fmt(if (userSeeking) seekValue.toDouble() * duration else position)} / ${fmt(duration)}",
-                        color = Wa.DarkMuted,
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = if (paused) "PAUSED" else "PLAYING",
-                        color = if (paused) Wa.DarkMuted else Wa.Green,
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                    )
-                }
-            }
-        }
-
-        // ---- Presence chips ------------------------------------------------
-        if (peers.isNotEmpty()) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(peers, key = { it.id }) { p ->
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Wa.DarkCard)
-                            .border(1.dp, Wa.DarkLine, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusDot(online = true, size = 6.dp)
-                        Text(
-                            text = if (p.id == vm.clientId) "${p.name} (you)" else p.name,
-                            color = Wa.DarkText,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-        }
-
-        // ---- Chat header ---------------------------------------------------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SectionLabel("Room chat", dark = true)
-            if (messages.isNotEmpty()) {
-                Text(
-                    text = "  ${messages.size}",
-                    color = Wa.DarkMuted,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-
-        // ---- Messages ------------------------------------------------------
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Wa.DarkBg),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (messages.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Wa.DarkCard),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Filled.Send,
-                                contentDescription = null,
-                                tint = Wa.DarkMuted,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        Spacer(Modifier.height(7.dp))
-                        Text(
-                            text = "Chat yahan aayega…",
-                            color = Wa.DarkMuted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "Message bhejo — dono phones par turant dikhega.",
-                            color = Wa.DarkMuted.copy(alpha = 0.7f),
-                            fontSize = 9.5.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-            items(messages, key = { it.id }) { m ->
-                ChatBubble(m)
-            }
-        }
-
-        // ---- Composer ------------------------------------------------------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Wa.DarkHeader)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WaTextField(
-                value = chatInput,
-                onValueChange = { chatInput = it.take(500) },
-                placeholder = "Message…",
-                modifier = Modifier.weight(1f),
-                dark = true,
-                height = 46.dp,
-            )
-            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .shadow(
-                        elevation = if (chatInput.isNotBlank()) 6.dp else 0.dp,
-                        shape = CircleShape,
-                        clip = false,
-                        ambientColor = Wa.Green.copy(alpha = 0.3f),
-                        spotColor = Wa.Green.copy(alpha = 0.35f),
-                    )
+                    .size(36.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (chatInput.isNotBlank()) {
-                            Brush.linearGradient(listOf(Wa.Green, Wa.GreenDark))
-                        } else {
-                            Brush.linearGradient(listOf(Wa.DarkCard, Wa.DarkCard))
-                        },
-                    )
-                    .clickable(enabled = chatInput.isNotBlank()) {
-                        vm.sendChat(chatInput)
-                        chatInput = ""
+                    .background(Wa.DarkLine.copy(alpha = 0.6f))
+                    .clickable {
+                        clipboard.setText(AnnotatedString(code))
+                        Toast.makeText(context, "Room code copied", Toast.LENGTH_SHORT).show()
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Filled.Send,
-                    contentDescription = "Send message",
-                    tint = if (chatInput.isNotBlank()) Color.White else Wa.DarkMuted,
-                    modifier = Modifier.size(20.dp),
-                )
+                Icon(Icons.Filled.Share, contentDescription = "Copy", tint = Wa.DarkMuted, modifier = Modifier.size(17.dp))
             }
+            Spacer(Modifier.width(4.dp))
         }
-    }
-}
 
-@Composable
-private fun HeaderAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(Wa.DarkCard)
-            .border(1.dp, Wa.DarkLine, CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = description,
-            tint = Wa.Green,
-            modifier = Modifier.size(17.dp),
-        )
-    }
-}
-
-@Composable
-private fun PlayPauseButton(
-    playing: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(50.dp)
-            .shadow(
-                elevation = if (enabled) 8.dp else 0.dp,
-                shape = CircleShape,
-                clip = false,
-                ambientColor = Wa.Green.copy(alpha = 0.3f),
-                spotColor = Wa.Green.copy(alpha = 0.35f),
-            )
-            .clip(CircleShape)
-            .background(
-                if (enabled) {
-                    Brush.linearGradient(listOf(Wa.Green, Wa.GreenDark))
-                } else {
-                    Brush.linearGradient(listOf(Wa.DarkCard, Wa.DarkCard))
-                },
-            )
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (playing) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    Modifier
-                        .width(4.dp)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White),
-                )
-                Box(
-                    Modifier
-                        .width(4.dp)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White),
-                )
-            }
-        } else {
-            Icon(
-                Icons.Filled.PlayArrow,
-                contentDescription = "Play",
-                tint = if (enabled) Color.White else Wa.DarkMuted,
-                modifier = Modifier.size(30.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChatBubble(m: ChatMsg) {
-    val shape = if (m.mine) {
-        RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 3.dp)
-    } else {
-        RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 3.dp, bottomStart = 14.dp)
-    }
-    val time = remember(m.ts) { chatTime(m.ts) }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 300.dp)
-                .clip(shape)
-                .background(if (m.mine) Wa.OutDark else Wa.InDark)
-                .border(
-                    BorderStroke(
-                        1.dp,
-                        if (m.mine) Color(0x1AFFFFFF) else Color(0x14FFFFFF),
-                    ),
-                    shape,
-                )
-                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
+        // Tabs: Browse | Party
+        TabRow(
+            selectedTabIndex = tab,
+            containerColor = Wa.DarkHeader,
+            contentColor = Wa.Green,
+            indicator = { tabPositions ->
+                if (tab < tabPositions.size) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(tabPositions[tab]),
+                        color = Wa.Green,
+                    )
+                }
+            },
         ) {
-            if (!m.mine) {
-                Text(
-                    text = m.name,
-                    color = Wa.Green,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.2.sp,
-                )
-                Spacer(Modifier.height(1.dp))
+            Tab(
+                selected = tab == 0,
+                onClick = { tab = 0 },
+                text = { Text("Browse", color = if (tab == 0) Wa.Green else Wa.DarkMuted, fontWeight = FontWeight.SemiBold) },
+            )
+            Tab(
+                selected = tab == 1,
+                onClick = { tab = 1 },
+                text = { Text("Party", color = if (tab == 1) Wa.Green else Wa.DarkMuted, fontWeight = FontWeight.SemiBold) },
+            )
+        }
+
+        if (tab == 0) {
+            BrowseScreen(onLoadVideo = { id ->
+                vm.loadVideo(id)
+                resetForLoad()
+                player.load(id)
+                tab = 1
+            })
+        } else {
+            // ---- Party tab ----
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .shadow(8.dp, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF111111))
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp)),
+            ) {
+                if (currentVideoId.isBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF141414), Color(0xFF0A0A0A))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(Wa.Green.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.Green, modifier = Modifier.size(30.dp))
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text("No video loaded", color = Wa.DarkText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.SansSerif)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Paste a YouTube link below", color = Wa.DarkMuted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif)
+                        }
+                    }
+                } else {
+                    AndroidView(
+                        factory = { player.view },
+                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                    )
+                }
             }
-            Text(
-                text = m.text,
-                color = if (m.mine) Color(0xFFE9FFF7) else Wa.DarkText,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = time,
-                modifier = Modifier.align(Alignment.End),
-                color = if (m.mine) Color(0x99E9FFF7) else Wa.DarkMuted,
-                fontSize = 8.5.sp,
-                fontFamily = FontFamily.Monospace,
-            )
+
+            // Link input
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    WaTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        placeholder = "Paste YouTube link or video ID",
+                        dark = true,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                GradientButton(text = "Load", onClick = {
+                    val id = extractVideoId(urlInput)
+                    if (id != null) {
+                        vm.loadVideo(id); resetForLoad(); player.load(id); urlInput = ""
+                    } else Toast.makeText(context, "Invalid YouTube link", Toast.LENGTH_SHORT).show()
+                }, enabled = true, height = 40.dp)
+            }
+
+            // Controls: skip back, play/pause, skip forward, seek, time
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { skipBy(-15.0) }, enabled = currentVideoId.isNotBlank()) {
+                    Text(
+                        "−15",
+                        color = if (currentVideoId.isNotBlank()) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(if (currentVideoId.isNotBlank()) Wa.Green else Wa.DarkLine)
+                        .clickable(enabled = currentVideoId.isNotBlank()) {
+                            leaderId = vm.clientId
+                            if (paused) { doPlay(position, vm.clientId); vm.sendPlay(position) }
+                            else { doPause(position, vm.clientId); vm.sendPause(position) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (paused) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = "Play",
+                            tint = if (currentVideoId.isNotBlank()) Wa.DarkBg else Wa.DarkMuted,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 18.dp).background(Wa.DarkBg, RoundedCornerShape(1.dp)))
+                            Box(Modifier.size(width = 4.dp, height = 18.dp).background(Wa.DarkBg, RoundedCornerShape(1.dp)))
+                        }
+                    }
+                }
+                IconButton(onClick = { skipBy(15.0) }, enabled = currentVideoId.isNotBlank()) {
+                    Text(
+                        "+15",
+                        color = if (currentVideoId.isNotBlank()) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+
+                if (duration > 0) {
+                    Slider(
+                        value = if (userSeeking) seekValue else position.toFloat(),
+                        onValueChange = { userSeeking = true; seekValue = it },
+                        onValueChangeFinished = {
+                            val t = seekValue.toDouble()
+                            userSeeking = false
+                            leaderId = vm.clientId
+                            doSeek(t, vm.clientId)
+                            vm.sendSeek(t)
+                        },
+                        valueRange = 0f..duration.toFloat(),
+                        modifier = Modifier.weight(1f).height(32.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Wa.Green,
+                            activeTrackColor = Wa.Green,
+                            inactiveTrackColor = Wa.DarkLine,
+                        ),
+                    )
+                    Text(
+                        text = "${fmt(position)} / ${fmt(duration)}",
+                        color = Wa.DarkMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(start = 6.dp, end = 4.dp),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    if (currentVideoId.isNotBlank()) {
+                        Text("Syncing…", color = Wa.DarkMuted, fontSize = 11.sp, fontFamily = FontFamily.SansSerif, modifier = Modifier.padding(end = 8.dp))
+                    }
+                }
+            }
+
+            // Presence
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(peers, key = { it.id }) { peer ->
+                    val isYou = peer.id == vm.clientId
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (isYou) Wa.Green.copy(alpha = 0.10f) else Wa.DarkCard)
+                            .border(1.dp, if (isYou) Wa.Green.copy(alpha = 0.22f) else Wa.DarkLine, RoundedCornerShape(20.dp))
+                            .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        InitialsAvatar(name = peer.name, size = 22.dp, fontSize = 9f)
+                        Spacer(Modifier.width(6.dp))
+                        StatusDot(online = System.currentTimeMillis() - peer.lastSeen < 70_000L, size = 6.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isYou) "${peer.name} (you)" else peer.name,
+                            color = if (isYou) Wa.Green else Wa.DarkText,
+                            fontSize = 12.sp,
+                            fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            // Chat
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color(0xFF0A1217)),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (messages.isEmpty()) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            Text("Say hi — messages are synced in real time", color = Wa.DarkMuted, fontSize = 12.sp, textAlign = TextAlign.Center, fontFamily = FontFamily.SansSerif)
+                        }
+                    }
+                }
+                items(messages, key = { it.id }) { msg ->
+                    val isSystem = msg.name == "System"
+                    if (isSystem) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Wa.DarkLine.copy(alpha = 0.7f))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text(msg.text, color = Wa.DarkMuted, fontSize = 11.sp, fontFamily = FontFamily.SansSerif, textAlign = TextAlign.Center)
+                            }
+                        }
+                    } else {
+                        val isMe = msg.mine
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 300.dp)
+                                    .shadow(if (isMe) 2.dp else 1.dp, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = if (isMe) 14.dp else 4.dp, bottomEnd = if (isMe) 4.dp else 14.dp))
+                                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = if (isMe) 14.dp else 4.dp, bottomEnd = if (isMe) 4.dp else 14.dp))
+                                    .background(if (isMe) Wa.OutDark else Wa.InDark)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Column {
+                                    if (!isMe) {
+                                        Text(msg.name, color = Wa.Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.SansSerif)
+                                        Spacer(Modifier.height(2.dp))
+                                    }
+                                    Text(msg.text, color = Wa.DarkText, fontSize = 14.sp, lineHeight = 19.sp, fontFamily = FontFamily.SansSerif)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(chatTime(msg.ts), color = if (isMe) Color(0xFF8CD9BF) else Wa.DarkMuted, fontSize = 10.sp, modifier = Modifier.align(Alignment.End), fontFamily = FontFamily.SansSerif)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Chat composer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Wa.DarkHeader)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    WaTextField(
+                        value = chatInput,
+                        onValueChange = { chatInput = it },
+                        placeholder = "Message",
+                        dark = true,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(if (chatInput.isNotBlank()) Wa.Green else Wa.DarkLine)
+                        .clickable(enabled = chatInput.isNotBlank()) {
+                            if (chatInput.isNotBlank()) { vm.sendChat(chatInput); chatInput = "" }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        tint = if (chatInput.isNotBlank()) Color.White else Wa.DarkMuted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
     }
 }
