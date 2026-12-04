@@ -31,11 +31,8 @@ object YoutubeResolver {
     private const val UA_ANDROID =
         "com.google.android.youtube/20.10.38 (Linux; U; Android 13) gzip"
 
-    /**
-     * IOS_PRODUCER is currently the most reliable client for direct googlevideo
-     * URLs: it returns H.264 + AAC adaptive tracks with plain https URLs and
-     * does not force SABR/PO-token streaming on normal videos.
-     */
+    // IOS_PRODUCER / IOS expose adaptive tracks only; used as fallbacks when
+    // ANDROID does not offer a muxed progressive format.
     private const val UA_IOS_PRODUCER =
         "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
@@ -69,14 +66,38 @@ object YoutubeResolver {
             videoUrl.isNullOrEmpty().not() && audioUrl.isNullOrEmpty().not()
     }
 
-    fun resolveStreams(videoId: String): Streams = resolveStreams(videoId, 0)
+    // Cache resolved streams briefly so repeated loads / re-syncs of the same
+    // video do not hit YouTube again (avoids rate-limit / "not a bot" blocks).
+    private const val CACHE_TTL_MS = 5 * 60 * 1000L
+    private val cache = HashMap<String, Pair<Long, Streams>>()
+    private val cacheLock = Any()
 
     /**
-     * Resolve starting from a specific client.
+     * Cache-aware resolve used for a fresh load. Returns a recently resolved
+     * result when available so the app makes far fewer YouTube requests.
+     */
+    fun resolveStreams(videoId: String): Streams {
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val c = cache[videoId]
+            if (c != null) {
+                if (now - c.first < CACHE_TTL_MS) return c.second
+                cache.remove(videoId)
+            }
+        }
+        val s = resolveStreams(videoId, 0)
+        if (s.playable() && s.error.isNullOrBlank()) {
+            synchronized(cacheLock) { cache[videoId] = now to s }
+        }
+        return s
+    }
+
+    /**
+     * Resolve starting from a specific client (bypasses the cache).
      *
-     * attempt 0 = IOS_PRODUCER, 1 = ANDROID, 2 = IOS, 3 = TVHTML5, 4 = ANDROID_VR.
-     * Higher attempts cycle through the same clients again so a failed URL can be
-     * refreshed (for example after a Wi-Fi → mobile-data IP change).
+     * Order: 0 = ANDROID (best muxed source), 1 = IOS_PRODUCER, 2 = IOS,
+     * 3 = ANDROID_VR, 4 = TVHTML5. Higher attempts rotate the starting client,
+     * so a manual Retry can try a different client / refresh signed URLs.
      */
     fun resolveStreams(videoId: String, attempt: Int): Streams {
         val none = Streams(error = "No playable stream")
@@ -85,9 +106,8 @@ object YoutubeResolver {
         }
 
         // Muxed (single .mp4: video+audio in one URL) is directly playable by
-        // ExoPlayer's ProgressiveMediaSource. Adaptive DASH formats (ftypdash
-        // segments with initRange/indexRange) are NOT playable as one file,
-        // so prefer muxed across clients; fall back to adaptive only if none.
+        // ExoPlayer's ProgressiveMediaSource. Adaptive DASH formats are merged
+        // video+audio as a fallback.
         var bestMuxed: Streams? = null
         var bestAdaptive: Streams? = null
         var bestAudio: Streams? = null
@@ -103,27 +123,37 @@ object YoutubeResolver {
             if (bestAdaptive == null && s.hasAdaptivePair()) bestAdaptive = s
             if (bestAudio == null && s.playable()) bestAudio = s
             if (lastError == null && !s.error.isNullOrBlank()) lastError = s
+            // A "not a bot" / sign-in block is IP-wide: trying the remaining
+            // clients only adds requests and worsens the rate-limit. Stop early.
+            if (bestMuxed == null && bestAdaptive == null && isBotBlock(s.error)) break
         }
         return bestMuxed ?: bestAdaptive ?: bestAudio ?: lastError ?: none
+    }
+
+    fun isBotBlock(error: String?): Boolean {
+        if (error.isNullOrBlank()) return false
+        val e = error.lowercase()
+        return e.contains("not a bot") || e.contains("login_required") ||
+            e.contains("sign in") || e.contains("bot")
     }
 
     private fun tryClientIndex(videoId: String, idx: Int): Streams? {
         return try {
             when (idx) {
-                0 -> withSource(tryIosProducer(videoId), "IOS_PRODUCER")
-                1 -> withSource(
-                    tryClient(videoId, "ANDROID", "20.10.38", 35, null, UA_ANDROID, 3),
-                    "ANDROID"
-                )
+                0 -> withSource(tryAndroid(videoId), "ANDROID")
+                1 -> withSource(tryIosProducer(videoId), "IOS_PRODUCER")
                 2 -> withSource(tryIos(videoId), "IOS")
-                3 -> withSource(tryTv(videoId), "TVHTML5")
-                4 -> withSource(tryAndroidVr(videoId), "ANDROID_VR")
+                3 -> withSource(tryAndroidVr(videoId), "ANDROID_VR")
+                4 -> withSource(tryTv(videoId), "TVHTML5")
                 else -> null
             }
         } catch (_: Throwable) {
             null
         }
     }
+
+    private fun tryAndroid(videoId: String): Streams =
+        tryClient(videoId, "ANDROID", "20.10.38", 35, null, UA_ANDROID, 3)
 
     private fun withSource(s: Streams?, source: String): Streams? {
         return s?.copy(source = source)
