@@ -233,6 +233,7 @@ public final class MqttMini {
                         connectedSocket = raw;
                         socket = raw;
                         raw.connect(new InetSocketAddress(addr, connectPort), CONNECT_TIMEOUT_MS);
+                        raw.setSoTimeout(CONNECT_TIMEOUT_MS);
 
                         Socket s = tls ? wrapTls(raw, host, connectPort) : raw;
                         connectedSocket = s;
