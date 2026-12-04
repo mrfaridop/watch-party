@@ -587,9 +587,12 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 }
             }
 
-            // Load error + manual Retry (shown when a video is set but never
-            // became playable, e.g. YouTube "not a bot" block on this network).
+            // Load status + manual Retry. The hybrid player auto-falls back to
+            // YouTube's web player when native streams are blocked, so during
+            // that brief load we show a neutral hint; a real failure shows red
+            // with a Retry button.
             if (currentVideoId.isNotBlank() && duration <= 0.0 && playerStatus.isNotBlank()) {
+                val webLoading = playerStatus.startsWith("Web player se load")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -598,21 +601,23 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 ) {
                     Text(
                         text = playerStatus,
-                        color = Wa.Red,
+                        color = if (webLoading) Wa.DarkMuted else Wa.Red,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         fontFamily = FontFamily.SansSerif,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Wa.Green)
-                            .clickable { player.retry() }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text("Retry", color = Wa.DarkBg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
+                    if (!webLoading) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Wa.Green)
+                                .clickable { player.retry() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Retry", color = Wa.DarkBg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
+                        }
                     }
                 }
             }
