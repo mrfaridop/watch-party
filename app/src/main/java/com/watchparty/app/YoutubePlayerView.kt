@@ -93,6 +93,10 @@ class YoutubePlayerView(context: Context) {
                     view?.evaluateJavascript(WATCH_INJECT_JS, null)
                 } else {
                     view?.evaluateJavascript(UNMUTE_JS, null)
+                    // Some embed-restricted videos report the error as soon as the
+                    // page finishes; check immediately instead of waiting for the
+                    // delayed timer so the watch-page fallback starts sooner.
+                    checkEmbedError(0)
                 }
             }
         }
@@ -289,7 +293,7 @@ class YoutubePlayerView(context: Context) {
 
         private const val ERROR_JS =
             "(function(){try{var b=document.body?document.body.innerText:'';" +
-                "var err=/Error\\s*1(?:53|50|01)|configuration error|Video unavailable|" +
+                "var err=/Error\\s*1(?:52|53|50|01)|configuration error|Video unavailable|" +
                 "This video is unavailable/i.test(b);" +
                 "var e=!!document.querySelector('.ytp-error, .ytp-error-content-wrap, #error-screen');" +
                 "var v=document.querySelector('video');" +
