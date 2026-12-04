@@ -352,14 +352,16 @@ class RoomClient(
         val from = o.optString("from")
         if (from.isBlank() || from == clientId) return
 
-        // The broker replays retained presence to every new subscriber, and it
-        // can belong to an old session (different clientId) that is long gone.
-        // Counting that as "online" is exactly what produced a fake
-        // "2 people in room" while no live messages were actually flowing.
-        if (retained && type == "presence") return
+        val ts = o.optLong("ts", System.currentTimeMillis())
+
+        // Retained presence is replayed to (re)connecting peers. Accept it only
+        // if it is fresh (<=60s); otherwise it belongs to an old session and
+        // would cause a fake "online" status.
+        if (retained && type == "presence" &&
+            System.currentTimeMillis() - ts > 60_000L
+        ) return
 
         val name = o.optString("name", "Guest")
-        val ts = o.optLong("ts", System.currentTimeMillis())
 
         // A retained state older than half a day belongs to a past session of
         // this room code; don't auto-load a stale video on a fresh start.
@@ -371,9 +373,9 @@ class RoomClient(
         // so chat, play/pause/seek/state/load messages also keep them online.
         touchPeer(from, name)
 
-        // Presence is idempotent and retained (replayed on every subscribe), so
-        // do not de-duplicate it. Chat logs are de-duplicated per message id
-        // instead (a replayed log may legitimately contain new entries).
+        // Presence is retained (replayed on subscribe) so a (re)connecting peer
+        // sees our latest online status. Chat logs are de-duplicated per message
+        // id instead (a replayed log may legitimately contain new entries).
         // Everything else arrives once per broker.
         if (type != "presence" && type != "chatlog") {
             val key = type + "|" + from + "|" + ts + "|" +
@@ -593,9 +595,11 @@ class RoomClient(
         val payload = o.toString()
         for (m in mqtts) {
             try {
-                // Not retained: a retained "online" would linger on the public
-                // broker and be replayed to future subscribers after we leave.
-                if (m.isConnected()) m.publish(presenceTopic, payload, false)
+                // Retained presence: on reconnect / late join the broker replays
+                // our latest online status so the peer knows we are alive even
+                // if live QoS-0 heartbeats were missed while the app was
+                // backgrounded or the socket dropped.
+                if (m.isConnected()) m.publish(presenceTopic, payload, true)
             } catch (_: Throwable) {
             }
         }
