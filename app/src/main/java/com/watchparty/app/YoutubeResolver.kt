@@ -71,6 +71,12 @@ object YoutubeResolver {
     private val cache = HashMap<String, Pair<Long, Streams>>()
     private val cacheLock = Any()
 
+    fun invalidateCache(videoId: String) {
+        synchronized(cacheLock) {
+            cache.remove(videoId)
+        }
+    }
+
     /**
      * Cache-aware resolve used for a fresh load. Returns a recently resolved
      * result when available so the app makes far fewer YouTube requests.
