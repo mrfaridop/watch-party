@@ -51,14 +51,17 @@ fun BrowseScreen(
     webView: WebView,
     detected: MutableStateFlow<String?>,
     onLoadVideo: (String) -> Unit,
+    tab: Int,
 ) {
     val detectedVideoId by detected.collectAsState()
 
-    // When Browse tab becomes visible, check the current WebView URL for a
-    // video id so the "Load" bar reappears even without navigation.
-    DisposableEffect(webView) {
-        val url = webView.url
-        if (url != null) extractVideoId(url)?.let { detected.value = it }
+    // Re-detect video id whenever Browse tab becomes visible (tab == 0),
+    // so the "Load" bar reappears after switching back from Party tab.
+    DisposableEffect(tab) {
+        if (tab == 0) {
+            val url = webView.url
+            if (url != null) extractVideoId(url)?.let { detected.value = it }
+        }
         onDispose { }
     }
 
