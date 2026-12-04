@@ -75,6 +75,8 @@ public final class MqttMini {
     private final String willTopic;
     private final String willPayload;
     private final Listener listener;
+    private final boolean websocket;
+    private final String wsPath;
 
     private volatile boolean running;
     private volatile boolean connected;
@@ -92,12 +94,25 @@ public final class MqttMini {
 
     public MqttMini(String[] hosts, int port, String clientId,
                     String willTopic, String willPayload, Listener listener) {
+        this(hosts, port, clientId, willTopic, willPayload, listener, false, "/mqtt");
+    }
+
+    /**
+     * @param websocket when true the socket is upgraded to a WebSocket and MQTT
+     *                  is tunnelled over WSS. This is the transport that works
+     *                  on mobile networks which block ports 1883/8883.
+     */
+    public MqttMini(String[] hosts, int port, String clientId,
+                    String willTopic, String willPayload, Listener listener,
+                    boolean websocket, String wsPath) {
         this.hosts = hosts;
         this.port = port;
         this.clientId = clientId;
         this.willTopic = willTopic;
         this.willPayload = willPayload;
         this.listener = listener;
+        this.websocket = websocket;
+        this.wsPath = (wsPath == null || wsPath.isEmpty()) ? "/mqtt" : wsPath;
     }
 
     public void start() {
@@ -192,8 +207,17 @@ public final class MqttMini {
         while (running) {
             Socket connectedSocket = null;
             String host = hosts[Math.abs(attempt / 2) % hosts.length];
-            // Even attempts: plain 1883, odd attempts: TLS 8883 on same host.
-            boolean tls = (attempt % 2) == 1;
+            // Plain endpoints alternate 1883 <-> 8883. WebSocket endpoints always
+            // use TLS on their own port (8084 / 8884 / 8081).
+            boolean tls;
+            int connectPort;
+            if (websocket) {
+                tls = true;
+                connectPort = port;
+            } else {
+                tls = (attempt % 2) == 1;
+                connectPort = tls ? TLS_PORT : port;
+            }
             attempt++;
             brokerHost = host;
             try {
@@ -208,23 +232,32 @@ public final class MqttMini {
                         raw = new Socket();
                         connectedSocket = raw;
                         socket = raw;
-                        raw.connect(new InetSocketAddress(addr, tls ? TLS_PORT : port), CONNECT_TIMEOUT_MS);
+                        raw.connect(new InetSocketAddress(addr, connectPort), CONNECT_TIMEOUT_MS);
 
-                        Socket s = tls ? wrapTls(raw, host, TLS_PORT) : raw;
+                        Socket s = tls ? wrapTls(raw, host, connectPort) : raw;
                         connectedSocket = s;
                         socket = s;
                         usingTls = tls;
                         s.setTcpNoDelay(true);
                         s.setKeepAlive(true);
                         s.setSoTimeout(0);
-                        out = s.getOutputStream();
+
+                        InputStream in;
+                        if (websocket) {
+                            MqttWebSocket ws = MqttWebSocket.connect(s, host, connectPort, wsPath);
+                            in = ws.input();
+                            out = ws.output();
+                        } else {
+                            in = s.getInputStream();
+                            out = s.getOutputStream();
+                        }
                         connected = false;
                         lastInboundAt = System.currentTimeMillis();
                         sendPacket(buildConnect());
 
                         Thread pinger = startPinger(s);
                         try {
-                            readLoop(s.getInputStream());
+                            readLoop(in);
                         } finally {
                             if (pinger != null) pinger.interrupt();
                         }
@@ -251,7 +284,10 @@ public final class MqttMini {
                 out = null;
                 closeQuietly(connectedSocket);
                 if (running) {
-                    Log.w(TAG, "disconnected from " + brokerHost + (usingTls ? ":8883/tls" : ":1883")
+                    String ep = websocket
+                            ? (":" + port + "/wss" + wsPath)
+                            : (usingTls ? ":8883/tls" : ":1883");
+                    Log.w(TAG, "disconnected from " + brokerHost + ep
                             + " reason=" + lastReason + " backoff=" + backoff + "ms");
                     try {
                         listener.onDisconnected(lastReason);
