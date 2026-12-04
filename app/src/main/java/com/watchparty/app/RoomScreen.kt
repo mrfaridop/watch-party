@@ -174,6 +174,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         suppressUntil = nowMs() + 1500
         pendingSince = nowMs()
         intendedPlaying = true
+        paused = false
         lastT = t; lastPaused = false
         refT = t; refAt = nowMs(); refPlaying = true
         player.play(t)
@@ -188,6 +189,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         suppressUntil = nowMs() + 1500
         pendingSince = nowMs()
         intendedPlaying = false
+        paused = true
         lastT = t; lastPaused = true
         refPlaying = false
         player.pause(t)
