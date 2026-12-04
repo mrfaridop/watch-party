@@ -282,6 +282,13 @@ fun HomeScreen(vm: MainViewModel) {
                     )
                 }
             }
+            GradientButton(
+                text = "Is Device ID se room kholo",
+                enabled = canCreate,
+                onClick = { vm.joinByDeviceId(vm.deviceId, name) },
+                modifier = Modifier.fillMaxWidth(),
+                height = 46.dp,
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Is ID ko dost ko bhejo — woh isse join kar sakta hai.",
