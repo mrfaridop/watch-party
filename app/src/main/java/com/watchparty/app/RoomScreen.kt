@@ -92,7 +92,7 @@ fun extractVideoId(input: String): String? {
     val s = input.trim()
     if (s.matches(Regex("^[A-Za-z0-9_-]{11}$"))) return s
     val p = Regex("(?:v=|/embed/|youtu\\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})")
-    return p.find(s)?.groupValues?.getOrNull(1)
+    return p.find(s)?.groupValues?.getOrNull(1)?.takeIf { it.length == 11 }
 }
 
 private fun fmt(seconds: Double): String {
