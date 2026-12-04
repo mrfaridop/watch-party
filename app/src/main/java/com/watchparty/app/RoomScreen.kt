@@ -257,12 +257,26 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
 
     LaunchedEffect(Unit) {
         vm.peerJoined.collect {
-            if (currentVideoId.isNotBlank() && leaderId == vm.clientId) {
+            // Whoever already has a video should share it with the newcomer,
+            // regardless of who is "leader" (the other phone may be blank).
+            if (currentVideoId.isNotBlank()) {
                 val playing = if (paused != !intendedPlaying) intendedPlaying else !paused
                 repeat(3) { attempt ->
                     vm.sendState(currentVideoId, position, playing)
                     if (attempt < 2) delay(900L)
                 }
+            }
+        }
+    }
+
+    // Follower recovery: if this phone is connected to a peer but still has no
+    // video, keep asking for the current state. This covers a missed/raced
+    // load command (e.g. joining just as the friend pressed Load).
+    LaunchedEffect(currentVideoId, connection, peers.size) {
+        while (true) {
+            delay(3_000L)
+            if (connection == "Connected" && peers.size > 1 && currentVideoId.isBlank()) {
+                vm.requestState()
             }
         }
     }
@@ -475,7 +489,15 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                             Spacer(Modifier.height(12.dp))
                             Text("No video loaded", color = Wa.DarkText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.SansSerif)
                             Spacer(Modifier.height(4.dp))
-                            Text("Paste a YouTube link below", color = Wa.DarkMuted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif)
+                            Text(
+                                text = if (connected && peers.size > 1)
+                                    "Waiting for friend to load a video…"
+                                else
+                                    "Paste a YouTube link below",
+                                color = Wa.DarkMuted,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.SansSerif,
+                            )
                         }
                     }
                 } else {
@@ -599,7 +621,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             // that brief load we show a neutral hint; a real failure shows red
             // with a Retry button.
             if (currentVideoId.isNotBlank() && duration <= 0.0 && playerStatus.isNotBlank()) {
-                val webLoading = playerStatus.startsWith("Web player se load")
+                val infoOnly = playerStatus.contains("web player", ignoreCase = true) ||
+                    playerStatus.contains("load ho rahi", ignoreCase = true)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -608,13 +631,13 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 ) {
                     Text(
                         text = playerStatus,
-                        color = if (webLoading) Wa.DarkMuted else Wa.Red,
+                        color = if (infoOnly) Wa.DarkMuted else Wa.Red,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         fontFamily = FontFamily.SansSerif,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!webLoading) {
+                    if (!infoOnly) {
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
