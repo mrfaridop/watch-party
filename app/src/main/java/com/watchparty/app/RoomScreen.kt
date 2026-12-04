@@ -1,8 +1,14 @@
 package com.watchparty.app
 
 import android.app.Activity
+import android.graphics.Color as AndroidColor
 import android.os.SystemClock
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -49,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -108,6 +115,55 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+
+    // Hoisted WebView so it persists across tab switches (Browse <-> Party).
+    // Without this, switching tabs disposes BrowseScreen and the WebView
+    // reloads YouTube every time.
+    val detected = MutableStateFlow<String?>(null)
+
+    val webView = remember {
+        WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = true
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                cacheMode = WebSettings.LOAD_DEFAULT
+                allowFileAccess = false
+                allowContentAccess = true
+                javaScriptCanOpenWindowsAutomatically = false
+                userAgentString =
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            }
+            webViewClient = object : WebViewClient() {
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    url?.let { extractVideoId(it) }?.let { detected.value = it }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    url?.let { extractVideoId(it) }?.let { detected.value = it }
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean = false
+            }
+            setBackgroundColor(AndroidColor.BLACK)
+        }.also { it.loadUrl("https://m.youtube.com") }
+    }
+
+    val detectedVideoId by detected.collectAsState()
 
     val player = remember { ExoYoutubePlayer(context) }
     DisposableEffect(Unit) {
@@ -471,13 +527,18 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         }
 
         if (tab == 0) {
-            BrowseScreen(onLoadVideo = { id ->
-                vm.loadVideo(id)
-                leaderId = vm.clientId
-                resetForLoad()
-                player.load(id)
-                tab = 1
-            })
+            BrowseScreen(
+                webView = webView,
+                detected = detectedVideoId,
+                onLoadVideo = { id ->
+                    detected.value = null
+                    vm.loadVideo(id)
+                    leaderId = vm.clientId
+                    resetForLoad()
+                    player.load(id)
+                    tab = 1
+                }
+            )
         } else {
             // ---- Party tab ----
             Box(
