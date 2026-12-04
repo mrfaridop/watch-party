@@ -1,14 +1,28 @@
 package com.watchparty.app;
 
+import android.util.Log;
+
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Random;
+
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Tiny MQTT 3.1.1 client (QoS 0, clean session) used for room presence, chat
@@ -18,6 +32,18 @@ import java.util.Random;
  * so the app needs no account, no card and no backend. The broker keeps a
  * retained "online" presence per client and publishes a Last-Will "offline"
  * message when the TCP session dies.</p>
+ *
+ * <p>Robustness notes:</p>
+ * <ul>
+ *   <li>Resolves <b>every</b> address for the broker and prefers IPv4. Broken
+ *       IPv6 on many home/mobile networks was causing connect timeouts and a
+ *       permanent "Reconnecting…" loop.</li>
+ *   <li>Falls back from plain MQTT on {@code 1883} to MQTT-over-TLS on
+ *       {@code 8883} on the <b>same broker host</b>, so both phones still meet
+ *       even on networks that block port 1883.</li>
+ *   <li>The keepalive thread is bound to its own socket, so a stale pinger can
+ *       no longer close a freshly reconnected socket.</li>
+ * </ul>
  */
 public final class MqttMini {
 
@@ -32,11 +58,16 @@ public final class MqttMini {
         void onDisconnected(String reason);
     }
 
-    private static final int CONNECT_TIMEOUT_MS = 10000;
+    private static final String TAG = "MqttMini";
+
+    private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int PING_INTERVAL_MS = 10000;
     private static final int KEEPALIVE_SEC = 30;
     /** If nothing arrives for this long, drop and reconnect. */
     private static final long DEAD_AFTER_MS = 45000L;
+
+    /** MQTT-over-TLS listener used as a fallback when plain 1883 is blocked. */
+    private static final int TLS_PORT = 8883;
 
     private final String[] hosts;
     private final int port;
@@ -54,6 +85,7 @@ public final class MqttMini {
     private volatile long connectedAt = 0L;
     private volatile int attempt = 0;
     private volatile String brokerHost = "";
+    private volatile boolean usingTls = false;
 
     private Thread thread;
     private int packetId = 1;
@@ -85,6 +117,7 @@ public final class MqttMini {
     public void stop() {
         running = false;
         Socket s = socket;
+        socket = null;
         if (s != null) closeQuietly(s);
         Thread t = thread;
         if (t != null) t.interrupt();
@@ -157,37 +190,69 @@ public final class MqttMini {
     private void run() {
         long backoff = 1000L;
         while (running) {
-            Socket s = null;
-            int idx = Math.abs(attempt++) % hosts.length;
-            brokerHost = hosts[idx];
+            Socket connectedSocket = null;
+            String host = hosts[Math.abs(attempt / 2) % hosts.length];
+            // Even attempts: plain 1883, odd attempts: TLS 8883 on same host.
+            boolean tls = (attempt % 2) == 1;
+            attempt++;
+            brokerHost = host;
             try {
-                s = new Socket();
-                socket = s;
-                s.connect(new InetSocketAddress(brokerHost, port), CONNECT_TIMEOUT_MS);
-                s.setTcpNoDelay(true);
-                s.setKeepAlive(true);
-                s.setSoTimeout(0);
-                OutputStream o = s.getOutputStream();
-                out = o;
-                connected = false;
-                lastInboundAt = System.currentTimeMillis();
-                sendPacket(buildConnect());
-
-                Thread pinger = startPinger();
-                try {
-                    readLoop(s.getInputStream());
-                } finally {
-                    if (pinger != null) pinger.interrupt();
+                List<InetAddress> addresses = resolveOrdered(host);
+                if (addresses.isEmpty()) {
+                    throw new IOException("DNS failed for " + host);
                 }
+                IOException lastConnectError = null;
+                for (InetAddress addr : addresses) {
+                    Socket raw = null;
+                    try {
+                        raw = new Socket();
+                        connectedSocket = raw;
+                        socket = raw;
+                        raw.connect(new InetSocketAddress(addr, tls ? TLS_PORT : port), CONNECT_TIMEOUT_MS);
+
+                        Socket s = tls ? wrapTls(raw, host, TLS_PORT) : raw;
+                        connectedSocket = s;
+                        socket = s;
+                        usingTls = tls;
+                        s.setTcpNoDelay(true);
+                        s.setKeepAlive(true);
+                        s.setSoTimeout(0);
+                        out = s.getOutputStream();
+                        connected = false;
+                        lastInboundAt = System.currentTimeMillis();
+                        sendPacket(buildConnect());
+
+                        Thread pinger = startPinger(s);
+                        try {
+                            readLoop(s.getInputStream());
+                        } finally {
+                            if (pinger != null) pinger.interrupt();
+                        }
+                        lastConnectError = null;
+                        break; // readLoop returned: connection ended normally
+                    } catch (IOException ioe) {
+                        lastConnectError = ioe;
+                        closeQuietly(connectedSocket);
+                        connectedSocket = null;
+                        socket = null;
+                        out = null;
+                        // Try the next resolved address (e.g. IPv6 -> IPv4).
+                    }
+                }
+                if (lastConnectError != null) throw lastConnectError;
             } catch (Throwable t) {
                 lastReason = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                if (lastReason == null || lastReason.isEmpty()) lastReason = "connect failed";
             } finally {
                 boolean wasConnected = connected;
                 connected = false;
-                closeQuietly(s);
+                // Detach before closing so the pinger for this socket exits.
                 socket = null;
                 out = null;
+                closeQuietly(connectedSocket);
                 if (running) {
+                    Log.w(TAG, "disconnected from " + brokerHost + (usingTls ? ":8883/tls" : ":1883")
+                            + " reason=" + lastReason + " backoff=" + backoff + "ms");
                     try {
                         listener.onDisconnected(lastReason);
                     } catch (Throwable ignored) {
@@ -199,24 +264,63 @@ public final class MqttMini {
         }
     }
 
-    private Thread startPinger() {
+    /** Resolve all addresses and put IPv4 first (broken IPv6 is common). */
+    private static List<InetAddress> resolveOrdered(String host) {
+        List<InetAddress> out = new ArrayList<>();
+        try {
+            InetAddress[] all = InetAddress.getAllByName(host);
+            for (InetAddress a : all) {
+                if (a instanceof Inet4Address) out.add(a);
+            }
+            for (InetAddress a : all) {
+                if (!(a instanceof Inet4Address)) out.add(a);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "DNS resolve failed for " + host + ": " + t.getMessage());
+        }
+        return out;
+    }
+
+    private static Socket wrapTls(Socket raw, String host, int tlsPort) throws IOException {
+        try {
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, null, null);
+            SSLSocketFactory factory = ctx.getSocketFactory();
+            SSLSocket ssl = (SSLSocket) factory.createSocket(raw, host, tlsPort, true);
+            try {
+                SSLParameters params = ssl.getSSLParameters();
+                params.setServerNames(Collections.<SNIServerName>singletonList(new SNIHostName(host)));
+                ssl.setSSLParameters(params);
+            } catch (Throwable ignored) {
+            }
+            ssl.startHandshake();
+            return ssl;
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Throwable t) {
+            throw new IOException("TLS handshake failed: " + t.getMessage(), t);
+        }
+    }
+
+    private Thread startPinger(Socket connSocket) {
         Thread t = new Thread(() -> {
             while (running) {
                 sleep(PING_INTERVAL_MS);
                 if (!running) return;
+                // This pinger belongs to one connection only. If we've since
+                // reconnected, retire quietly instead of closing the new socket.
+                if (socket != connSocket) return;
                 long now = System.currentTimeMillis();
                 if (now - lastInboundAt > DEAD_AFTER_MS) {
                     lastReason = "keepalive timeout";
-                    Socket s = socket;
-                    if (s != null) closeQuietly(s);
+                    if (socket == connSocket) closeQuietly(connSocket);
                     return;
                 }
                 if (connected) {
                     try {
                         sendPacket(new byte[] {(byte) 0xC0, 0x00});
                     } catch (Throwable e) {
-                        Socket s = socket;
-                        if (s != null) closeQuietly(s);
+                        if (socket == connSocket) closeQuietly(connSocket);
                         return;
                     }
                 }
