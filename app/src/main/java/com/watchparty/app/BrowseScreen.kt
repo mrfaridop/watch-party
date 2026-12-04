@@ -59,9 +59,11 @@ fun BrowseScreen(
     }
 
     // Prefer the freshly-detected id from the current URL; fall back to the
-    // retained id from WebView navigation callbacks.
+    // retained id from WebView navigation callbacks. Only show Load bar if we
+    // have a valid 11-char YouTube video id.
     val urlDetected = extractVideoId(webView.url ?: "")
-    val effectiveDetected = detectedVideoId ?: urlDetected
+    val effectiveDetected = detectedVideoId?.takeIf { it.length == 11 }
+        ?: urlDetected?.takeIf { it.length == 11 }
 
     Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
         AndroidView(
@@ -69,7 +71,7 @@ fun BrowseScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (effectiveDetected != null) {
+        effectiveDetected?.let { vid ->
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -103,7 +105,7 @@ fun BrowseScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkBg)
-                        .clickable { onLoadVideo(effectiveDetected) }
+                        .clickable { onLoadVideo(vid) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
