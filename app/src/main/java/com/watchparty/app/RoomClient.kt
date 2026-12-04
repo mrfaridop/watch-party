@@ -328,7 +328,9 @@ class RoomClient(
             } catch (_: Throwable) {
             }
         }
-        publishRetainedState()
+        // Do NOT re-publish our own state here: after being backgrounded our
+        // lastT/lastPlaying are stale and would clobber the peer's newer state.
+        // If we are the leader the 2.5s heartbeat republishes the live position.
         publishChatLog()
         sendEvent("syncreq")
     }
