@@ -123,7 +123,7 @@ class RoomClient(
             if (!running) return
             publishPresence(true)
             prune()
-            main.postDelayed(this, 10_000L)
+            main.postDelayed(this, 5_000L) // every 5s instead of 10s
         }
     }
 
@@ -133,7 +133,7 @@ class RoomClient(
 
         // No Last-Will: with several simultaneous connections a drop on one
         // broker would publish a false "offline" while the others are still up.
-        // Presence is refreshed every 10s and stale peers are pruned after 35s.
+        // Presence is refreshed every 5s and stale peers are pruned after 20s.
         //
         // Plain MQTT (1883, TLS 8883 fallback) AND MQTT-over-WSS (8084/8884/
         // 8081) are opened at the same time. Mobile carriers often block the
@@ -366,6 +366,10 @@ class RoomClient(
         if (retained && type == "state" &&
             System.currentTimeMillis() - ts > 12L * 60L * 60L * 1000L
         ) return
+
+        // Any message from a peer means they are alive — refresh their lastSeen
+        // so chat, play/pause/seek/state/load messages also keep them online.
+        touchPeer(from, name)
 
         // Presence is idempotent and retained (replayed on every subscribe), so
         // do not de-duplicate it. Chat logs are de-duplicated per message id
@@ -604,8 +608,17 @@ class RoomClient(
         }
     }
 
+    /** Refresh a peer's lastSeen on any incoming message so chat/video activity
+     *  also keeps them marked as online, not just presence heartbeats. */
+    private fun touchPeer(from: String, name: String) {
+        synchronized(peers) {
+            peers[from] = Peer(from, name, System.currentTimeMillis())
+        }
+        emitPeers()
+    }
+
     private fun prune() {
-        val cutoff = System.currentTimeMillis() - 35_000L
+        val cutoff = System.currentTimeMillis() - 20_000L
         synchronized(peers) {
             val it = peers.entries.iterator()
             while (it.hasNext()) {
