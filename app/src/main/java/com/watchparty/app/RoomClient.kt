@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
@@ -66,8 +67,30 @@ class RoomClient(
     private val base = "watchparty/v1/${roomCode.uppercase()}"
     private val evTopic = "$base/ev"
     private val presenceTopic = "$base/p/$clientId"
+
+    // Retained latest playback state. A phone that joins late, or that was
+    // suspended in the background and reconnects, gets the video + position
+    // immediately from the broker instead of waiting for a live heartbeat.
+    private val stateTopic = "$base/state"
+
+    // Retained per-sender chat log. Android freezes backgrounded apps and QoS 0
+    // messages are not stored, so a phone that missed live chat catches up from
+    // these retained logs when it comes back / re-subscribes.
+    private val chatLogTopic = "$base/cl/$clientId"
+
     private val peers = LinkedHashMap<String, Peer>()
     private val main = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var currentVid = ""
+    @Volatile
+    private var lastT = 0.0
+    @Volatile
+    private var lastPlaying = false
+    private var chatSeq = 0
+
+    private val chatLog = LinkedHashMap<String, JSONObject>()
+    private val chatIds = HashSet<String>()
 
     private data class OutEvent(
         val topic: String,
@@ -165,6 +188,9 @@ class RoomClient(
         synchronized(outbox) { outbox.clear() }
         try {
             publishPresence(false)
+            // Drop our retained chat snapshot so it doesn't linger on the
+            // public broker after we leave. The peer keeps its own copy.
+            publish(chatLogTopic, "", true)
         } catch (_: Throwable) {
         }
         for (m in mqtts) {
@@ -220,37 +246,60 @@ class RoomClient(
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val ts = System.currentTimeMillis()
-        val local = ChatMsg("me-$ts-${System.nanoTime()}", displayName, trimmed, ts, true)
+        val id = "$clientId-$ts-${chatSeq++}"
+        val o = JSONObject()
+        o.put("v", 1)
+        o.put("type", "chat")
+        o.put("from", clientId)
+        o.put("name", displayName)
+        o.put("ts", ts)
+        o.put("text", trimmed)
+        o.put("id", id)
+        val local = ChatMsg(id, displayName, trimmed, ts, true)
         main.post { onChat(local) }
-        sendEvent("chat", JSONObject().put("text", trimmed))
+        rememberChat(o)
+        publishEvent(o)
+        publishChatLog()
     }
 
     fun sendLoad(videoId: String) {
+        currentVid = videoId
+        lastT = 0.0
+        lastPlaying = false
         sendEvent("load", JSONObject().put("vid", videoId))
+        publishRetainedState()
     }
 
     fun sendPlay(t: Double) {
+        lastT = t
+        lastPlaying = true
         sendEvent("play", JSONObject().put("t", t))
+        publishRetainedState()
     }
 
     fun sendPause(t: Double) {
+        lastT = t
+        lastPlaying = false
         sendEvent("pause", JSONObject().put("t", t))
+        publishRetainedState()
     }
 
     fun sendSeek(t: Double) {
+        lastT = t
         sendEvent("seek", JSONObject().put("t", t))
+        publishRetainedState()
     }
 
     /** Lightweight heartbeat so a lost play/pause/seek fixes itself. */
     fun sendSync(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
-        sendEvent(
-            "state",
-            JSONObject()
-                .put("vid", videoId)
-                .put("t", t)
-                .put("playing", playing),
-        )
+        currentVid = videoId
+        lastT = t
+        lastPlaying = playing
+        // Only the retained state topic is used for the heartbeat: it reaches
+        // live subscribers immediately *and* is replayed to a phone that was
+        // suspended. Sending a second copy on /ev caused two seeks per beat.
+        publishRetainedState()
     }
 
     /** Sends the current room state to a peer who just joined. */
@@ -263,6 +312,24 @@ class RoomClient(
 
     /** Ask the other phone to resend its current video + position. */
     fun requestState() {
+        sendEvent("syncreq")
+    }
+
+    /**
+     * Called when the app comes back to the foreground. Re-subscribing makes
+     * the brokers replay the retained state + chat logs, so a phone that was
+     * frozen in the background catches up on video/position and missed chat.
+     */
+    fun refresh() {
+        if (!running) return
+        for (m in mqtts) {
+            try {
+                if (m.isConnected()) m.subscribe("$base/#")
+            } catch (_: Throwable) {
+            }
+        }
+        publishRetainedState()
+        publishChatLog()
         sendEvent("syncreq")
     }
 
@@ -285,9 +352,17 @@ class RoomClient(
         val name = o.optString("name", "Guest")
         val ts = o.optLong("ts", System.currentTimeMillis())
 
+        // A retained state older than half a day belongs to a past session of
+        // this room code; don't auto-load a stale video on a fresh start.
+        if (retained && type == "state" &&
+            System.currentTimeMillis() - ts > 12L * 60L * 60L * 1000L
+        ) return
+
         // Presence is idempotent and retained (replayed on every subscribe), so
-        // do not de-duplicate it. Everything else arrives once per broker.
-        if (type != "presence") {
+        // do not de-duplicate it. Chat logs are de-duplicated per message id
+        // instead (a replayed log may legitimately contain new entries).
+        // Everything else arrives once per broker.
+        if (type != "presence" && type != "chatlog") {
             val key = type + "|" + from + "|" + ts + "|" +
                 o.optString("text") + "|" + o.optString("vid") + "|" +
                 o.optDouble("t") + "|" + o.optBoolean("playing")
@@ -327,14 +402,22 @@ class RoomClient(
                     sendEvent("ping", JSONObject().put("name", displayName))
                 }
                 // Both join and syncreq ask us for the current video state.
-                if (type != "ping") main.post { onPeerJoined(from) }
+                if (type != "ping") {
+                    // Answer immediately AND refresh the retained copies so a
+                    // newcomer that subscribed a moment too late still gets them.
+                    publishRetainedState()
+                    publishChatLog()
+                    main.post { onPeerJoined(from) }
+                }
             }
 
-            "chat" -> {
-                val text = o.optString("text")
-                if (text.isNotBlank()) {
-                    val msg = ChatMsg("$from-$ts-${System.nanoTime()}", name, text, ts, false)
-                    main.post { onChat(msg) }
+            "chat" -> handleIncomingChat(o)
+
+            "chatlog" -> {
+                val arr = o.optJSONArray("messages") ?: return
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    handleIncomingChat(m)
                 }
             }
 
@@ -368,7 +451,7 @@ class RoomClient(
         }
     }
 
-    private fun sendEvent(type: String, extra: JSONObject = JSONObject()) {
+    private fun buildEvent(type: String, extra: JSONObject = JSONObject()): JSONObject {
         val o = JSONObject()
         o.put("v", 1)
         o.put("type", type)
@@ -380,6 +463,14 @@ class RoomClient(
             val k = keys.next()
             o.put(k, extra.get(k))
         }
+        return o
+    }
+
+    private fun sendEvent(type: String, extra: JSONObject = JSONObject()) {
+        publishEvent(buildEvent(type, extra))
+    }
+
+    private fun publishEvent(o: JSONObject) {
         val payload = o.toString()
         if (!publish(evTopic, payload, false)) {
             synchronized(outbox) {
@@ -387,6 +478,67 @@ class RoomClient(
                 outbox.addLast(OutEvent(evTopic, payload, false, System.currentTimeMillis()))
             }
         }
+    }
+
+    /** Publish (retained) the current video/position for late or resuming peers. */
+    private fun publishRetainedState() {
+        val vid = currentVid
+        if (vid.isBlank()) return
+        val o = JSONObject()
+        o.put("v", 1)
+        o.put("type", "state")
+        o.put("from", clientId)
+        o.put("name", displayName)
+        o.put("vid", vid)
+        o.put("t", lastT)
+        o.put("playing", lastPlaying)
+        o.put("ts", System.currentTimeMillis())
+        publish(stateTopic, o.toString(), true)
+    }
+
+    private fun rememberChat(o: JSONObject) {
+        val id = o.optString("id")
+        if (id.isBlank()) return
+        synchronized(chatLog) {
+            chatLog[id] = o
+            while (chatLog.size > 40) {
+                val first = chatLog.keys.firstOrNull() ?: break
+                chatLog.remove(first)
+            }
+        }
+    }
+
+    /** Publish (retained) this phone's recent chat so a resuming peer can catch up. */
+    private fun publishChatLog() {
+        val arr = JSONArray()
+        synchronized(chatLog) {
+            for (v in chatLog.values) arr.put(v)
+        }
+        if (arr.length() == 0) return
+        val o = JSONObject()
+        o.put("v", 1)
+        o.put("type", "chatlog")
+        o.put("from", clientId)
+        o.put("name", displayName)
+        o.put("ts", System.currentTimeMillis())
+        o.put("messages", arr)
+        publish(chatLogTopic, o.toString(), true)
+    }
+
+    private fun handleIncomingChat(o: JSONObject) {
+        val from = o.optString("from")
+        if (from.isBlank() || from == clientId) return
+        val text = o.optString("text")
+        if (text.isBlank()) return
+        val ts = o.optLong("ts", System.currentTimeMillis())
+        val id = o.optString("id").ifBlank { "$from-$ts" }
+        synchronized(chatIds) {
+            if (!chatIds.add(id)) return
+            if (chatIds.size > 1000) chatIds.clear()
+        }
+        rememberChat(o)
+        val msg = ChatMsg(id, o.optString("name", "Guest"), text, ts, false)
+        main.post { onChat(msg) }
     }
 
     private fun flushOutbox() {
