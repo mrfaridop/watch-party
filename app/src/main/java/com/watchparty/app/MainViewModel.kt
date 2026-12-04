@@ -47,6 +47,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // launch also avoids stale MQTT session takeovers after a crash.
     val clientId: String = UUID.randomUUID().toString()
 
+    // Persistent device ID (like DuoCall). Shown on the home screen so a friend
+    // can join by entering this ID instead of a room code. Persisted across
+    // launches, unlike per-launch clientId which changes every time.
+    private val deviceIdKey = "deviceId"
+    private val _deviceId: String = prefs.getString(deviceIdKey, null) ?: run {
+        val id = (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("")
+        prefs.edit().putString(deviceIdKey, id).apply()
+        id
+    }
+    val deviceId: String = _deviceId
+
     // De-duplicate chat by stable message id so retained catch-up + live copies
     // never show the same message twice.
     private val msgSeen = HashSet<String>()
@@ -116,6 +127,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         c.start()
 
         _screen.value = Screen.Room(cleanCode, cleanName)
+    }
+
+    /** Join using a friend's device ID (treated as the room code). */
+    fun joinByDeviceId(deviceId: String, name: String) {
+        val cleanCode = deviceId.trim().uppercase().filter { it.isLetterOrDigit() }
+        if (cleanCode.isNotBlank()) joinRoom(cleanCode, name)
     }
 
     fun leaveRoom() {
