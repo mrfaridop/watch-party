@@ -29,6 +29,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _connection = MutableStateFlow("Offline")
     val connection: StateFlow<String> = _connection.asStateFlow()
 
+    /** Number of live broker/transport links (raw + WebSocket). */
+    private val _links = MutableStateFlow(0)
+    val links: StateFlow<Int> = _links.asStateFlow()
+
     private val _currentVideoId = MutableStateFlow("")
     val currentVideoId: StateFlow<String> = _currentVideoId.asStateFlow()
 
@@ -63,6 +67,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _peers.value = emptyList()
         _currentVideoId.value = ""
         _connection.value = "Connecting…"
+        _links.value = 0
 
         val c = RoomClient(
             roomCode = cleanCode,
@@ -88,6 +93,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onStatus = { _connection.value = it },
             onPeerJoined = { peerJoined.tryEmit(it) },
+            onLinks = { _links.value = it },
         )
         client = c
         c.start()
@@ -102,6 +108,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _messages.value = emptyList()
         _currentVideoId.value = ""
         _connection.value = "Offline"
+        _links.value = 0
     }
 
     fun sendChat(text: String) {
