@@ -119,7 +119,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     // Hoisted WebView so it persists across tab switches (Browse <-> Party).
     // Without this, switching tabs disposes BrowseScreen and the WebView
     // reloads YouTube every time.
-    val detected = MutableStateFlow<String?>(null)
+    val detected = remember { MutableStateFlow<String?>(null) }
 
     val webView = remember {
         WebView(context).apply {
