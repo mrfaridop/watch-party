@@ -164,10 +164,16 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         peerById[id]?.name ?: if (id == vm.clientId) name else "Friend"
 
     fun resetForLoad() {
+        position = 0.0
+        duration = 0.0
+        paused = true
         intendedPlaying = false
         lastPaused = true
+        lastT = 0.0
+        refT = 0.0
         pendingSince = 0L
         refPlaying = false
+        playerStatus = ""
         suppressUntil = nowMs() + 1500
         loadAt = nowMs() // new video just started loading
     }
