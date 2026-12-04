@@ -21,41 +21,24 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
 
-/**
- * Native Media3 ExoPlayer wrapper for the Party tab, with a hybrid fallback.
- *
- * Primary path: resolve YouTube stream URLs on-device via [YoutubeResolver] and
- * play either a muxed progressive file or a merged adaptive video+audio pair.
- *
- * Fallback path (same trick DuoCall uses): when YouTube blocks native InnerTube
- * clients ("Sign in to confirm you're not a bot" / 403), the real YouTube web
- * player is loaded inside a Chromium WebView. That player runs YouTube's own
- * BotGuard/PoToken and mints its own signed stream, so the video plays even when
- * every native client is blocked. The web player is kept in sync by driving its
- * <video> element with JavaScript (play / pause / seek / read currentTime).
- *
- * The fallback is only used when native playback fails; normal videos always
- * stay on native ExoPlayer.
- */
 class ExoYoutubePlayer(context: Context) {
 
     private val ctx = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Called on the main thread with a short status/error message ("" = ok). */
     @Volatile
     var onStatus: ((String) -> Unit)? = null
 
@@ -67,7 +50,6 @@ class ExoYoutubePlayer(context: Context) {
         useController = false
     }
 
-    /** Container holding the native PlayerView and (when needed) the web player. */
     private val root = FrameLayout(ctx).apply {
         addView(
             playerView,
@@ -110,13 +92,13 @@ class ExoYoutubePlayer(context: Context) {
             .setReadTimeoutMs(20000)
     )
 
-    /** The Android View to place in the Compose layout (AndroidView factory). */
     val view: View get() = root
 
     @Volatile private var currentVideoId = ""
     @Volatile private var mediaReady = false
-    private var pendingAction: String? = null // "play:<ms>" | "pause:<ms>" | "seek:<ms>"
+    private var pendingAction: String? = null
     @Volatile private var pendingTarget = ""
+    @Volatile private var resolveGen = 0L
 
     @Volatile private var errorRetries = 0
     @Volatile private var retrySeq = 0
@@ -133,24 +115,28 @@ class ExoYoutubePlayer(context: Context) {
     private var fbWebView: WebView? = null
     private var fbPending: String? = null
     private var fbAppliedOnce = false
+    private var fbFallbackPageRunnable: Runnable? = null
+    private var fbWatchdogRunnable: Runnable? = null
 
     init {
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val vid = currentVideoId
                 if (vid.isBlank()) return
+                YoutubeResolver.invalidateCache(vid)
                 retrySeekMs = if (player.currentPosition > 0) player.currentPosition else retrySeekMs
                 resumeAfterRetry = player.playWhenReady || player.isPlaying
                 if (errorRetries < 5) {
                     errorRetries++
-                    onStatus?.invoke("Reconnecting stream… (${errorRetries}/5)")
-                    // Fresh signed URLs / different client usually fixes 403/expired URLs.
+                    val nextAttempt = errorRetries
+                    onStatus?.invoke("Reconnecting stream… ($nextAttempt/5)")
                     scope.launch(Dispatchers.Main) {
-                        delay(700L * errorRetries)
-                        startLoad(vid, fresh = false, attempt = errorRetries, useCache = false)
+                        delay(700L * nextAttempt)
+                        if (pendingTarget != vid) return@launch
+                        resolving = false
+                        startLoad(vid, fresh = false, attempt = nextAttempt, useCache = false)
                     }
                 } else {
-                    // Native keeps failing on every client — last resort only.
                     activateFallback(vid)
                 }
             }
@@ -159,22 +145,24 @@ class ExoYoutubePlayer(context: Context) {
 
     fun load(videoId: String) {
         if (videoId.isBlank()) return
-        // Already playing / already resolving / already on web player for this video.
         if (videoId == currentVideoId && (mediaReady || resolving || fallbackActive)) return
         startLoad(videoId, fresh = true, attempt = 0, useCache = true)
     }
 
-    /** Manual Retry: leave the web fallback, rotate client, try native again. */
     fun retry() {
         val vid = currentVideoId
         if (vid.isBlank()) return
+        YoutubeResolver.invalidateCache(vid)
         destroyFallback()
         retrySeq = (retrySeq + 1) % 5
+        errorRetries = 0
         retrySeekMs = 0L
         resumeAfterRetry = true
+        resolving = false
         startLoad(vid, fresh = false, attempt = retrySeq, useCache = false)
     }
 
+    /** Must be called on the Main thread. */
     private fun startLoad(videoId: String, fresh: Boolean, attempt: Int, useCache: Boolean) {
         if (resolving && videoId == pendingTarget) return
         val newVideo = fresh || videoId != currentVideoId
@@ -191,25 +179,25 @@ class ExoYoutubePlayer(context: Context) {
             pendingAction = null
             destroyFallback()
         }
+        val gen = ++resolveGen
         resolving = true
         pendingTarget = videoId
         mediaReady = false
-        onStatus?.invoke("Video load ho rahi hai…") // show activity, clear on success
+        onStatus?.invoke("Video load ho rahi hai…")
         playerView.player = player
         player.stop()
         player.clearMediaItems()
-        scope.launch { doResolve(videoId, attempt, useCache) }
+        scope.launch { doResolve(videoId, attempt, useCache, gen) }
     }
 
-    private suspend fun doResolve(videoId: String, attempt: Int, useCache: Boolean) {
+    private suspend fun doResolve(videoId: String, attempt: Int, useCache: Boolean, gen: Long) {
         try {
-            if (pendingTarget != videoId) return
-            // Try several client rotations before giving up on native playback.
+            if (pendingTarget != videoId || resolveGen != gen) return
             var streams: YoutubeResolver.Streams? = null
             var lastErr: String? = null
             val maxTries = if (useCache) 1 else 3
             for (tryN in 0 until maxTries) {
-                if (pendingTarget != videoId) return
+                if (pendingTarget != videoId || resolveGen != gen) return
                 val a = attempt + tryN
                 val s = try {
                     if (useCache && tryN == 0) YoutubeResolver.resolveStreams(videoId)
@@ -225,10 +213,11 @@ class ExoYoutubePlayer(context: Context) {
                 lastErr = s?.error ?: lastErr
                 if (tryN < maxTries - 1) delay(350L)
             }
-            if (pendingTarget != videoId) return
+            if (pendingTarget != videoId || resolveGen != gen) return
+
             if (streams != null) {
                 withContext(Dispatchers.Main) {
-                    if (pendingTarget != videoId) return@withContext
+                    if (pendingTarget != videoId || resolveGen != gen) return@withContext
                     try {
                         val source = buildSource(streams)
                         mediaReady = true
@@ -239,39 +228,42 @@ class ExoYoutubePlayer(context: Context) {
                         applyPending()
                         onStatus?.invoke("")
                     } catch (_: Throwable) {
-                        // Build/prepare failed on this stream set — rotate client.
+                        YoutubeResolver.invalidateCache(videoId)
                         errorRetries++
                         if (errorRetries < 5) {
-                            onStatus?.invoke("Reconnecting stream… (${errorRetries}/5)")
-                            startLoad(videoId, fresh = false, attempt = errorRetries, useCache = false)
+                            val next = errorRetries
+                            onStatus?.invoke("Reconnecting stream… ($next/5)")
+                            resolving = false
+                            startLoad(videoId, fresh = false, attempt = next, useCache = false)
                         } else {
                             activateFallback(videoId)
                         }
                     }
                 }
             } else {
-                // Native resolve failed on all tried clients. Try one more fresh
-                // rotation before falling back to the web player.
                 if (errorRetries < 4) {
                     errorRetries++
                     val next = errorRetries
                     withContext(Dispatchers.Main) {
-                        if (pendingTarget != videoId) return@withContext
-                        onStatus?.invoke("Reconnecting stream… (${next}/5)")
+                        if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                        onStatus?.invoke("Reconnecting stream… ($next/5)")
                     }
                     delay(500L)
-                    startLoad(videoId, fresh = false, attempt = next, useCache = false)
+                    withContext(Dispatchers.Main) {
+                        if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                        resolving = false
+                        startLoad(videoId, fresh = false, attempt = next, useCache = false)
+                    }
                 } else {
                     withContext(Dispatchers.Main) {
-                        if (pendingTarget != videoId) return@withContext
-                        // Last resort only: web player.
+                        if (pendingTarget != videoId || resolveGen != gen) return@withContext
                         onStatus?.invoke(errorText(lastErr))
                         activateFallback(videoId)
                     }
                 }
             }
         } finally {
-            if (pendingTarget == videoId) resolving = false
+            if (resolveGen == gen) resolving = false
         }
     }
 
@@ -305,7 +297,6 @@ class ExoYoutubePlayer(context: Context) {
         try { player.stop() } catch (_: Throwable) {}
         try { playerView.visibility = View.GONE } catch (_: Throwable) {}
 
-        // Drop any previous web player before creating a new one.
         removeWebView()
 
         try {
@@ -321,7 +312,6 @@ class ExoYoutubePlayer(context: Context) {
                 allowContentAccess = true
                 cacheMode = WebSettings.LOAD_DEFAULT
                 try { mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW } catch (_: Throwable) {}
-                // Real Chrome UA: YouTube blocks WebView ("wv") user agents.
                 userAgentString = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                     "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
             }
@@ -347,33 +337,35 @@ class ExoYoutubePlayer(context: Context) {
             )
             fbWebView = w
             onStatus?.invoke("Native stream block — web player load ho raha hai…")
-            w.loadUrl(
-                "https://www.youtube.com/embed/$videoId" +
-                    "?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1"
-            )
+            val embedUrl = "https://www.youtube.com/embed/$videoId" +
+                "?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1&enablejsapi=1" +
+                "&origin=https%3A%2F%2Fwww.youtube.com" +
+                "&widget_referrer=https%3A%2F%2Fwww.youtube.com"
+            w.loadUrl(embedUrl, mapOf("Referer" to "https://www.youtube.com/"))
             mainHandler.post(fbProbe)
 
-            // Embed-disabled videos: after 6s with no media, try the full watch page.
-            mainHandler.postDelayed(object : Runnable {
-                override fun run() {
-                    if (!fallbackActive || fbWebView == null) return
-                    if (fbDuration <= 0.0 && fbTime <= 0.0) {
-                        try {
-                            fbWebView?.loadUrl("https://m.youtube.com/watch?v=$videoId")
-                        } catch (_: Throwable) {}
-                    }
+            val fbPageRun = Runnable {
+                if (!fallbackActive || fbWebView == null || currentVideoId != videoId) return@Runnable
+                if (fbDuration <= 0.0 && fbTime <= 0.0) {
+                    try {
+                        fbWebView?.loadUrl(
+                            "https://m.youtube.com/watch?v=$videoId",
+                            mapOf("Referer" to "https://www.youtube.com/")
+                        )
+                    } catch (_: Throwable) {}
                 }
-            }, 6000L)
+            }
+            fbFallbackPageRunnable = fbPageRun
+            mainHandler.postDelayed(fbPageRun, 6000L)
 
-            // Watchdog: still nothing after 22s -> surface a real error.
-            mainHandler.postDelayed(object : Runnable {
-                override fun run() {
-                    if (!fallbackActive || fbWebView == null) return
-                    if (fbDuration <= 0.0 && fbTime <= 0.0) {
-                        onStatus?.invoke("Web player load nahi hua. Retry dabao.")
-                    }
+            val watchdogRun = Runnable {
+                if (!fallbackActive || fbWebView == null || currentVideoId != videoId) return@Runnable
+                if (fbDuration <= 0.0 && fbTime <= 0.0) {
+                    onStatus?.invoke("Web player load nahi hua. Retry dabao.")
                 }
-            }, 22000L)
+            }
+            fbWatchdogRunnable = watchdogRun
+            mainHandler.postDelayed(watchdogRun, 22000L)
         } catch (t: Throwable) {
             fallbackActive = false
             mediaReady = false
@@ -381,7 +373,6 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    /** Force YouTube's <video> element to start (muted first, then unmute). */
     private fun injectWebPlayer() {
         val w = fbWebView ?: return
         val js = "(function(){try{" +
@@ -402,7 +393,6 @@ class ExoYoutubePlayer(context: Context) {
         try { w.evaluateJavascript(js, null) } catch (_: Throwable) {}
     }
 
-    /** Poll the web player's <video> so sync/seek bar/button stay live. */
     private val fbProbe = object : Runnable {
         override fun run() {
             val w = fbWebView
@@ -431,7 +421,6 @@ class ExoYoutubePlayer(context: Context) {
                                     applyFallback(pend)
                                 }
                             }
-                            // Autoplay may start muted; unmute as soon as it plays.
                             if (!fbPaused && fbMuted) {
                                 fbWebView?.evaluateJavascript(
                                     "(function(){try{var v=document.querySelector('video');" +
@@ -471,12 +460,18 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private fun removeWebView() {
+        mainHandler.removeCallbacks(fbProbe)
+        fbFallbackPageRunnable?.let { mainHandler.removeCallbacks(it) }
+        fbFallbackPageRunnable = null
+        fbWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        fbWatchdogRunnable = null
+
         val w = fbWebView ?: return
         fbWebView = null
-        mainHandler.removeCallbacks(fbProbe)
         try { (w.parent as? ViewGroup)?.removeView(w) } catch (_: Throwable) {}
-        try { w.loadUrl("about:blank") } catch (_: Throwable) {}
         try { w.stopLoading() } catch (_: Throwable) {}
+        try { w.onPause() } catch (_: Throwable) {}
+        try { w.loadUrl("about:blank") } catch (_: Throwable) {}
         try { w.destroy() } catch (_: Throwable) {}
     }
 
@@ -514,7 +509,6 @@ class ExoYoutubePlayer(context: Context) {
             .createMediaSource(MediaItem.fromUri(url))
     }
 
-    /** Queue a play/pause/seek; applied immediately if media is ready, else buffered. */
     private fun queue(action: String) {
         if (!mediaReady || pendingTarget != currentVideoId) {
             pendingAction = action
@@ -531,8 +525,6 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun apply(action: String) {
         if (fallbackActive) {
-            // Web player may not have a <video> element yet; remember the intent
-            // and re-apply it once the probe sees a duration.
             if (fbDuration <= 0.0) fbPending = action
             applyFallback(action)
             return
@@ -557,9 +549,9 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    fun play(t: Double) { queue("play:${t.toLong() * 1000}") }
-    fun pause(t: Double) { queue("pause:${t.toLong() * 1000}") }
-    fun seek(t: Double) { queue("seek:${t.toLong() * 1000}") }
+    fun play(t: Double) { queue("play:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
+    fun pause(t: Double) { queue("pause:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
+    fun seek(t: Double) { queue("seek:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
 
     fun isReady(): Boolean =
         if (fallbackActive) fbDuration > 0.0
@@ -576,12 +568,12 @@ class ExoYoutubePlayer(context: Context) {
         val p = player
         val position = p.currentPosition.toDouble() / 1000.0
         val duration = p.duration.toDouble() / 1000.0
-        val paused = !p.playWhenReady || p.playbackState == Player.STATE_IDLE ||
-            p.playbackState == Player.STATE_BUFFERING
+        val paused = !p.playWhenReady || p.playbackState == Player.STATE_IDLE
         cb(position, if (duration.isFinite() && duration > 0) duration else 0.0, paused)
     }
 
     fun destroy() {
+        resolveGen++
         scope.cancel()
         destroyFallback()
         playerView.player = null
