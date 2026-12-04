@@ -18,10 +18,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,35 +35,33 @@ import androidx.compose.ui.viewinterop.AndroidView
 /**
  * Browse tab: full YouTube website (mobile) in a native WebView.
  *
- * The WebView is created and owned by [RoomScreen] (hoisted via `remember`)
- * so that switching between Browse and Party tabs does NOT destroy and
- * recreate the WebView — which previously caused YouTube to reload every
- * time you opened the Browse tab.
- *
- * Watches the `detected` video id and shows a "Load in Party" bar so the
- * current video can be opened in the synced ExoPlayer Party tab.
- *
- * When Browse tab becomes visible, the current WebView URL is checked for a
- * video id so the "Load" bar reappears even if no navigation happened.
+ * The WebView is hoisted from [RoomScreen] via `remember` so switching tabs
+ * does NOT destroy/recreate it. The "Load" bar is shown whenever the current
+ * WebView URL (or a video detected via navigation callbacks) contains a
+ * YouTube video id.
  */
 @Composable
 fun BrowseScreen(
     webView: WebView,
     detected: MutableStateFlow<String?>,
     onLoadVideo: (String) -> Unit,
-    tab: Int,
 ) {
     val detectedVideoId by detected.collectAsState()
 
-    // Re-detect video id whenever Browse tab becomes visible (tab == 0),
-    // so the "Load" bar reappears after switching back from Party tab.
-    DisposableEffect(tab) {
-        if (tab == 0) {
-            val url = webView.url
-            if (url != null) extractVideoId(url)?.let { detected.value = it }
+    // Re-detect whenever Browse tab becomes visible so the Load bar reappears
+    // after switching back from Party tab.
+    DisposableEffect(webView, detectedVideoId) {
+        val url = webView.url
+        if (url != null) {
+            extractVideoId(url)?.let { detected.value = it }
         }
         onDispose { }
     }
+
+    // Prefer the freshly-detected id from the current URL; fall back to the
+    // retained id from WebView navigation callbacks.
+    val urlDetected = extractVideoId(webView.url ?: "")
+    val effectiveDetected = detectedVideoId ?: urlDetected
 
     Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
         AndroidView(
@@ -71,8 +69,7 @@ fun BrowseScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (detectedVideoId != null) {
-            val vid = detectedVideoId
+        if (effectiveDetected != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -106,7 +103,7 @@ fun BrowseScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkBg)
-                        .clickable { onLoadVideo(vid!!) }
+                        .clickable { onLoadVideo(effectiveDetected) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
