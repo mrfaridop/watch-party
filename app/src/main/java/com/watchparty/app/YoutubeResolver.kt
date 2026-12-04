@@ -84,17 +84,27 @@ object YoutubeResolver {
             return Streams(error = "Invalid video id")
         }
 
-        var audioOnly: Streams? = null
+        // Muxed (single .mp4: video+audio in one URL) is directly playable by
+        // ExoPlayer's ProgressiveMediaSource. Adaptive DASH formats (ftypdash
+        // segments with initRange/indexRange) are NOT playable as one file,
+        // so prefer muxed across clients; fall back to adaptive only if none.
+        var bestMuxed: Streams? = null
+        var bestAdaptive: Streams? = null
+        var bestAudio: Streams? = null
         var lastError: Streams? = null
         val start = Math.max(0, attempt)
         for (i in 0 until CLIENT_COUNT) {
             val idx = (start + i) % CLIENT_COUNT
             val s = tryClientIndex(videoId, idx) ?: continue
-            if (s.hasVideo()) return s
-            if (s.playable() && audioOnly == null) audioOnly = s
+            if (bestMuxed == null && s.muxedUrl.isNullOrEmpty().not()) {
+                bestMuxed = s
+                break // muxed found — directly playable, stop trying clients
+            }
+            if (bestAdaptive == null && s.hasAdaptivePair()) bestAdaptive = s
+            if (bestAudio == null && s.playable()) bestAudio = s
             if (lastError == null && !s.error.isNullOrBlank()) lastError = s
         }
-        return audioOnly ?: lastError ?: none
+        return bestMuxed ?: bestAdaptive ?: bestAudio ?: lastError ?: none
     }
 
     private fun tryClientIndex(videoId: String, idx: Int): Streams? {
