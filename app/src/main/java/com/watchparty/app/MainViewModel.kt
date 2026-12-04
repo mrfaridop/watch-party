@@ -1,6 +1,7 @@
 package com.watchparty.app
 
 import android.app.Application
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,15 +48,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // launch also avoids stale MQTT session takeovers after a crash.
     val clientId: String = UUID.randomUUID().toString()
 
-    // Persistent device ID (like DuoCall). Shown on the home screen so a friend
-    // can join by entering this ID instead of a room code. Persisted across
-    // launches, unlike per-launch clientId which changes every time.
+    // Persistent device ID (like DuoCall). Uses the real Android ID
+    // (Settings.Secure.ANDROID_ID) so it's the same across reinstalls on the
+    // same device — no permissions needed. Shown on the home screen so a friend
+    // can join by entering this ID instead of a room code.
     private val deviceIdKey = "deviceId"
-    private val _deviceId: String = prefs.getString(deviceIdKey, null) ?: run {
-        val id = (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("")
-        prefs.edit().putString(deviceIdKey, id).apply()
-        id
-    }
+    private val _deviceId: String = {
+        val stored = prefs.getString(deviceIdKey, null)
+        if (stored != null && stored.isNotBlank()) stored
+        else {
+            val androidId = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID)
+            val id = if (androidId != null && androidId.isNotBlank() && androidId != "0000000000000000") {
+                androidId.uppercase()
+            } else {
+                (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("")
+            }
+            prefs.edit().putString(deviceIdKey, id).apply()
+            id
+        }
+    }()
     val deviceId: String = _deviceId
 
     // De-duplicate chat by stable message id so retained catch-up + live copies
