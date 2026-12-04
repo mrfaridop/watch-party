@@ -149,6 +149,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     var refPlaying by remember { mutableStateOf(false) }
     var intendedPlaying by remember { mutableStateOf(false) }
     var pendingSince by remember { mutableLongStateOf(0L) }
+    var loadAt by remember { mutableLongStateOf(0L) }
 
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
@@ -166,6 +167,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         pendingSince = 0L
         refPlaying = false
         suppressUntil = nowMs() + 1500
+        loadAt = nowMs() // new video just started loading
     }
 
     fun doPlay(t: Double, fromId: String?) {
@@ -303,9 +305,13 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             if (currentVideoId.isBlank() || connection != "Connected") continue
             if (leaderId != vm.clientId) continue
             val n = nowMs()
-            if (n <= suppressUntil) continue
-            if (duration <= 0.0) continue
-            if (paused != !intendedPlaying) continue
+            val loadGrace = n - loadAt <= 8_000L
+            if (n <= suppressUntil && !loadGrace) continue
+            if (!loadGrace && duration <= 0.0) continue
+            if (!loadGrace && paused != !intendedPlaying) continue
+            // Right after a new video load, republish state even while paused /
+            // not-yet-ready so a peer that briefly went offline still gets the
+            // new video id from the retained state topic.
             vm.sendSync(currentVideoId, position, !paused)
         }
     }
