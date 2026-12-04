@@ -289,18 +289,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         }
     }
 
-    // Follower recovery: if a video is set but never becomes playable (e.g. the
-    // first googlevideo URL was rejected on this phone), silently re-resolve
-    // with fresh URLs. This is what unsticks the friend's phone.
-    LaunchedEffect(player, currentVideoId, connection) {
-        while (true) {
-            delay(10_000L)
-            if (currentVideoId.isBlank() || connection != "Connected") continue
-            if (player.isReady() || player.isBusy()) continue
-            player.retry()
-        }
-    }
-
+    // Poll player state, keep local/leader sync.
     LaunchedEffect(player, currentVideoId) {
         while (true) {
             delay(500)
@@ -593,13 +582,37 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 } else {
                     Spacer(Modifier.weight(1f))
                     if (currentVideoId.isNotBlank()) {
-                        Text(
-                            text = if (playerStatus.isNotBlank()) playerStatus else "Syncing…",
-                            color = if (playerStatus.isNotBlank()) Wa.Red else Wa.DarkMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.SansSerif,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
+                        Text("Syncing…", color = Wa.DarkMuted, fontSize = 11.sp, fontFamily = FontFamily.SansSerif, modifier = Modifier.padding(end = 8.dp))
+                    }
+                }
+            }
+
+            // Load error + manual Retry (shown when a video is set but never
+            // became playable, e.g. YouTube "not a bot" block on this network).
+            if (currentVideoId.isNotBlank() && duration <= 0.0 && playerStatus.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = playerStatus,
+                        color = Wa.Red,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Wa.Green)
+                            .clickable { player.retry() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("Retry", color = Wa.DarkBg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
                     }
                 }
             }
