@@ -17,6 +17,11 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,20 +42,34 @@ import androidx.compose.ui.viewinterop.AndroidView
  *
  * Watches the `detected` video id and shows a "Load in Party" bar so the
  * current video can be opened in the synced ExoPlayer Party tab.
+ *
+ * When Browse tab becomes visible, the current WebView URL is checked for a
+ * video id so the "Load" bar reappears even if no navigation happened.
  */
 @Composable
 fun BrowseScreen(
     webView: WebView,
-    detected: String?,
+    detected: MutableStateFlow<String?>,
     onLoadVideo: (String) -> Unit,
 ) {
+    val detectedVideoId by detected.collectAsState()
+
+    // When Browse tab becomes visible, check the current WebView URL for a
+    // video id so the "Load" bar reappears even without navigation.
+    DisposableEffect(webView) {
+        val url = webView.url
+        if (url != null) extractVideoId(url)?.let { detected.value = it }
+        onDispose { }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
         AndroidView(
             factory = { webView },
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (detected != null) {
+        if (detectedVideoId != null) {
+            val vid = detectedVideoId
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -84,7 +103,7 @@ fun BrowseScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkBg)
-                        .clickable { onLoadVideo(detected) }
+                        .clickable { onLoadVideo(vid!!) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
