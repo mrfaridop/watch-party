@@ -241,7 +241,6 @@ public final class MqttMini {
                         usingTls = tls;
                         s.setTcpNoDelay(true);
                         s.setKeepAlive(true);
-                        s.setSoTimeout(0);
 
                         InputStream in;
                         if (websocket) {
@@ -252,6 +251,7 @@ public final class MqttMini {
                             in = s.getInputStream();
                             out = s.getOutputStream();
                         }
+                        s.setSoTimeout(0);
                         connected = false;
                         lastInboundAt = System.currentTimeMillis();
                         sendPacket(buildConnect());
