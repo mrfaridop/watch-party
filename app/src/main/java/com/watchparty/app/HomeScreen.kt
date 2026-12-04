@@ -282,6 +282,7 @@ fun HomeScreen(vm: MainViewModel) {
                     )
                 }
             }
+            Spacer(Modifier.height(10.dp))
             GradientButton(
                 text = "Is Device ID se room kholo",
                 enabled = canCreate,
