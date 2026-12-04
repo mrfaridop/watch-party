@@ -78,6 +78,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
+        lastSysText = ""
+        lastSysAt = 0L
         _messages.value = emptyList()
         _peers.value = emptyList()
         _currentVideoId.value = ""
@@ -119,6 +121,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun leaveRoom() {
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
+        lastSysText = ""
+        lastSysAt = 0L
         _screen.value = Screen.Home
         _peers.value = emptyList()
         _messages.value = emptyList()
@@ -131,15 +135,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isNotBlank()) client?.sendChat(text)
     }
 
+    private var lastSysText = ""
+    private var lastSysAt = 0L
+
     /** Local-only system message (Teleparty-style "started playing / jumped to").
      *  Not sent over MQTT; each phone adds it when it processes a peer command
      *  or a local action, so both sides see the same timeline. */
     fun addSystemMessage(text: String) {
+        // Reconnect/sync can re-deliver the same "load"/"play" command; keep the
+        // timeline clean by dropping an identical line repeated within 4s.
+        val now = System.currentTimeMillis()
+        if (text == lastSysText && now - lastSysAt < 4_000L) return
+        lastSysText = text
+        lastSysAt = now
         val msg = ChatMsg(
             id = "sys-${System.nanoTime()}",
             name = "System",
             text = text,
-            ts = System.currentTimeMillis(),
+            ts = now,
             mine = false,
         )
         addMessage(msg)
