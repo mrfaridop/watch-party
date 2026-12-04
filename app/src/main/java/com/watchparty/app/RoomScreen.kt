@@ -120,6 +120,14 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         }
     }
 
+    // Video title/author from resolver
+    var videoTitle by remember { mutableStateOf("") }
+    var videoAuthor by remember { mutableStateOf("") }
+    player.onMeta = { title, author ->
+        videoTitle = title
+        videoAuthor = author
+    }
+
     // Android freezes a backgrounded app (especially a cloned/dual app), so it
     // can miss QoS-0 chat while the user is in the other copy. On resume, pull
     // the retained video state and chat logs back from the broker.
@@ -251,9 +259,9 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         player.load(cmd.videoId)
                         doPlay(0.0, cmd.by)
                         if (cmd.by != vm.clientId) {
-                            vm.addSystemMessage("${peerName(cmd.by)} started watching a video")
+                            vm.addSystemMessage("${peerName(cmd.by)} started watching: $videoTitle")
                         } else {
-                            vm.addSystemMessage("You loaded a video")
+                            vm.addSystemMessage("You loaded: $videoTitle")
                         }
                     }
                 }
@@ -550,10 +558,30 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         }
                     }
                 } else {
-                    AndroidView(
-                        factory = { player.view },
-                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        AndroidView(
+                            factory = { player.view },
+                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                            Text(
+                                text = videoTitle,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.SansSerif,
+                                maxLines = 2,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "by $videoAuthor",
+                                color = Wa.DarkMuted,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        }
+                    }
                 }
             }
 
