@@ -1,7 +1,9 @@
 package com.watchparty.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,11 +49,16 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import android.widget.Toast
 
 @Composable
 fun HomeScreen(vm: MainViewModel) {
     var name by remember { mutableStateOf(vm.savedName) }
     var code by remember { mutableStateOf("") }
+    var deviceIdInput by remember { mutableStateOf("") }
 
     val canCreate = name.isNotBlank()
     val canJoin = name.isNotBlank() && code.length == 6
@@ -226,6 +233,65 @@ fun HomeScreen(vm: MainViewModel) {
 
         Spacer(Modifier.height(12.dp))
 
+        // ---- Your device ID (share this with friend) -----------------------
+        val clipboard = LocalClipboardManager.current
+        val context = LocalContext.current
+        SectionCard(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            padding = 16.dp,
+        ) {
+            SectionLabel("Aapka device ID")
+            Spacer(Modifier.height(9.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Wa.LightCard)
+                        .border(BorderStroke(1.dp, Wa.LightLine), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = vm.deviceId,
+                        color = Wa.Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.linearGradient(listOf(Wa.Green, Wa.GreenDark)))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(vm.deviceId))
+                            Toast.makeText(context, "Device ID copied", Toast.LENGTH_SHORT).show()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Copy",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Is ID ko dost ko bhejo — woh isse join kar sakta hai.",
+                color = Wa.Muted,
+                fontSize = 10.5.sp,
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
         // ---- Create room ---------------------------------------------------
         GradientButton(
             text = "Naya room banao",
@@ -302,6 +368,55 @@ fun HomeScreen(vm: MainViewModel) {
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "Dost ne jo 6-character code bheja hai, wahi daalo.",
+                color = Wa.Muted,
+                fontSize = 10.5.sp,
+            )
+        }
+
+        // ---- Join by device ID --------------------------------------------
+        SectionCard(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            padding = 16.dp,
+        ) {
+            SectionLabel("Device ID se join")
+            Spacer(Modifier.height(9.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WaTextField(
+                    value = deviceIdInput,
+                    onValueChange = { deviceIdInput = it.uppercase().filter { it.isLetterOrDigit() }.take(16) },
+                    placeholder = "ABCD1234",
+                    modifier = Modifier.weight(1f),
+                    height = 56.dp,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                    ),
+                    leading = {
+                        Icon(
+                            Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = Wa.GreenDark,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    },
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = Wa.Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp,
+                    ),
+                )
+                Spacer(Modifier.width(10.dp))
+                GradientButton(
+                    text = "Join",
+                    enabled = name.isNotBlank() && deviceIdInput.length >= 4,
+                    onClick = { vm.joinByDeviceId(deviceIdInput, name) },
+                    modifier = Modifier.width(94.dp),
+                    height = 56.dp,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Dost ne apna jo device ID bheja hai, wahi daalo.",
                 color = Wa.Muted,
                 fontSize = 10.5.sp,
             )
