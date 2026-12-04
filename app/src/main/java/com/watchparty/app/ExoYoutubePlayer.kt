@@ -1,12 +1,12 @@
 package com.watchparty.app
 
 import android.content.Context
-import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -18,25 +18,33 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Native Media3 ExoPlayer wrapper for the Party tab.
  *
- * Resolves YouTube stream URLs on-device via [YoutubeResolver] (IOS_PRODUCER
- * first, then ANDROID / IOS / TVHTML5 / ANDROID_VR fallbacks), then plays:
- *   * a muxed progressive file (video+audio in one URL), or
- *   * an adaptive H.264 + AAC pair merged with MergingMediaSource.
+ * Resolves YouTube stream URLs on-device via [YoutubeResolver] and plays either
+ * a muxed progressive file or a merged adaptive video+audio pair.
  *
- * Exposes the same load/play/pause/seek/readState surface the old WebView
- * player had, so RoomScreen's sync logic keeps working unchanged.
+ * Robustness:
+ *  * Resolution is retried a few times (fresh signed URLs) if it initially fails.
+ *  * A [Player.Listener] catches playback errors (googlevideo 401/403/expired
+ *    URLs) and automatically re-resolves with fresh URLs, resuming at the same
+ *    position. This is what makes the *follower* phone recover when its first
+ *    stream URL is rejected.
+ *  * [onStatus] surfaces a short message ("" = ok) so the UI can show why a load
+ *    failed instead of a silent "No video loaded".
  */
 class ExoYoutubePlayer(context: Context) {
 
     private val ctx = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.IO)
+
+    /** Called on the main thread with a short status/error message ("" = ok). */
+    @Volatile
+    var onStatus: ((String) -> Unit)? = null
 
     private val playerView = PlayerView(ctx).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -81,37 +89,120 @@ class ExoYoutubePlayer(context: Context) {
     /** The Android View to place in the Compose layout (AndroidView factory). */
     val view: View get() = playerView
 
-    private var currentVideoId = ""
-    private var mediaReady = false
-    private var pendingAction: String? = null // "play:<t>" | "pause:<t>" | "seek:<t>"
-    private var pendingTarget = ""
+    @Volatile private var currentVideoId = ""
+    @Volatile private var mediaReady = false
+    private var pendingAction: String? = null // "play:<ms>" | "pause:<ms>" | "seek:<ms>"
+    @Volatile private var pendingTarget = ""
+
+    @Volatile private var errorRetries = 0
+    @Volatile private var retrySeekMs = 0L
+    @Volatile private var resumeAfterRetry = false
+    @Volatile private var resolving = false
+
+    init {
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                val vid = currentVideoId
+                if (vid.isBlank()) return
+                retrySeekMs = if (player.currentPosition > 0) player.currentPosition else retrySeekMs
+                resumeAfterRetry = player.playWhenReady || player.isPlaying
+                if (errorRetries < 4) {
+                    errorRetries++
+                    onStatus?.invoke("Reconnecting stream…")
+                    // Fresh signed URLs usually fix 401/403/expired googlevideo URLs.
+                    scope.launch(Dispatchers.Main) {
+                        delay(500L * errorRetries)
+                        startLoad(vid, fresh = false, attempt = errorRetries)
+                    }
+                } else {
+                    mediaReady = false
+                    onStatus?.invoke("Playback failed: ${error.errorCodeName}")
+                }
+            }
+        })
+    }
 
     fun load(videoId: String) {
-        if (videoId.isBlank() || videoId == currentVideoId) return
-        currentVideoId = videoId
+        if (videoId.isBlank()) return
+        // Already playing / already resolving this exact video — nothing to do.
+        if (videoId == currentVideoId && (mediaReady || resolving)) return
+        startLoad(videoId, fresh = true, attempt = 0)
+    }
+
+    /** Force a fresh resolve of the current video (used for stuck-recovery). */
+    fun retry() {
+        val vid = currentVideoId
+        if (vid.isBlank()) return
+        retrySeekMs = player.currentPosition
+        resumeAfterRetry = player.playWhenReady
+        startLoad(vid, fresh = false, attempt = errorRetries + 1)
+    }
+
+    private fun startLoad(videoId: String, fresh: Boolean, attempt: Int) {
+        if (resolving && videoId == pendingTarget) return
+        val newVideo = fresh || videoId != currentVideoId
+        if (fresh) {
+            errorRetries = 0
+            retrySeekMs = 0L
+            resumeAfterRetry = false
+        }
+        if (newVideo) {
+            currentVideoId = videoId
+            retrySeekMs = 0L
+            resumeAfterRetry = false
+            pendingAction = null
+        }
+        resolving = true
         pendingTarget = videoId
         mediaReady = false
-        pendingAction = null
         playerView.player = player
         player.stop()
         player.clearMediaItems()
+        scope.launch { doResolve(videoId, attempt) }
+    }
 
-        scope.launch {
-            val streams = YoutubeResolver.resolveStreams(videoId)
-            withContext(Dispatchers.Main) {
-                if (pendingTarget != videoId) return@withContext // stale load
-                if (!streams.error.isNullOrBlank() || !streams.playable()) {
-                    // No playable stream — leave player empty; RoomScreen shows the placeholder.
-                    mediaReady = false
-                    applyPending()
-                    return@withContext
+    private suspend fun doResolve(videoId: String, startAttempt: Int) {
+        var attempt = startAttempt
+        var tries = 0
+        try {
+            while (tries < 3) {
+                if (pendingTarget != videoId) return
+                val streams = try {
+                    YoutubeResolver.resolveStreams(videoId, attempt)
+                } catch (_: Throwable) {
+                    null
                 }
-                val source: MediaSource = buildSource(streams)
-                mediaReady = true
-                player.setMediaSource(source)
-                player.prepare()
-                applyPending()
+                if (pendingTarget != videoId) return
+                if (streams != null && streams.playable() && streams.error.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        if (pendingTarget != videoId) return@withContext
+                        try {
+                            val source = buildSource(streams)
+                            mediaReady = true
+                            player.setMediaSource(source)
+                            player.prepare()
+                            if (retrySeekMs > 0) player.seekTo(retrySeekMs)
+                            if (resumeAfterRetry) player.playWhenReady = true
+                            applyPending()
+                            onStatus?.invoke("")
+                        } catch (t: Throwable) {
+                            onStatus?.invoke("Player setup failed: ${t.message ?: "error"}")
+                        }
+                    }
+                    return
+                }
+                // Try a fresh set of clients/URLs.
+                attempt += 1
+                tries += 1
+                delay(1200L)
             }
+            withContext(Dispatchers.Main) {
+                if (pendingTarget != videoId) return@withContext
+                mediaReady = false
+                onStatus?.invoke("Couldn't load this video — YouTube blocked the stream")
+            }
+        } finally {
+            if (pendingTarget == videoId) resolving = false
         }
     }
 
@@ -123,7 +214,6 @@ class ExoYoutubePlayer(context: Context) {
             val audio = singleSource(streams.audioUrl!!)
             MergingMediaSource(video, audio)
         } else {
-            // audio-only fallback
             singleSource(streams.audioUrl!!)
         }
     }
@@ -156,10 +246,12 @@ class ExoYoutubePlayer(context: Context) {
             "play" -> {
                 player.seekTo(tMs)
                 player.playWhenReady = true
+                resumeAfterRetry = true
             }
             "pause" -> {
                 player.seekTo(tMs)
                 player.playWhenReady = false
+                resumeAfterRetry = false
             }
             "seek" -> {
                 player.seekTo(tMs)
@@ -170,6 +262,10 @@ class ExoYoutubePlayer(context: Context) {
     fun play(t: Double) { queue("play:${t.toLong() * 1000}") }
     fun pause(t: Double) { queue("pause:${t.toLong() * 1000}") }
     fun seek(t: Double) { queue("seek:${t.toLong() * 1000}") }
+
+    fun isReady(): Boolean = mediaReady && player.playbackState != Player.STATE_IDLE
+
+    fun isBusy(): Boolean = resolving
 
     fun readState(cb: (time: Double, duration: Double, paused: Boolean) -> Unit) {
         val p = player
