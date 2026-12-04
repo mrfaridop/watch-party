@@ -372,11 +372,18 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(11.dp))
                     Spacer(Modifier.width(4.dp))
+                    val friendHere = connected && peers.size > 1
                     Text(
-                        text = if (connected) {
-                            "${peers.size} ${if (peers.size == 1) "person" else "people"} in room"
-                        } else connection,
-                        color = if (connected) Wa.Green else Wa.Red,
+                        text = when {
+                            friendHere -> "${peers.size} people in room"
+                            connected -> "Waiting for friend…"
+                            else -> connection
+                        },
+                        color = when {
+                            friendHere -> Wa.Green
+                            connected -> Wa.DarkMuted
+                            else -> Wa.Red
+                        },
                         fontSize = 12.sp,
                         fontFamily = FontFamily.SansSerif,
                     )
