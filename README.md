@@ -12,6 +12,13 @@ no HTML UI. Inspired by Teleparty's hybrid playback model, rebuilt from scratch.
 - **Presence** — both phones show each other as online.
 - Works without an account, OTP, card, or paid backend.
 
+## UI
+
+The whole interface is native Jetpack Compose and follows DuoCall's WhatsApp-style
+design language: light `#F0F2F5` home, dark `#0B141A` room, emerald `#00A884`
+gradients, Plus Jakarta Sans, rounded cards, presence dots and chat bubbles.
+No HTML app shell is used for the UI; the WebView only hosts YouTube playback.
+
 ## Architecture
 
 | Layer | Choice |

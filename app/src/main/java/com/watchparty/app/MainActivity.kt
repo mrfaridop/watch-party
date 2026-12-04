@@ -11,9 +11,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            WatchPartyTheme {
-                val vm: MainViewModel = viewModel()
-                val screen by vm.screen.collectAsState()
+            val vm: MainViewModel = viewModel()
+            val screen by vm.screen.collectAsState()
+            WatchPartyTheme(darkTheme = screen is Screen.Room) {
                 when (val s = screen) {
                     is Screen.Home -> HomeScreen(vm)
                     is Screen.Room -> RoomScreen(vm, s.code, s.name)
