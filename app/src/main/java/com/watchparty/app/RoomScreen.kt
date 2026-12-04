@@ -332,7 +332,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             // Right after a new video load, republish state even while paused /
             // not-yet-ready so a peer that briefly went offline still gets the
             // new video id from the retained state topic.
-            vm.sendSync(currentVideoId, position, !paused)
+            val effectivePlaying = if (duration <= 0.0) intendedPlaying else !paused
+            vm.sendSync(currentVideoId, position, effectivePlaying)
         }
     }
 
