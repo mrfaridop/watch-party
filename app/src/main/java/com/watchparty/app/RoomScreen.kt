@@ -534,8 +534,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                     resetForLoad()
                     player.load(id)
                     tab = 1
-                },
-                tab = tab,
+                }
             )
         } else {
             // ---- Party tab ----
