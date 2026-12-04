@@ -378,10 +378,12 @@ class RoomClient(
         when (type) {
             "presence" -> {
                 val online = o.optBoolean("online", true)
+                // Only LIVE presence counts as online. Retained presence is
+                // replayed from old sessions and must not create fake peers.
                 synchronized(peers) {
-                    if (online) {
+                    if (online && !retained) {
                         peers[from] = Peer(from, name, System.currentTimeMillis())
-                    } else {
+                    } else if (!online) {
                         peers.remove(from)
                     }
                 }
