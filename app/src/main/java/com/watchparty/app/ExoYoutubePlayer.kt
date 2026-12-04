@@ -42,6 +42,9 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile
     var onStatus: ((String) -> Unit)? = null
 
+    @Volatile
+    var onMeta: ((title: String, author: String) -> Unit)? = null
+
     private val playerView = PlayerView(ctx).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -227,6 +230,10 @@ class ExoYoutubePlayer(context: Context) {
                         if (resumeAfterRetry) player.playWhenReady = true
                         applyPending()
                         onStatus?.invoke("")
+                        // Notify title/author
+                        val title = streams.title?.ifBlank { "YouTube Video" } ?: "YouTube Video"
+                        val author = streams.author?.ifBlank { "Unknown" } ?: "Unknown"
+                        onMeta?.invoke(title, author)
                     } catch (_: Throwable) {
                         YoutubeResolver.invalidateCache(videoId)
                         errorRetries++
