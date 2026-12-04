@@ -45,6 +45,9 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile
     var onMeta: ((title: String, author: String) -> Unit)? = null
 
+    @Volatile
+    var onVideoEnded: (() -> Unit)? = null
+
     private val playerView = PlayerView(ctx).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -141,6 +144,12 @@ class ExoYoutubePlayer(context: Context) {
                     }
                 } else {
                     activateFallback(vid)
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) {
+                    onVideoEnded?.invoke()
                 }
             }
         })
