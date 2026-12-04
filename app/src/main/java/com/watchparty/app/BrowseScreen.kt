@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,7 +41,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
 @Composable
-fun BrowseScreen(onLoadVideo: (String) -> Unit) {
+fun BrowseScreen(onLoadVideo: (String) -> Unit, onAddToQueue: (String) -> Unit) {
     val context = LocalContext.current
     var detected by remember { mutableStateOf<String?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -155,6 +156,21 @@ fun BrowseScreen(onLoadVideo: (String) -> Unit) {
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Wa.DarkBg)
+                        .clickable { onAddToQueue(id) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "Add to queue",
+                        tint = Wa.Green,
+                        modifier = Modifier.width(18.dp),
                     )
                 }
             }
