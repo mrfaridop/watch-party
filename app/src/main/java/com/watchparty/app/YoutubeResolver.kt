@@ -36,7 +36,7 @@ object YoutubeResolver {
     private const val UA_IOS_PRODUCER =
         "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
-    private const val CLIENT_COUNT = 5
+    private const val CLIENT_COUNT = 6
 
     /** Resolved stream URLs + metadata for one video. */
     data class Streams(
@@ -55,8 +55,7 @@ object YoutubeResolver {
     ) {
         fun playable(): Boolean =
             muxedUrl.isNullOrEmpty().not() ||
-            (videoUrl.isNullOrEmpty().not() && audioUrl.isNullOrEmpty().not()) ||
-            audioUrl.isNullOrEmpty().not()
+            (videoUrl.isNullOrEmpty().not() && audioUrl.isNullOrEmpty().not())
 
         fun hasVideo(): Boolean =
             muxedUrl.isNullOrEmpty().not() ||
@@ -110,7 +109,6 @@ object YoutubeResolver {
         // video+audio as a fallback.
         var bestMuxed: Streams? = null
         var bestAdaptive: Streams? = null
-        var bestAudio: Streams? = null
         var lastError: Streams? = null
         val start = Math.max(0, attempt)
         for (i in 0 until CLIENT_COUNT) {
@@ -121,13 +119,9 @@ object YoutubeResolver {
                 break // muxed found — directly playable, stop trying clients
             }
             if (bestAdaptive == null && s.hasAdaptivePair()) bestAdaptive = s
-            if (bestAudio == null && s.playable()) bestAudio = s
             if (lastError == null && !s.error.isNullOrBlank()) lastError = s
-            // A "not a bot" / sign-in block is IP-wide: trying the remaining
-            // clients only adds requests and worsens the rate-limit. Stop early.
-            if (bestMuxed == null && bestAdaptive == null && isBotBlock(s.error)) break
         }
-        return bestMuxed ?: bestAdaptive ?: bestAudio ?: lastError ?: none
+        return bestMuxed ?: bestAdaptive ?: lastError ?: none
     }
 
     fun isBotBlock(error: String?): Boolean {
@@ -141,10 +135,11 @@ object YoutubeResolver {
         return try {
             when (idx) {
                 0 -> withSource(tryAndroid(videoId), "ANDROID")
-                1 -> withSource(tryIosProducer(videoId), "IOS_PRODUCER")
+                1 -> withSource(tryAndroidVr(videoId), "ANDROID_VR")
                 2 -> withSource(tryIos(videoId), "IOS")
-                3 -> withSource(tryAndroidVr(videoId), "ANDROID_VR")
+                3 -> withSource(tryIosProducer(videoId), "IOS_PRODUCER")
                 4 -> withSource(tryTv(videoId), "TVHTML5")
+                5 -> withSource(tryMweb(videoId), "MWEB")
                 else -> null
             }
         } catch (_: Throwable) {
@@ -191,9 +186,8 @@ object YoutubeResolver {
     }
 
     /**
-     * Last-resort client. The VR/Oculus client often still hands out plain
-     * googlevideo URLs (no SABR / no PO token) for videos that the phone
-     * clients refuse with 403. Tried only after IOS_PRODUCER/ANDROID/IOS/TV.
+     * VR/Oculus client. Often still hands out plain googlevideo URLs (no SABR /
+     * no PO token) when phone clients get 403, so try it early.
      */
     private fun tryAndroidVr(videoId: String): Streams {
         val extra = JSONObject()
@@ -206,6 +200,15 @@ object YoutubeResolver {
             videoId, "ANDROID_VR", "1.62.27", 32, extra,
             "com.google.android.apps.youtube.vr.oculus/1.62.27 " +
             "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", 28
+        )
+    }
+
+    /** Mobile web client as a final native fallback (may return direct URLs). */
+    private fun tryMweb(videoId: String): Streams {
+        return tryClient(
+            videoId, "MWEB", "2.20250101.00.00", 0, null,
+            "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36", 2
         )
     }
 
