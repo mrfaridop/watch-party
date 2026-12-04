@@ -4,8 +4,9 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 
 data class Peer(
     val id: String,
@@ -40,18 +41,8 @@ sealed interface PlayerCmd {
 /**
  * One room connection over the public MQTT brokers.
  *
- * Topics:
- *   watchparty/v1/<ROOM>/ev       -> chat + player commands (QoS 0)
- *   watchparty/v1/<ROOM>/p/<id>   -> retained presence + Last-Will offline
- *
- * The app is private (2 users) so a random 6-char room code is enough to keep
- * the topic out of sight; there is no account or paid service involved.
- *
- * Reliability: we connect to BOTH public brokers at the same time and publish
- * to whichever are connected. If one broker is blocked or unreachable on one
- * phone's network, both phones still meet on the other broker. Every event
- * carries its own (type, from, ts) so the duplicate copy that arrives from the
- * second broker is dropped instead of showing up twice.
+ * All outbound socket writes / subscribes run on [netExec] so callers on the
+ * Android main thread never hit NetworkOnMainThreadException.
  */
 class RoomClient(
     private val roomCode: String,
@@ -67,19 +58,14 @@ class RoomClient(
     private val base = "watchparty/v1/${roomCode.uppercase()}"
     private val evTopic = "$base/ev"
     private val presenceTopic = "$base/p/$clientId"
-
-    // Retained latest playback state. A phone that joins late, or that was
-    // suspended in the background and reconnects, gets the video + position
-    // immediately from the broker instead of waiting for a live heartbeat.
     private val stateTopic = "$base/state"
-
-    // Retained per-sender chat log. Android freezes backgrounded apps and QoS 0
-    // messages are not stored, so a phone that missed live chat catches up from
-    // these retained logs when it comes back / re-subscribes.
     private val chatLogTopic = "$base/cl/$clientId"
 
     private val peers = LinkedHashMap<String, Peer>()
     private val main = Handler(Looper.getMainLooper())
+    private val netExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "watchparty-net").apply { isDaemon = true }
+    }
 
     @Volatile
     private var currentVid = ""
@@ -99,14 +85,8 @@ class RoomClient(
         val at: Long,
     )
 
-    // MQTT is QoS 0, and a socket may still be connecting when the user hits
-    // Load/Play. Keep recent events and flush them as soon as a broker connects.
     private val outbox = java.util.ArrayDeque<OutEvent>()
-
-    /** All broker clients (one per host). */
     private val mqtts = CopyOnWriteArrayList<MqttMini>()
-
-    /** Brokers that are connected right now. */
     private val live = java.util.Collections.newSetFromMap(
         ConcurrentHashMap<MqttMini, Boolean>()
     )
@@ -114,16 +94,17 @@ class RoomClient(
     @Volatile
     private var running = false
 
-    // Duplicate suppression: the same event arrives once per broker. Keyed by
-    // type|from|ts|payload so a copy received on the second broker is ignored.
     private val seen = LinkedHashSet<String>()
 
     private val presenceTick = object : Runnable {
         override fun run() {
             if (!running) return
-            publishPresence(true)
-            prune()
-            main.postDelayed(this, 5_000L) // every 5s instead of 10s
+            netExec.execute {
+                if (!running) return@execute
+                publishPresence(true)
+                prune()
+            }
+            main.postDelayed(this, 5_000L)
         }
     }
 
@@ -131,14 +112,6 @@ class RoomClient(
         if (running) return
         running = true
 
-        // No Last-Will: with several simultaneous connections a drop on one
-        // broker would publish a false "offline" while the others are still up.
-        // Presence is refreshed every 5s and stale peers are pruned after 20s.
-        //
-        // Plain MQTT (1883, TLS 8883 fallback) AND MQTT-over-WSS (8084/8884/
-        // 8081) are opened at the same time. Mobile carriers often block the
-        // plain MQTT ports but allow TLS on other ports, so the WSS links are
-        // what keep both phones talking on restrictive networks.
         data class Endpoint(val host: String, val port: Int, val ws: Boolean, val path: String)
         val endpoints = listOf(
             Endpoint("broker.emqx.io", 1883, false, ""),
@@ -169,7 +142,7 @@ class RoomClient(
                 arrayOf(ep.host),
                 ep.port,
                 "wp-${clientId.take(10)}-$idx",
-                null, // no will (see note above)
+                null,
                 null,
                 listener,
                 ep.ws,
@@ -184,23 +157,24 @@ class RoomClient(
 
     fun stop() {
         running = false
-        main.removeCallbacks(presenceTick)
+        main.removeCallbacksAndMessages(null)
         synchronized(outbox) { outbox.clear() }
-        try {
-            publishPresence(false)
-            // Drop our retained chat snapshot so it doesn't linger on the
-            // public broker after we leave. The peer keeps its own copy.
-            publish(chatLogTopic, "", true)
-        } catch (_: Throwable) {
-        }
-        for (m in mqtts) {
+        netExec.execute {
             try {
-                m.stop()
+                publishPresence(false)
+                publish(chatLogTopic, "", true)
             } catch (_: Throwable) {
             }
+            for (m in mqtts) {
+                try {
+                    m.stop()
+                } catch (_: Throwable) {
+                }
+            }
+            mqtts.clear()
+            synchronized(live) { live.clear() }
+            netExec.shutdown()
         }
-        mqtts.clear()
-        synchronized(live) { live.clear() }
     }
 
     private fun onAnyConnected(m: MqttMini) {
@@ -209,19 +183,26 @@ class RoomClient(
             first = live.isEmpty()
             live.add(m)
         }
-        flushOutbox()
-        publishPresence(true)
+        netExec.execute {
+            if (!running) return@execute
+            flushOutbox()
+            publishPresence(true)
+        }
         main.post { onStatus("Connected") }
         main.removeCallbacks(presenceTick)
         main.post(presenceTick)
         reportLinks()
 
         if (first) {
-            sendEvent("join", JSONObject().put("name", displayName))
-            // Ask whoever is already in the room to resend video + position.
-            // Send twice because the first one may race our SUBSCRIBE.
-            main.postDelayed({ if (running) sendEvent("syncreq") }, 800L)
-            main.postDelayed({ if (running) sendEvent("syncreq") }, 2_600L)
+            netExec.execute {
+                if (running) sendEvent("join", JSONObject().put("name", displayName))
+            }
+            main.postDelayed({
+                netExec.execute { if (running) sendEvent("syncreq") }
+            }, 800L)
+            main.postDelayed({
+                netExec.execute { if (running) sendEvent("syncreq") }
+            }, 2_600L)
         }
     }
 
@@ -236,7 +217,6 @@ class RoomClient(
         if (none && running) main.post { onStatus("Reconnecting…") }
     }
 
-    /** How many broker/transport links are currently up (shown in the header). */
     private fun reportLinks() {
         val n = synchronized(live) { live.size }
         main.post { onLinks(n) }
@@ -257,89 +237,102 @@ class RoomClient(
         o.put("id", id)
         val local = ChatMsg(id, displayName, trimmed, ts, true)
         main.post { onChat(local) }
-        rememberChat(o)
-        publishEvent(o)
-        publishChatLog()
+        netExec.execute {
+            if (!running) return@execute
+            rememberChat(o)
+            publishEvent(o)
+            publishChatLog()
+        }
     }
 
     fun sendLoad(videoId: String) {
         currentVid = videoId
         lastT = 0.0
         lastPlaying = false
-        sendEvent("load", JSONObject().put("vid", videoId))
-        publishRetainedState()
-        // A video load bursts network traffic and can briefly drop one broker
-        // link. QoS-0 live copies of "load"/state may be missed by the peer, so
-        // redeliver the retained state a few times. A peer that already has the
-        // same video ignores it; one that missed it catches up without
-        // re-subscribing.
-        main.postDelayed({ if (running) publishRetainedState() }, 800L)
-        main.postDelayed({ if (running) publishRetainedState() }, 2_000L)
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("load", JSONObject().put("vid", videoId))
+            publishRetainedState()
+        }
+        main.postDelayed({
+            netExec.execute { if (running && currentVid == videoId) publishRetainedState() }
+        }, 800L)
+        main.postDelayed({
+            netExec.execute { if (running && currentVid == videoId) publishRetainedState() }
+        }, 2_000L)
     }
 
     fun sendPlay(t: Double) {
         lastT = t
         lastPlaying = true
-        sendEvent("play", JSONObject().put("t", t))
-        publishRetainedState()
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("play", JSONObject().put("t", t))
+            publishRetainedState()
+        }
     }
 
     fun sendPause(t: Double) {
         lastT = t
         lastPlaying = false
-        sendEvent("pause", JSONObject().put("t", t))
-        publishRetainedState()
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("pause", JSONObject().put("t", t))
+            publishRetainedState()
+        }
     }
 
     fun sendSeek(t: Double) {
         lastT = t
-        sendEvent("seek", JSONObject().put("t", t))
-        publishRetainedState()
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("seek", JSONObject().put("t", t))
+            publishRetainedState()
+        }
     }
 
-    /** Lightweight heartbeat so a lost play/pause/seek fixes itself. */
     fun sendSync(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
         currentVid = videoId
         lastT = t
         lastPlaying = playing
-        // Only the retained state topic is used for the heartbeat: it reaches
-        // live subscribers immediately *and* is replayed to a phone that was
-        // suspended. Sending a second copy on /ev caused two seeks per beat.
-        publishRetainedState()
+        netExec.execute {
+            if (running) publishRetainedState()
+        }
     }
 
-    /** Sends the current room state to a peer who just joined. */
     fun sendState(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
-        sendEvent("load", JSONObject().put("vid", videoId))
-        sendEvent(if (playing) "play" else "pause", JSONObject().put("t", t))
-        sendSync(videoId, t, playing)
+        currentVid = videoId
+        lastT = t
+        lastPlaying = playing
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("load", JSONObject().put("vid", videoId))
+            sendEvent(if (playing) "play" else "pause", JSONObject().put("t", t))
+            publishRetainedState()
+        }
     }
 
-    /** Ask the other phone to resend its current video + position. */
     fun requestState() {
-        sendEvent("syncreq")
+        netExec.execute {
+            if (running) sendEvent("syncreq")
+        }
     }
 
-    /**
-     * Called when the app comes back to the foreground. Re-subscribing makes
-     * the brokers replay the retained state + chat logs, so a phone that was
-     * frozen in the background catches up on video/position and missed chat.
-     */
     fun refresh() {
         if (!running) return
-        for (m in mqtts) {
-            try {
-                if (m.isConnected()) m.subscribe("$base/#")
-            } catch (_: Throwable) {
+        netExec.execute {
+            if (!running) return@execute
+            for (m in mqtts) {
+                try {
+                    if (m.isConnected()) m.subscribe("$base/#")
+                } catch (_: Throwable) {
+                }
             }
+            publishChatLog()
+            sendEvent("syncreq")
         }
-        // Do NOT re-publish our own state here: after being backgrounded our
-        // lastT/lastPlaying are stale and would clobber the peer's newer state.
-        // If we are the leader the 2.5s heartbeat republishes the live position.
-        publishChatLog()
-        sendEvent("syncreq")
     }
 
     private fun handle(payload: String, retained: Boolean = false) {
@@ -354,29 +347,18 @@ class RoomClient(
 
         val ts = o.optLong("ts", System.currentTimeMillis())
 
-        // Retained presence is replayed to (re)connecting peers. Accept it only
-        // if it is fresh (<=60s); otherwise it belongs to an old session and
-        // would cause a fake "online" status.
         if (retained && type == "presence" &&
             System.currentTimeMillis() - ts > 60_000L
         ) return
 
         val name = o.optString("name", "Guest")
 
-        // A retained state older than half a day belongs to a past session of
-        // this room code; don't auto-load a stale video on a fresh start.
         if (retained && type == "state" &&
             System.currentTimeMillis() - ts > 12L * 60L * 60L * 1000L
         ) return
 
-        // Any message from a peer means they are alive — refresh their lastSeen
-        // so chat, play/pause/seek/state/load messages also keep them online.
         touchPeer(from, name)
 
-        // Presence is retained (replayed on subscribe) so a (re)connecting peer
-        // sees our latest online status. Chat logs are de-duplicated per message
-        // id instead (a replayed log may legitimately contain new entries).
-        // Everything else arrives once per broker.
         if (type != "presence" && type != "chatlog") {
             val key = type + "|" + from + "|" + ts + "|" +
                 o.optString("text") + "|" + o.optString("vid") + "|" +
@@ -412,16 +394,18 @@ class RoomClient(
                 }
                 emitPeers()
                 if (type == "join") {
-                    // Make sure the newcomer gets our retained presence too.
-                    publishPresence(true)
-                    sendEvent("ping", JSONObject().put("name", displayName))
+                    netExec.execute {
+                        if (!running) return@execute
+                        publishPresence(true)
+                        sendEvent("ping", JSONObject().put("name", displayName))
+                    }
                 }
-                // Both join and syncreq ask us for the current video state.
                 if (type != "ping") {
-                    // Answer immediately AND refresh the retained copies so a
-                    // newcomer that subscribed a moment too late still gets them.
-                    publishRetainedState()
-                    publishChatLog()
+                    netExec.execute {
+                        if (!running) return@execute
+                        publishRetainedState()
+                        publishChatLog()
+                    }
                     main.post { onPeerJoined(from) }
                 }
             }
@@ -495,7 +479,6 @@ class RoomClient(
         }
     }
 
-    /** Publish (retained) the current video/position for late or resuming peers. */
     private fun publishRetainedState() {
         val vid = currentVid
         if (vid.isBlank()) return
@@ -523,7 +506,6 @@ class RoomClient(
         }
     }
 
-    /** Publish (retained) this phone's recent chat so a resuming peer can catch up. */
     private fun publishChatLog() {
         val arr = JSONArray()
         synchronized(chatLog) {
@@ -571,7 +553,6 @@ class RoomClient(
         }
     }
 
-    /** Publish to every connected broker; success if at least one took it. */
     private fun publish(topic: String, payload: String, retain: Boolean): Boolean {
         var ok = false
         for (m in mqtts) {
@@ -595,10 +576,6 @@ class RoomClient(
         val payload = o.toString()
         for (m in mqtts) {
             try {
-                // Retained presence: on reconnect / late join the broker replays
-                // our latest online status so the peer knows we are alive even
-                // if live QoS-0 heartbeats were missed while the app was
-                // backgrounded or the socket dropped.
                 if (m.isConnected()) m.publish(presenceTopic, payload, true)
             } catch (_: Throwable) {
             }
@@ -612,8 +589,6 @@ class RoomClient(
         }
     }
 
-    /** Refresh a peer's lastSeen on any incoming message so chat/video activity
-     *  also keeps them marked as online, not just presence heartbeats. */
     private fun touchPeer(from: String, name: String) {
         synchronized(peers) {
             peers[from] = Peer(from, name, System.currentTimeMillis())
