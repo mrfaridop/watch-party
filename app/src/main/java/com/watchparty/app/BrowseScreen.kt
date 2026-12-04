@@ -36,9 +36,10 @@ import androidx.compose.ui.viewinterop.AndroidView
  * Browse tab: full YouTube website (mobile) in a native WebView.
  *
  * The WebView is hoisted from [RoomScreen] via `remember` so switching tabs
- * does NOT destroy/recreate it. The "Load" bar is shown whenever the current
- * WebView URL (or a video detected via navigation callbacks) contains a
- * YouTube video id.
+ * does NOT destroy/recreate it. The "Load" bar is shown ONLY when the current
+ * WebView URL points to an individual YouTube video (has a valid 11-char
+ * video id). Playlist/Mix pages do not show a Load bar because there is no
+ * single video to load.
  */
 @Composable
 fun BrowseScreen(
@@ -48,74 +49,63 @@ fun BrowseScreen(
 ) {
     val detectedVideoId by detected.collectAsState()
 
-    // Re-detect whenever Browse tab becomes visible so the Load bar reappears
-    // after switching back from Party tab.
-    DisposableEffect(webView, detectedVideoId) {
-        val url = webView.url
-        if (url != null) {
-            extractVideoId(url)?.let { detected.value = it }
+    // Always check the current WebView URL first. Only show Load bar if the
+    // current page is an individual YouTube video with a valid 11-char id.
+    val urlDetected = extractVideoId(webView.url ?: "")
+    val urlVideoId = urlDetected?.takeIf { it.length == 11 }
+
+    // Keep detected in sync with the current URL (used by other callers).
+    DisposableEffect(webView, urlVideoId) {
+        if (urlVideoId != null) {
+            detected.value = urlVideoId
         }
         onDispose { }
     }
 
-    // Prefer the freshly-detected id from the current URL; fall back to the
-    // retained id from WebView navigation callbacks. Only show Load bar if we
-    // have a valid 11-char YouTube video id.
-    val urlDetected = extractVideoId(webView.url ?: "")
-    val effectiveDetected = detectedVideoId?.takeIf { it.length == 11 }
-        ?: urlDetected?.takeIf { it.length == 11 }
-
-    Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
-        AndroidView(
-            factory = { webView },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        effectiveDetected?.let { vid ->
-            Row(
+    // Only show Load bar when current URL has a valid video id.
+    urlVideoId?.let { vid ->
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 18.dp)
+                .fillMaxWidth()
+                .shadow(10.dp, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(Wa.Green)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start,
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.DarkBg)
+            Spacer(Modifier.width(10.dp))
+            androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Play this in Party",
+                    color = Wa.DarkBg,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+                Text(
+                    text = "Synced ExoPlayer on both phones",
+                    color = Wa.DarkBg.copy(alpha = 0.75f),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+            androidx.compose.foundation.layout.Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 14.dp, vertical = 18.dp)
-                    .fillMaxWidth()
-                    .shadow(10.dp, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Wa.Green)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start,
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Wa.DarkBg)
+                    .clickable { onLoadVideo(vid) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.DarkBg)
-                Spacer(Modifier.width(10.dp))
-                androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "Play this in Party",
-                        color = Wa.DarkBg,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                    Text(
-                        "Synced ExoPlayer on both phones",
-                        color = Wa.DarkBg.copy(alpha = 0.75f),
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                }
-                androidx.compose.foundation.layout.Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.DarkBg)
-                        .clickable { onLoadVideo(vid) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        "Load",
-                        color = Wa.Green,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                }
+                Text(
+                    text = "Load",
+                    color = Wa.Green,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
             }
         }
     }
