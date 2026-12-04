@@ -100,6 +100,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     val messages by vm.messages.collectAsState()
     val connection by vm.connection.collectAsState()
     val currentVideoId by vm.currentVideoId.collectAsState()
+    val links by vm.links.collectAsState()
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -387,10 +388,11 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                     Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(11.dp))
                     Spacer(Modifier.width(4.dp))
                     val friendHere = connected && peers.size > 1
+                    val linkSuffix = if (connected && links > 0) " · $links links" else ""
                     Text(
                         text = when {
-                            friendHere -> "${peers.size} people in room"
-                            connected -> "Waiting for friend…"
+                            friendHere -> "${peers.size} people in room$linkSuffix"
+                            connected -> "Waiting for friend…$linkSuffix"
                             else -> connection
                         },
                         color = when {
