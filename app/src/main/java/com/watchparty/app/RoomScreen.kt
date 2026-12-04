@@ -163,8 +163,6 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         }.also { it.loadUrl("https://m.youtube.com") }
     }
 
-    val detectedVideoId by detected.collectAsState()
-
     val player = remember { ExoYoutubePlayer(context) }
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
@@ -529,9 +527,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         if (tab == 0) {
             BrowseScreen(
                 webView = webView,
-                detected = detectedVideoId,
+                detected = detected,
                 onLoadVideo = { id ->
-                    detected.value = null
                     vm.loadVideo(id)
                     leaderId = vm.clientId
                     resetForLoad()
