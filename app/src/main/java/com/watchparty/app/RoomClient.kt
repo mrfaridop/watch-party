@@ -268,6 +268,13 @@ class RoomClient(
         lastPlaying = false
         sendEvent("load", JSONObject().put("vid", videoId))
         publishRetainedState()
+        // A video load bursts network traffic and can briefly drop one broker
+        // link. QoS-0 live copies of "load"/state may be missed by the peer, so
+        // redeliver the retained state a few times. A peer that already has the
+        // same video ignores it; one that missed it catches up without
+        // re-subscribing.
+        main.postDelayed({ if (running) publishRetainedState() }, 800L)
+        main.postDelayed({ if (running) publishRetainedState() }, 2_000L)
     }
 
     fun sendPlay(t: Double) {
