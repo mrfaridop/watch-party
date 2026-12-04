@@ -194,7 +194,7 @@ class ExoYoutubePlayer(context: Context) {
         resolving = true
         pendingTarget = videoId
         mediaReady = false
-        onStatus?.invoke("") // clear any previous error while loading
+        onStatus?.invoke("Video load ho rahi hai…") // show activity, clear on success
         playerView.player = player
         player.stop()
         player.clearMediaItems()
@@ -310,14 +310,14 @@ class ExoYoutubePlayer(context: Context) {
                 )
             )
             fbWebView = w
-            onStatus?.invoke("Web player se load ho raha hai…")
+            onStatus?.invoke("Native stream block — web player load ho raha hai…")
             w.loadUrl(
                 "https://www.youtube.com/embed/$videoId" +
                     "?autoplay=1&playsinline=1&rel=0&modestbranding=1&fs=1"
             )
             mainHandler.post(fbProbe)
 
-            // Embed-disabled videos: after 9s with no media, try the full watch page.
+            // Embed-disabled videos: after 6s with no media, try the full watch page.
             mainHandler.postDelayed(object : Runnable {
                 override fun run() {
                     if (!fallbackActive || fbWebView == null) return
@@ -327,7 +327,7 @@ class ExoYoutubePlayer(context: Context) {
                         } catch (_: Throwable) {}
                     }
                 }
-            }, 9000L)
+            }, 6000L)
 
             // Watchdog: still nothing after 22s -> surface a real error.
             mainHandler.postDelayed(object : Runnable {
@@ -345,12 +345,14 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    /** Force YouTube's <video> element to start unmuted, and hide page chrome. */
+    /** Force YouTube's <video> element to start (muted first, then unmute). */
     private fun injectWebPlayer() {
         val w = fbWebView ?: return
         val js = "(function(){try{" +
             "window.__wpStart=function(){try{var v=document.querySelector('video');" +
-            "if(v){v.muted=false;v.volume=1;var p=v.play();if(p&&p.catch){p.catch(function(){});}}}" +
+            "if(v){if(v.paused){v.muted=true;var p=v.play();" +
+            "if(p&&p.then){p.then(function(){try{v.muted=false;v.volume=1;}catch(e){}})" +
+            ".catch(function(){});}else{v.muted=false;v.volume=1;}}}}" +
             "catch(e){}};" +
             "window.__wpStart();" +
             "setTimeout(window.__wpStart,700);" +
@@ -419,8 +421,10 @@ class ExoYoutubePlayer(context: Context) {
         val sec = (tMs / 1000.0)
         val js = when (kind) {
             "play" -> "(function(){try{var v=document.querySelector('video');" +
-                "if(v){v.currentTime=$sec;v.muted=false;v.volume=1;" +
-                "var p=v.play();if(p&&p.catch){p.catch(function(){});}}return '1';}" +
+                "if(v){v.currentTime=$sec;if(v.paused){v.muted=true;var p=v.play();" +
+                "if(p&&p.then){p.then(function(){try{v.muted=false;v.volume=1;}catch(e){}})" +
+                ".catch(function(){});}else{v.muted=false;v.volume=1;}}" +
+                "else{v.muted=false;v.volume=1;}}return '1';}" +
                 "catch(e){return '0';}})()"
             "pause" -> "(function(){try{var v=document.querySelector('video');" +
                 "if(v){v.currentTime=$sec;v.pause();}return '1';}catch(e){return '0';}})()"
