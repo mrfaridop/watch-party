@@ -136,6 +136,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
 
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
+    var playerStatus by remember { mutableStateOf("") }
 
     fun nowMs() = SystemClock.elapsedRealtime()
 
@@ -201,6 +202,10 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
 
     LaunchedEffect(currentVideoId) {
         if (currentVideoId.isNotBlank()) player.load(currentVideoId)
+    }
+
+    LaunchedEffect(player) {
+        player.onStatus = { msg -> playerStatus = msg }
     }
 
     LaunchedEffect(player) {
@@ -281,6 +286,18 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             if (currentVideoId.isBlank() || connection != "Connected") continue
             if (leaderId.isBlank() || leaderId == vm.clientId) continue
             if (nowMs() - lastLeaderSeenAt > 8_000L) leaderId = vm.clientId
+        }
+    }
+
+    // Follower recovery: if a video is set but never becomes playable (e.g. the
+    // first googlevideo URL was rejected on this phone), silently re-resolve
+    // with fresh URLs. This is what unsticks the friend's phone.
+    LaunchedEffect(player, currentVideoId, connection) {
+        while (true) {
+            delay(10_000L)
+            if (currentVideoId.isBlank() || connection != "Connected") continue
+            if (player.isReady() || player.isBusy()) continue
+            player.retry()
         }
     }
 
@@ -421,6 +438,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         if (tab == 0) {
             BrowseScreen(onLoadVideo = { id ->
                 vm.loadVideo(id)
+                leaderId = vm.clientId
                 resetForLoad()
                 player.load(id)
                 tab = 1
@@ -491,7 +509,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 GradientButton(text = "Load", onClick = {
                     val id = extractVideoId(urlInput)
                     if (id != null) {
-                        vm.loadVideo(id); resetForLoad(); player.load(id); urlInput = ""
+                        vm.loadVideo(id); leaderId = vm.clientId; resetForLoad(); player.load(id); urlInput = ""
                     } else Toast.makeText(context, "Invalid YouTube link", Toast.LENGTH_SHORT).show()
                 }, enabled = true, height = 40.dp)
             }
@@ -575,7 +593,13 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 } else {
                     Spacer(Modifier.weight(1f))
                     if (currentVideoId.isNotBlank()) {
-                        Text("Syncing…", color = Wa.DarkMuted, fontSize = 11.sp, fontFamily = FontFamily.SansSerif, modifier = Modifier.padding(end = 8.dp))
+                        Text(
+                            text = if (playerStatus.isNotBlank()) playerStatus else "Syncing…",
+                            color = if (playerStatus.isNotBlank()) Wa.Red else Wa.DarkMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.SansSerif,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
                     }
                 }
             }
