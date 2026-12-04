@@ -37,6 +37,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _currentVideoId = MutableStateFlow("")
     val currentVideoId: StateFlow<String> = _currentVideoId.asStateFlow()
 
+    /** Shared watch queue — videos added by either phone play one after another. */
+    private val _videoQueue = MutableStateFlow(emptyList<String>())
+    val videoQueue: StateFlow<List<String>> = _videoQueue.asStateFlow()
+
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -186,6 +190,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (videoId.isBlank()) return
         _currentVideoId.value = videoId
         client?.sendLoad(videoId)
+    }
+
+    /** Add a video to the shared watch queue. */
+    fun addToQueue(videoId: String) {
+        if (videoId.isBlank()) return
+        _videoQueue.value = (_videoQueue.value + videoId).distinct()
+    }
+
+    /** Poll the next video from the queue (returns null if empty). */
+    fun pollNextVideo(): String? {
+        val current = _videoQueue.value
+        if (current.isEmpty()) return null
+        _videoQueue.value = current.drop(1)
+        return current.first()
     }
 
     fun sendPlay(t: Double) {
