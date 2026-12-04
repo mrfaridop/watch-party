@@ -41,8 +41,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var client: RoomClient? = null
 
-    val clientId: String = prefs.getString("clientId", null) ?: UUID.randomUUID().toString().also {
-        prefs.edit().putString("clientId", it).apply()
+    // Per-launch identity. Deliberately NOT persisted: if two copies of the app
+    // run on one phone (app cloner / dual-app) they must not share an id, or
+    // every message from one copy is dropped as "from myself". A fresh id per
+    // launch also avoids stale MQTT session takeovers after a crash.
+    val clientId: String = UUID.randomUUID().toString()
+
+    // De-duplicate chat by stable message id so retained catch-up + live copies
+    // never show the same message twice.
+    private val msgSeen = HashSet<String>()
+
+    private fun addMessage(msg: ChatMsg) {
+        synchronized(msgSeen) {
+            if (msgSeen.size > 1000) msgSeen.clear()
+            if (!msgSeen.add(msg.id)) return
+        }
+        _messages.value = (_messages.value + msg).takeLast(300)
     }
 
     var savedName: String
@@ -63,6 +77,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         savedName = cleanName
 
         stopClient()
+        synchronized(msgSeen) { msgSeen.clear() }
         _messages.value = emptyList()
         _peers.value = emptyList()
         _currentVideoId.value = ""
@@ -74,7 +89,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             clientId = clientId,
             displayName = cleanName,
             onPeers = { _peers.value = it },
-            onChat = { msg -> _messages.value = (_messages.value + msg).takeLast(300) },
+            onChat = { msg -> addMessage(msg) },
             onPlayer = { cmd ->
                 var out = cmd
                 when (cmd) {
@@ -103,6 +118,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun leaveRoom() {
         stopClient()
+        synchronized(msgSeen) { msgSeen.clear() }
         _screen.value = Screen.Home
         _peers.value = emptyList()
         _messages.value = emptyList()
@@ -120,13 +136,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  or a local action, so both sides see the same timeline. */
     fun addSystemMessage(text: String) {
         val msg = ChatMsg(
-            id = System.nanoTime().toString(),
+            id = "sys-${System.nanoTime()}",
             name = "System",
             text = text,
             ts = System.currentTimeMillis(),
             mine = false,
         )
-        _messages.value = (_messages.value + msg).takeLast(300)
+        addMessage(msg)
     }
 
     fun loadVideo(videoId: String) {
@@ -158,6 +174,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Ask the peer to resend the video/position (used by a follower that has none). */
     fun requestState() {
         client?.requestState()
+    }
+
+    /** Called when the app returns to the foreground: re-pull retained state/chat. */
+    fun refresh() {
+        client?.refresh()
     }
 
     private fun stopClient() {
