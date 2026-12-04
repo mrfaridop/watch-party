@@ -95,6 +95,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var pendingTarget = ""
 
     @Volatile private var errorRetries = 0
+    @Volatile private var retrySeq = 0
     @Volatile private var retrySeekMs = 0L
     @Volatile private var resumeAfterRetry = false
     @Volatile private var resolving = false
@@ -106,17 +107,17 @@ class ExoYoutubePlayer(context: Context) {
                 if (vid.isBlank()) return
                 retrySeekMs = if (player.currentPosition > 0) player.currentPosition else retrySeekMs
                 resumeAfterRetry = player.playWhenReady || player.isPlaying
-                if (errorRetries < 4) {
+                if (errorRetries < 2) {
                     errorRetries++
                     onStatus?.invoke("Reconnecting stream…")
                     // Fresh signed URLs usually fix 401/403/expired googlevideo URLs.
                     scope.launch(Dispatchers.Main) {
-                        delay(500L * errorRetries)
-                        startLoad(vid, fresh = false, attempt = errorRetries)
+                        delay(700L * errorRetries)
+                        startLoad(vid, fresh = false, attempt = errorRetries, useCache = false)
                     }
                 } else {
                     mediaReady = false
-                    onStatus?.invoke("Playback failed: ${error.errorCodeName}")
+                    onStatus?.invoke("Playback failed. Retry dabao.")
                 }
             }
         })
@@ -126,19 +127,20 @@ class ExoYoutubePlayer(context: Context) {
         if (videoId.isBlank()) return
         // Already playing / already resolving this exact video — nothing to do.
         if (videoId == currentVideoId && (mediaReady || resolving)) return
-        startLoad(videoId, fresh = true, attempt = 0)
+        startLoad(videoId, fresh = true, attempt = 0, useCache = true)
     }
 
-    /** Force a fresh resolve of the current video (used for stuck-recovery). */
+    /** Manual Retry: rotate the starting client and bypass the cache for fresh URLs. */
     fun retry() {
         val vid = currentVideoId
         if (vid.isBlank()) return
+        retrySeq = (retrySeq + 1) % 5
         retrySeekMs = player.currentPosition
         resumeAfterRetry = player.playWhenReady
-        startLoad(vid, fresh = false, attempt = errorRetries + 1)
+        startLoad(vid, fresh = false, attempt = retrySeq, useCache = false)
     }
 
-    private fun startLoad(videoId: String, fresh: Boolean, attempt: Int) {
+    private fun startLoad(videoId: String, fresh: Boolean, attempt: Int, useCache: Boolean) {
         if (resolving && videoId == pendingTarget) return
         val newVideo = fresh || videoId != currentVideoId
         if (fresh) {
@@ -148,6 +150,7 @@ class ExoYoutubePlayer(context: Context) {
         }
         if (newVideo) {
             currentVideoId = videoId
+            retrySeq = 0
             retrySeekMs = 0L
             resumeAfterRetry = false
             pendingAction = null
@@ -155,54 +158,59 @@ class ExoYoutubePlayer(context: Context) {
         resolving = true
         pendingTarget = videoId
         mediaReady = false
+        onStatus?.invoke("") // clear any previous error while loading
         playerView.player = player
         player.stop()
         player.clearMediaItems()
-        scope.launch { doResolve(videoId, attempt) }
+        scope.launch { doResolve(videoId, attempt, useCache) }
     }
 
-    private suspend fun doResolve(videoId: String, startAttempt: Int) {
-        var attempt = startAttempt
-        var tries = 0
+    private suspend fun doResolve(videoId: String, attempt: Int, useCache: Boolean) {
         try {
-            while (tries < 3) {
-                if (pendingTarget != videoId) return
-                val streams = try {
-                    YoutubeResolver.resolveStreams(videoId, attempt)
-                } catch (_: Throwable) {
-                    null
-                }
-                if (pendingTarget != videoId) return
-                if (streams != null && streams.playable() && streams.error.isNullOrBlank()) {
-                    withContext(Dispatchers.Main) {
-                        if (pendingTarget != videoId) return@withContext
-                        try {
-                            val source = buildSource(streams)
-                            mediaReady = true
-                            player.setMediaSource(source)
-                            player.prepare()
-                            if (retrySeekMs > 0) player.seekTo(retrySeekMs)
-                            if (resumeAfterRetry) player.playWhenReady = true
-                            applyPending()
-                            onStatus?.invoke("")
-                        } catch (t: Throwable) {
-                            onStatus?.invoke("Player setup failed: ${t.message ?: "error"}")
-                        }
-                    }
-                    return
-                }
-                // Try a fresh set of clients/URLs.
-                attempt += 1
-                tries += 1
-                delay(1200L)
+            if (pendingTarget != videoId) return
+            val streams = try {
+                if (useCache) YoutubeResolver.resolveStreams(videoId)
+                else YoutubeResolver.resolveStreams(videoId, attempt)
+            } catch (_: Throwable) {
+                null
             }
-            withContext(Dispatchers.Main) {
-                if (pendingTarget != videoId) return@withContext
-                mediaReady = false
-                onStatus?.invoke("Couldn't load this video — YouTube blocked the stream")
+            if (pendingTarget != videoId) return
+            if (streams != null && streams.playable() && streams.error.isNullOrBlank()) {
+                withContext(Dispatchers.Main) {
+                    if (pendingTarget != videoId) return@withContext
+                    try {
+                        val source = buildSource(streams)
+                        mediaReady = true
+                        player.setMediaSource(source)
+                        player.prepare()
+                        if (retrySeekMs > 0) player.seekTo(retrySeekMs)
+                        if (resumeAfterRetry) player.playWhenReady = true
+                        applyPending()
+                        onStatus?.invoke("")
+                    } catch (t: Throwable) {
+                        onStatus?.invoke("Player setup failed. Retry dabao.")
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    if (pendingTarget != videoId) return@withContext
+                    mediaReady = false
+                    onStatus?.invoke(friendlyError(streams?.error))
+                }
             }
         } finally {
             if (pendingTarget == videoId) resolving = false
+        }
+    }
+
+    private fun friendlyError(reason: String?): String {
+        val r = reason ?: "Unknown error"
+        return when {
+            YoutubeResolver.isBotBlock(r) ->
+                "YouTube ne temporary block kiya. Airplane mode on/off karke (naya IP) ya WiFi par Retry dabao."
+            r.lowercase().contains("removed") || r.lowercase().contains("unavailable") ->
+                "Ye video available nahi hai. Doosri video try karo."
+            else -> "Load failed: " + r.take(90)
         }
     }
 
