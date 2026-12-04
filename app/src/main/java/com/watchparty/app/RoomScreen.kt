@@ -229,7 +229,10 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     }
 
     LaunchedEffect(currentVideoId) {
-        if (currentVideoId.isNotBlank()) player.load(currentVideoId)
+        if (currentVideoId.isNotBlank()) {
+            player.load(currentVideoId)
+            doPlay(0.0, vm.clientId)
+        }
     }
 
     LaunchedEffect(player) {
@@ -246,6 +249,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         loadedVideoId = cmd.videoId
                         resetForLoad()
                         player.load(cmd.videoId)
+                        doPlay(0.0, cmd.by)
                         if (cmd.by != vm.clientId) {
                             vm.addSystemMessage("${peerName(cmd.by)} started watching a video")
                         } else {
