@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -128,6 +129,52 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         videoAuthor = author
     }
 
+    // Video ended handling — show Replay button or auto-play next from queue
+    var loadAt by remember { mutableLongStateOf(0L) }
+    var suppressUntil by remember { mutableLongStateOf(0L) }
+    var playerStatus by remember { mutableStateOf("") }
+    var showReplay by remember { mutableStateOf(false) }
+    var position by remember { mutableDoubleStateOf(0.0) }
+    var duration by remember { mutableDoubleStateOf(0.0) }
+    var paused by remember { mutableStateOf(true) }
+    var userSeeking by remember { mutableStateOf(false) }
+    var seekValue by remember { mutableFloatStateOf(0f) }
+    var urlInput by remember { mutableStateOf("") }
+    var chatInput by remember { mutableStateOf("") }
+    var lastT by remember { mutableDoubleStateOf(0.0) }
+    var lastPaused by remember { mutableStateOf(true) }
+    var refT by remember { mutableDoubleStateOf(0.0) }
+    var refAt by remember { mutableLongStateOf(0L) }
+    var refPlaying by remember { mutableStateOf(false) }
+    var intendedPlaying by remember { mutableStateOf(false) }
+    var pendingSince by remember { mutableLongStateOf(0L) }
+    var loadedVideoId by remember { mutableStateOf("") }
+    player.onVideoEnded = {
+        showReplay = true
+        // Auto-play next from queue if available
+        val next = vm.pollNextVideo()
+        if (next != null) {
+            loadedVideoId = next
+            position = 0.0
+            duration = 0.0
+            paused = true
+            intendedPlaying = false
+            lastPaused = true
+            lastT = 0.0
+            refT = 0.0
+            pendingSince = 0L
+            refPlaying = false
+            playerStatus = ""
+            suppressUntil = SystemClock.elapsedRealtime() + 1500
+            loadAt = SystemClock.elapsedRealtime()
+            player.load(next)
+            vm.loadVideo(next)
+            vm.sendPlay(0.0)
+            showReplay = false
+            vm.addSystemMessage("Next from queue: $next")
+        }
+    }
+
     // Android freezes a backgrounded app (especially a cloned/dual app), so it
     // can miss QoS-0 chat while the user is in the other copy. On resume, pull
     // the retained video state and chat logs back from the broker.
@@ -142,28 +189,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
 
     var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
 
-    var position by remember { mutableDoubleStateOf(0.0) }
-    var duration by remember { mutableDoubleStateOf(0.0) }
-    var paused by remember { mutableStateOf(true) }
-    var userSeeking by remember { mutableStateOf(false) }
-    var seekValue by remember { mutableFloatStateOf(0f) }
-    var urlInput by remember { mutableStateOf("") }
-    var chatInput by remember { mutableStateOf("") }
-
-    var suppressUntil by remember { mutableLongStateOf(0L) }
-    var lastT by remember { mutableDoubleStateOf(0.0) }
-    var lastPaused by remember { mutableStateOf(true) }
-    var refT by remember { mutableDoubleStateOf(0.0) }
-    var refAt by remember { mutableLongStateOf(0L) }
-    var refPlaying by remember { mutableStateOf(false) }
-    var intendedPlaying by remember { mutableStateOf(false) }
-    var pendingSince by remember { mutableLongStateOf(0L) }
-    var loadAt by remember { mutableLongStateOf(0L) }
-    var loadedVideoId by remember { mutableStateOf("") }
-
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
-    var playerStatus by remember { mutableStateOf("") }
 
     fun nowMs() = SystemClock.elapsedRealtime()
 
@@ -191,6 +218,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         pendingSince = nowMs()
         intendedPlaying = true
         paused = false
+        showReplay = false
         lastT = t; lastPaused = false
         refT = t; refAt = nowMs(); refPlaying = true
         player.play(t)
@@ -206,6 +234,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         pendingSince = nowMs()
         intendedPlaying = false
         paused = true
+        showReplay = false
         lastT = t; lastPaused = true
         refPlaying = false
         player.pause(t)
@@ -219,6 +248,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     fun doSeek(t: Double, fromId: String?) {
         suppressUntil = nowMs() + 1500
         lastT = t; refT = t; refAt = nowMs()
+        showReplay = false
         player.seek(t)
         if (fromId != null && fromId != vm.clientId) {
             vm.addSystemMessage("${peerName(fromId)} jumped to ${fmt(t)}")
@@ -502,14 +532,20 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         }
 
         if (tab == 0) {
-            BrowseScreen(onLoadVideo = { id ->
-                vm.loadVideo(id)
-                leaderId = vm.clientId
-                loadedVideoId = id
-                resetForLoad()
-                player.load(id)
-                tab = 1
-            })
+            BrowseScreen(
+                onLoadVideo = { id ->
+                    vm.loadVideo(id)
+                    leaderId = vm.clientId
+                    loadedVideoId = id
+                    resetForLoad()
+                    player.load(id)
+                    tab = 1
+                },
+                onAddToQueue = { id ->
+                    vm.addToQueue(id)
+                    vm.addSystemMessage("Added to queue: $id")
+                }
+            )
         } else {
             // ---- Party tab ----
             Box(
@@ -558,28 +594,109 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         }
                     }
                 } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        AndroidView(
-                            factory = { player.view },
-                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Column(modifier = Modifier.padding(horizontal = 8.dp)) {
-                            Text(
-                                text = videoTitle,
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.SansSerif,
-                                maxLines = 2,
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AndroidView(
+                                factory = { player.view },
+                                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "by $videoAuthor",
-                                color = Wa.DarkMuted,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.SansSerif,
-                            )
+                            Spacer(Modifier.height(8.dp))
+                            Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text(
+                                    text = videoTitle,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.SansSerif,
+                                    maxLines = 2,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "by $videoAuthor",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                            }
+                        }
+                        // Replay overlay
+                        if (showReplay) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF000000).copy(alpha = 0.4f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "🔄",
+                                        color = Wa.Green,
+                                        fontSize = 40.sp,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        "Video ended",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.SansSerif,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    GradientButton(
+                                        text = "Replay",
+                                        enabled = true,
+                                        onClick = {
+                                            showReplay = false
+                                            doPlay(0.0, vm.clientId)
+                                            vm.sendPlay(0.0)
+                                        },
+                                        modifier = Modifier.width(120.dp),
+                                        height = 40.dp,
+                                    )
+                                }
+                            }
+                        }
+                        // Queue UI
+                        val queue = vm.videoQueue.value
+                        if (queue.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "Up next (${queue.size}):",
+                                        color = Wa.DarkMuted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.SansSerif,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        queue.take(5).forEachIndexed { index, vid ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Wa.DarkLine.copy(alpha = 0.6f))
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "Q${index + 1}: $vid",
+                                                    color = Wa.DarkText,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
