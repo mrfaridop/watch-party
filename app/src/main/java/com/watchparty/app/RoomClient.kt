@@ -238,6 +238,11 @@ class RoomClient(
         sendSync(videoId, t, playing)
     }
 
+    /** Ask the other phone to resend its current video + position. */
+    fun requestState() {
+        sendEvent("syncreq")
+    }
+
     private fun handle(payload: String) {
         val o = try {
             JSONObject(payload)
