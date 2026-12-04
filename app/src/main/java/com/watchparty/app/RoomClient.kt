@@ -61,6 +61,7 @@ class RoomClient(
     private val onPlayer: (PlayerCmd) -> Unit,
     private val onStatus: (String) -> Unit,
     private val onPeerJoined: (String) -> Unit = {},
+    private val onLinks: (Int) -> Unit = {},
 ) {
     private val base = "watchparty/v1/${roomCode.uppercase()}"
     private val evTopic = "$base/ev"
@@ -99,7 +100,7 @@ class RoomClient(
             if (!running) return
             publishPresence(true)
             prune()
-            main.postDelayed(this, 20_000L)
+            main.postDelayed(this, 10_000L)
         }
     }
 
@@ -107,12 +108,24 @@ class RoomClient(
         if (running) return
         running = true
 
-        // No Last-Will: with two simultaneous connections a drop on one broker
-        // would publish a false "offline" while the other is still connected.
-        // Presence is refreshed every 20s and stale peers are pruned after 70s.
-        val hosts = arrayOf("broker.emqx.io", "broker.hivemq.com")
+        // No Last-Will: with several simultaneous connections a drop on one
+        // broker would publish a false "offline" while the others are still up.
+        // Presence is refreshed every 10s and stale peers are pruned after 35s.
+        //
+        // Plain MQTT (1883, TLS 8883 fallback) AND MQTT-over-WSS (8084/8884/
+        // 8081) are opened at the same time. Mobile carriers often block the
+        // plain MQTT ports but allow TLS on other ports, so the WSS links are
+        // what keep both phones talking on restrictive networks.
+        data class Endpoint(val host: String, val port: Int, val ws: Boolean, val path: String)
+        val endpoints = listOf(
+            Endpoint("broker.emqx.io", 1883, false, ""),
+            Endpoint("broker.hivemq.com", 1883, false, ""),
+            Endpoint("broker.emqx.io", 8084, true, "/mqtt"),
+            Endpoint("broker.hivemq.com", 8884, true, "/mqtt"),
+            Endpoint("test.mosquitto.org", 8081, true, "/mqtt"),
+        )
         val started = ArrayList<MqttMini>()
-        for ((idx, host) in hosts.withIndex()) {
+        for ((idx, ep) in endpoints.withIndex()) {
             val holder = arrayOfNulls<MqttMini>(1)
             val listener = object : MqttMini.Listener {
                 override fun onConnected() {
@@ -122,7 +135,7 @@ class RoomClient(
                 }
 
                 override fun onMessage(topic: String, payload: String, retained: Boolean) {
-                    handle(payload)
+                    handle(payload, retained)
                 }
 
                 override fun onDisconnected(reason: String) {
@@ -130,12 +143,14 @@ class RoomClient(
                 }
             }
             val m = MqttMini(
-                arrayOf(host),
-                1883,
+                arrayOf(ep.host),
+                ep.port,
                 "wp-${clientId.take(10)}-$idx",
                 null, // no will (see note above)
                 null,
                 listener,
+                ep.ws,
+                ep.path,
             )
             holder[0] = m
             started.add(m)
@@ -173,6 +188,7 @@ class RoomClient(
         main.post { onStatus("Connected") }
         main.removeCallbacks(presenceTick)
         main.post(presenceTick)
+        reportLinks()
 
         if (first) {
             sendEvent("join", JSONObject().put("name", displayName))
@@ -190,7 +206,14 @@ class RoomClient(
             live.remove(m)
             none = live.isEmpty()
         }
+        reportLinks()
         if (none && running) main.post { onStatus("Reconnecting…") }
+    }
+
+    /** How many broker/transport links are currently up (shown in the header). */
+    private fun reportLinks() {
+        val n = synchronized(live) { live.size }
+        main.post { onLinks(n) }
     }
 
     fun sendChat(text: String) {
@@ -243,7 +266,7 @@ class RoomClient(
         sendEvent("syncreq")
     }
 
-    private fun handle(payload: String) {
+    private fun handle(payload: String, retained: Boolean = false) {
         val o = try {
             JSONObject(payload)
         } catch (_: Throwable) {
@@ -252,6 +275,12 @@ class RoomClient(
         val type = o.optString("type")
         val from = o.optString("from")
         if (from.isBlank() || from == clientId) return
+
+        // The broker replays retained presence to every new subscriber, and it
+        // can belong to an old session (different clientId) that is long gone.
+        // Counting that as "online" is exactly what produced a fake
+        // "2 people in room" while no live messages were actually flowing.
+        if (retained && type == "presence") return
 
         val name = o.optString("name", "Guest")
         val ts = o.optLong("ts", System.currentTimeMillis())
@@ -399,7 +428,9 @@ class RoomClient(
         val payload = o.toString()
         for (m in mqtts) {
             try {
-                if (m.isConnected()) m.publish(presenceTopic, payload, true)
+                // Not retained: a retained "online" would linger on the public
+                // broker and be replayed to future subscribers after we leave.
+                if (m.isConnected()) m.publish(presenceTopic, payload, false)
             } catch (_: Throwable) {
             }
         }
@@ -413,7 +444,7 @@ class RoomClient(
     }
 
     private fun prune() {
-        val cutoff = System.currentTimeMillis() - 70_000L
+        val cutoff = System.currentTimeMillis() - 35_000L
         synchronized(peers) {
             val it = peers.entries.iterator()
             while (it.hasNext()) {
