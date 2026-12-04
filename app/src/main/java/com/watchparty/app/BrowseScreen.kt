@@ -1,11 +1,6 @@
 package com.watchparty.app
 
-import android.graphics.Color as AndroidColor
-import android.view.ViewGroup
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,25 +9,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,65 +30,27 @@ import androidx.compose.ui.viewinterop.AndroidView
 /**
  * Browse tab: full YouTube website (mobile) in a native WebView.
  *
- * Watches the WebView URL for `watch?v=...` (including SPA pushState
- * navigations) and shows a "Load in Party" bar so the current video can be
- * opened in the synced ExoPlayer Party tab without copying the link.
+ * The WebView is created and owned by [RoomScreen] (hoisted via `remember`)
+ * so that switching between Browse and Party tabs does NOT destroy and
+ * recreate the WebView — which previously caused YouTube to reload every
+ * time you opened the Browse tab.
+ *
+ * Watches the `detected` video id and shows a "Load in Party" bar so the
+ * current video can be opened in the synced ExoPlayer Party tab.
  */
 @Composable
-fun BrowseScreen(onLoadVideo: (String) -> Unit) {
-    val context = LocalContext.current
-    var detected by remember { mutableStateOf<String?>(null) }
-
-    val webView = remember {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                mediaPlaybackRequiresUserGesture = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                cacheMode = WebSettings.LOAD_DEFAULT
-                allowFileAccess = false
-                allowContentAccess = true
-                javaScriptCanOpenWindowsAutomatically = false
-                userAgentString =
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-            }
-            webViewClient = object : WebViewClient() {
-                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                    super.doUpdateVisitedHistory(view, url, isReload)
-                    url?.let { extractVideoId(it) }?.let { detected = it }
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    url?.let { extractVideoId(it) }?.let { detected = it }
-                }
-
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean = false
-            }
-            setBackgroundColor(AndroidColor.BLACK)
-        }.also { it.loadUrl("https://m.youtube.com") }
-    }
-
+fun BrowseScreen(
+    webView: WebView,
+    detected: String?,
+    onLoadVideo: (String) -> Unit,
+) {
     Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
         AndroidView(
             factory = { webView },
             modifier = Modifier.fillMaxSize(),
         )
 
-        val id = detected
-        if (id != null) {
+        if (detected != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -115,7 +65,7 @@ fun BrowseScreen(onLoadVideo: (String) -> Unit) {
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.DarkBg)
                 Spacer(Modifier.width(10.dp))
-                androidx.compose.foundation.layout.Column(modifier = Modifier.weight(1f)) {
+                androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         "Play this in Party",
                         color = Wa.DarkBg,
@@ -134,7 +84,7 @@ fun BrowseScreen(onLoadVideo: (String) -> Unit) {
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkBg)
-                        .clickable { onLoadVideo(id) }
+                        .clickable { onLoadVideo(detected) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
