@@ -76,6 +76,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -150,6 +151,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     var intendedPlaying by remember { mutableStateOf(false) }
     var pendingSince by remember { mutableLongStateOf(0L) }
     var loadAt by remember { mutableLongStateOf(0L) }
+    var loadedVideoId by remember { mutableStateOf("") }
 
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
@@ -234,21 +236,28 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 is PlayerCmd.Load -> {
                     leaderId = cmd.by
                     lastLeaderSeenAt = nowMs()
-                    resetForLoad()
-                    player.load(cmd.videoId)
-                    if (cmd.by != vm.clientId) {
-                        vm.addSystemMessage("${peerName(cmd.by)} started watching a video")
-                    } else {
-                        vm.addSystemMessage("You loaded a video")
+                    if (cmd.videoId != loadedVideoId) {
+                        loadedVideoId = cmd.videoId
+                        resetForLoad()
+                        player.load(cmd.videoId)
+                        if (cmd.by != vm.clientId) {
+                            vm.addSystemMessage("${peerName(cmd.by)} started watching a video")
+                        } else {
+                            vm.addSystemMessage("You loaded a video")
+                        }
                     }
                 }
                 is PlayerCmd.Play -> {
                     leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    doPlay(cmd.t, cmd.by)
+                    if (paused || abs(position - cmd.t) > 2.5) {
+                        doPlay(cmd.t, cmd.by)
+                    }
                 }
                 is PlayerCmd.Pause -> {
                     leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    doPause(cmd.t, cmd.by)
+                    if (!paused || abs(position - cmd.t) > 2.5) {
+                        doPause(cmd.t, cmd.by)
+                    }
                 }
                 is PlayerCmd.Seek -> {
                     leaderId = cmd.by; lastLeaderSeenAt = nowMs()
@@ -257,6 +266,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 is PlayerCmd.Sync -> {
                     if (cmd.newVideo) {
                         leaderId = cmd.by; lastLeaderSeenAt = nowMs()
+                        loadedVideoId = cmd.videoId
                         resetForLoad()
                         player.load(cmd.videoId)
                         if (cmd.playing) doPlay(cmd.t, cmd.by) else doPause(cmd.t, cmd.by)
@@ -276,14 +286,16 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     }
 
     LaunchedEffect(Unit) {
-        vm.peerJoined.collect {
-            // Whoever already has a video should share it with the newcomer,
-            // regardless of who is "leader" (the other phone may be blank).
+        var lastStatePushAt = 0L
+        vm.peerJoined.collectLatest {
             if (currentVideoId.isNotBlank()) {
+                val n = nowMs()
+                if (n - lastStatePushAt < 3_000L) return@collectLatest
+                lastStatePushAt = n
                 val playing = if (paused != !intendedPlaying) intendedPlaying else !paused
-                repeat(3) { attempt ->
+                repeat(2) { attempt ->
                     vm.sendState(currentVideoId, position, playing)
-                    if (attempt < 2) delay(900L)
+                    if (attempt == 0) delay(1_200L)
                 }
             }
         }
@@ -474,6 +486,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             BrowseScreen(onLoadVideo = { id ->
                 vm.loadVideo(id)
                 leaderId = vm.clientId
+                loadedVideoId = id
                 resetForLoad()
                 player.load(id)
                 tab = 1
@@ -552,7 +565,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 GradientButton(text = "Load", onClick = {
                     val id = extractVideoId(urlInput)
                     if (id != null) {
-                        vm.loadVideo(id); leaderId = vm.clientId; resetForLoad(); player.load(id); urlInput = ""
+                        vm.loadVideo(id); leaderId = vm.clientId; loadedVideoId = id; resetForLoad(); player.load(id); urlInput = ""
                     } else Toast.makeText(context, "Invalid YouTube link", Toast.LENGTH_SHORT).show()
                 }, enabled = true, height = 40.dp)
             }
