@@ -803,6 +803,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         onValueChange = { chatInput = it },
                         placeholder = "Message",
                         dark = true,
+                        cornerRadius = 23.dp,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
