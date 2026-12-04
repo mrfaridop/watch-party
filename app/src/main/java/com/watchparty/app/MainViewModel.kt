@@ -148,6 +148,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendSync(videoId, t, playing)
     }
 
+    /** Ask the peer to resend the video/position (used by a follower that has none). */
+    fun requestState() {
+        client?.requestState()
+    }
+
     private fun stopClient() {
         client?.stop()
         client = null
