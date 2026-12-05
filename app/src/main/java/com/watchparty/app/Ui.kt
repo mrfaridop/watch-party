@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -151,6 +152,7 @@ fun WaTextField(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     textStyle: TextStyle? = null,
     cornerRadius: Dp = 14.dp,
@@ -189,6 +191,7 @@ fun WaTextField(
                 ),
                 singleLine = true,
                 keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
                 visualTransformation = visualTransformation,
                 cursorBrush = SolidColor(Wa.Green),
             )
@@ -218,11 +221,10 @@ fun GradientButton(
     }
     Box(
         modifier = modifier
-            .widthIn(min = 72.dp)
-            .padding(horizontal = 14.dp)
+            .widthIn(min = 64.dp)
             .height(height)
             .shadow(
-                elevation = if (enabled) 8.dp else 0.dp,
+                elevation = if (enabled) 6.dp else 0.dp,
                 shape = shape,
                 clip = false,
                 ambientColor = Wa.Green.copy(alpha = 0.28f),
@@ -230,7 +232,8 @@ fun GradientButton(
             )
             .clip(shape)
             .background(brush)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(

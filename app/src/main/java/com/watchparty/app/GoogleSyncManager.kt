@@ -52,6 +52,7 @@ data class SavedFriendPair(
     val friendEmail: String,
     val friendLabel: String,
     val roomCode: String,
+    val friendActiveAtMs: Long = 0L,
 )
 
 enum class FirestoreOperationType(val wire: String) {
@@ -276,24 +277,53 @@ class GoogleSyncManager(private val appContext: Context) {
                     val createdByEmail = doc.getString("createdByEmail")?.trim()?.lowercase().orEmpty()
                     val createdByName = doc.getString("createdByName")?.trim().orEmpty()
                     val otherEmail = doc.getString("otherEmail")?.trim()?.lowercase().orEmpty()
+                    val activeByEmail = doc.getString("activeByEmail")?.trim()?.lowercase().orEmpty()
+                    val activeByName = doc.getString("activeByName")?.trim().orEmpty()
+                    val activeAtMs = doc.getLong("activeAtMs") ?: 0L
 
                     val friendEmail = if (createdByEmail == myEmail) otherEmail else createdByEmail
                     if (friendEmail.isBlank()) return@mapNotNull null
 
-                    val label = if (createdByEmail == myEmail) {
+                    val friendIsActive = activeByEmail == friendEmail && activeAtMs > 0L
+                    val baseLabel = if (createdByEmail == myEmail) {
                         friendEmail.substringBefore("@")
                     } else {
                         createdByName.ifBlank { friendEmail.substringBefore("@") }
                     }
+                    val label = if (friendIsActive && activeByName.isNotBlank()) activeByName else baseLabel
                     SavedFriendPair(
                         id = doc.id,
                         friendEmail = friendEmail,
                         friendLabel = label,
                         roomCode = roomCode,
+                        friendActiveAtMs = if (friendIsActive) activeAtMs else 0L,
                     )
-                }?.sortedBy { it.friendLabel.lowercase() } ?: emptyList()
+                }?.sortedWith(
+                    compareByDescending<SavedFriendPair> { it.friendActiveAtMs }
+                        .thenBy { it.friendLabel.lowercase() },
+                ) ?: emptyList()
                 _friends.value = list
             }
+    }
+
+    fun updateProfileDisplayName(newName: String) {
+        val acc = _account.value
+        val firestore = db ?: return
+        val safe = newName.trim().take(MAX_LABEL_LEN)
+        if (!acc.signedIn || acc.uid.isBlank() || safe.isBlank()) return
+        scope.launch {
+            try {
+                firestore.collection("users")
+                    .document(acc.uid)
+                    .update(
+                        mapOf(
+                            "displayName" to safe,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun signInWithGoogle(activity: Activity, onSuccessName: (String) -> Unit = {}) {

@@ -23,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 data class Peer(
     val id: String,
@@ -68,8 +69,8 @@ sealed interface PlayerCmd {
  * Private real-time Watch Party room sync powered 100% by Google Firebase Firestore.
  *
  * Syncs playback (load/play/pause/seek/prev/next/drift-sync), shared watch queue,
- * live emoji reactions, online presence, and room chat strictly between verified
- * member emails in `/rooms/{roomCode}`.
+ * live emoji reactions, online presence, room chat, and Home-screen "In room now"
+ * status strictly between verified member emails in `/rooms/{roomCode}`.
  */
 class RoomClient(
     private val firestore: FirebaseFirestore,
@@ -83,30 +84,51 @@ class RoomClient(
     private val onPlayer: (PlayerCmd) -> Unit,
     private val onStatus: (String) -> Unit,
     private val onPeerJoined: (String) -> Unit = {},
-    private val onLinks: (Int) -> Unit = {},
     private val onQueue: (List<String>) -> Unit = {},
     private val onReaction: (ReactionEvent) -> Unit = {},
+    private val onChatCleared: (Long) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "WatchPartyRoomFS"
         private const val PRESENCE_INTERVAL_MS = 25_000L
         private const val PRESENCE_TTL_MS = 70_000L
+        private const val PEER_PRUNE_INTERVAL_MS = 15_000L
         private const val SYNC_THROTTLE_MS = 12_000L
         private const val MAX_QUEUE_SIZE = 50
         private const val MAX_MSG_LEN = 500
     }
 
+    private data class PendingPlayback(
+        val videoId: String,
+        val playing: Boolean,
+        val position: Double,
+        val action: String,
+    )
+
+    private data class TrackedPeer(
+        val id: String,
+        val name: String,
+        val online: Boolean,
+        val remoteLastSeenMs: Long,
+        val localFreshUntilMs: Long,
+    )
+
     private val cleanRoomCode = roomCode.trim().uppercase()
     private val safeDisplayName = displayName.trim().take(48).ifBlank { "Guest" }
+    private val isPairRoom = memberEmails.map { it.trim().lowercase() }.distinct().size == 2
     private val roomRef: DocumentReference = firestore.collection("rooms").document(cleanRoomCode)
     private val peerRef: DocumentReference = roomRef.collection("peers").document(clientId)
+    private val pairInviteRef: DocumentReference? =
+        if (isPairRoom) firestore.collection("pairInvites").document(cleanRoomCode) else null
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private var connectJob: Job? = null
     private var roomListener: ListenerRegistration? = null
     private var peersListener: ListenerRegistration? = null
     private var messagesListener: ListenerRegistration? = null
     private var presenceJob: Job? = null
+    private var prunePeersJob: Job? = null
 
     @Volatile
     private var running = false
@@ -126,13 +148,28 @@ class RoomClient(
     @Volatile
     private var lastSyncWriteAt = 0L
 
+    @Volatile
+    private var chatClearedAtMs = 0L
+
     private val seqCounter = AtomicLong(System.currentTimeMillis() * 10L)
     private var initializedRoomSnap = false
-    private var lastHandledSeq = -1L
+    private var lastHandledActionKey = ""
     private var lastHandledReactionId = ""
     private var lastEmittedQueue: List<String> = emptyList()
     private val knownPeerIds = HashSet<String>()
 
+    private val peerLock = Any()
+    private val trackedPeers = HashMap<String, TrackedPeer>()
+
+    private val pendingLock = Any()
+    private var pendingPlayback: PendingPlayback? = null
+    private var pendingQueue: List<String>? = null
+    private val pendingChats = ArrayDeque<String>()
+
+    /**
+     * Always generates a strictly increasing sequence number above both local wall-clock
+     * and any remote peer's `actionSeq`, eliminating dropped events on clock-skewed phones.
+     */
     private fun nextSeq(): Long {
         val nowBase = System.currentTimeMillis() * 10L
         while (true) {
@@ -142,16 +179,43 @@ class RoomClient(
         }
     }
 
+    private fun bumpSeqAbove(remoteSeq: Long) {
+        if (remoteSeq <= 0L) return
+        while (true) {
+            val prev = seqCounter.get()
+            if (prev >= remoteSeq) return
+            if (seqCounter.compareAndSet(prev, remoteSeq)) return
+        }
+    }
+
     fun start() {
         if (running) return
         running = true
+        beginConnect()
+    }
+
+    fun retryConnect() {
+        if (!running) {
+            start()
+            return
+        }
+        roomReady = false
+        roomListener?.remove(); roomListener = null
+        peersListener?.remove(); peersListener = null
+        messagesListener?.remove(); messagesListener = null
+        presenceJob?.cancel(); presenceJob = null
+        prunePeersJob?.cancel(); prunePeersJob = null
+        beginConnect()
+    }
+
+    private fun beginConnect() {
         postMain {
             onStatus("Connecting…")
-            onLinks(0)
             onPeers(listOf(Peer(clientId, safeDisplayName, System.currentTimeMillis())))
         }
 
-        scope.launch {
+        connectJob?.cancel()
+        connectJob = scope.launch {
             val uid = auth.currentUser?.uid
             if (uid.isNullOrBlank()) {
                 postMain { onStatus("Sign in required") }
@@ -161,24 +225,37 @@ class RoomClient(
             val ok = ensureRoomExists()
             if (!running) return@launch
             if (!ok) {
-                postMain {
-                    onStatus("Connection error")
-                    onLinks(0)
-                }
+                postMain { onStatus("Connection error") }
                 return@launch
             }
 
             roomReady = true
-            postMain {
-                onStatus("Connected")
-                onLinks(1)
-            }
+            postMain { onStatus("Connected") }
 
             attachRoomListener()
             attachPeersListener()
             attachMessagesListener()
             startPresenceLoop(uid)
+            startPeerPruneLoop()
+            flushPendingActions()
         }
+    }
+
+    private fun flushPendingActions() {
+        val play: PendingPlayback?
+        val queue: List<String>?
+        val chats: List<String>
+        synchronized(pendingLock) {
+            play = pendingPlayback
+            pendingPlayback = null
+            queue = pendingQueue
+            pendingQueue = null
+            chats = pendingChats.toList()
+            pendingChats.clear()
+        }
+        play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action) }
+        queue?.let { sendQueue(it) }
+        chats.forEach { sendChat(it) }
     }
 
     private suspend fun ensureRoomExists(): Boolean {
@@ -205,6 +282,7 @@ class RoomClient(
             "lastReactionEmoji" to "",
             "lastReactionName" to "",
             "lastReactionBy" to "",
+            "chatClearedAt" to 0L,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -230,18 +308,12 @@ class RoomClient(
             if (!running) return@addSnapshotListener
             if (error != null) {
                 logFirestoreError(error, FirestoreOperationType.GET, "rooms/$cleanRoomCode")
-                postMain {
-                    onStatus("Reconnecting…")
-                    onLinks(0)
-                }
+                postMain { onStatus("Reconnecting…") }
                 return@addSnapshotListener
             }
             if (snap == null || !snap.exists()) return@addSnapshotListener
 
-            postMain {
-                onStatus("Connected")
-                onLinks(1)
-            }
+            postMain { onStatus("Connected") }
             handleRoomSnapshot(snap)
         }
     }
@@ -256,6 +328,15 @@ class RoomClient(
         val actionSeq = snap.getLong("actionSeq") ?: 0L
         val actionBy = snap.getString("actionBy").orEmpty()
         val actionAt = snap.getLong("actionAt") ?: System.currentTimeMillis()
+        val serverUpdatedMs = snap.getTimestamp("updatedAt")?.toDate()?.time
+        val clearedAt = snap.getLong("chatClearedAt") ?: 0L
+
+        bumpSeqAbove(actionSeq)
+
+        if (clearedAt > chatClearedAtMs) {
+            chatClearedAtMs = clearedAt
+            postMain { onChatCleared(clearedAt) }
+        }
 
         val rawQueue = (snap.get("queue") as? List<*>)
             ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
@@ -273,15 +354,17 @@ class RoomClient(
         }
 
         val now = System.currentTimeMillis()
+        val actionKey = "$actionSeq:$actionBy:$action"
 
         if (!initializedRoomSnap) {
             initializedRoomSnap = true
-            lastHandledSeq = actionSeq
+            lastHandledActionKey = actionKey
             lastHandledReactionId = reactionId
             if (videoId.isNotBlank() && actionBy != clientId) {
                 currentVid = videoId
                 lastPlaying = playing
-                val elapsedSec = if (playing) ((now - actionAt).coerceIn(0L, 60_000L) / 1000.0) else 0.0
+                val refMs = serverUpdatedMs ?: actionAt
+                val elapsedSec = if (playing) ((now - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
                 val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
                 lastT = adjT
                 postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
@@ -303,13 +386,15 @@ class RoomClient(
             }
         }
 
-        if (actionSeq <= lastHandledSeq) return
-        lastHandledSeq = actionSeq
+        if (actionKey == lastHandledActionKey) return
+        lastHandledActionKey = actionKey
         if (actionBy == clientId || action == "init") return
 
         if (videoId.isNotBlank()) currentVid = videoId
         lastPlaying = playing
-        val elapsedSec = if (playing) ((now - actionAt).coerceIn(0L, 12_000L) / 1000.0) else 0.0
+        // Keep live latency compensation tightly bounded so phone clock skew never causes jumps.
+        val refMs = serverUpdatedMs ?: actionAt
+        val elapsedSec = if (playing) ((now - refMs).coerceIn(0L, 4_000L) / 1000.0) else 0.0
         val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
         lastT = adjT
 
@@ -340,36 +425,80 @@ class RoomClient(
                     return@addSnapshotListener
                 }
                 val now = System.currentTimeMillis()
-                val active = ArrayList<Peer>()
-                var sawSelf = false
+                val seenIds = HashSet<String>()
                 val newlyJoined = ArrayList<String>()
 
-                snapshot?.documents?.forEach { doc ->
-                    val cid = doc.getString("clientId") ?: doc.id
-                    val online = doc.getBoolean("online") ?: false
-                    val lastSeen = doc.getLong("lastSeenMs") ?: 0L
-                    val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
+                synchronized(peerLock) {
+                    snapshot?.documents?.forEach { doc ->
+                        val cid = doc.getString("clientId") ?: doc.id
+                        if (cid == clientId) return@forEach
+                        seenIds.add(cid)
 
-                    if (cid == clientId) {
-                        sawSelf = true
-                        active.add(Peer(clientId, safeDisplayName, now))
-                    } else if (online && (now - lastSeen) < PRESENCE_TTL_MS) {
-                        active.add(Peer(cid, name, lastSeen))
-                        if (knownPeerIds.add(cid)) {
-                            newlyJoined.add(cid)
+                        val online = doc.getBoolean("online") ?: false
+                        val remoteLastSeen = doc.getLong("lastSeenMs") ?: 0L
+                        val serverUpdatedMs = doc.getTimestamp("updatedAt")?.toDate()?.time
+                        val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
+                        val prev = trackedPeers[cid]
+
+                        // Clock-skew-safe freshness: if heartbeat advanced, refresh local TTL;
+                        // otherwise trust server timestamp when present (fallback to remote timestamp).
+                        val freshUntil = when {
+                            !online -> 0L
+                            prev != null && remoteLastSeen != prev.remoteLastSeenMs -> now + PRESENCE_TTL_MS
+                            prev != null -> prev.localFreshUntilMs
+                            serverUpdatedMs != null -> serverUpdatedMs + PRESENCE_TTL_MS
+                            abs(now - remoteLastSeen) < PRESENCE_TTL_MS -> now + PRESENCE_TTL_MS
+                            else -> 0L
                         }
-                    } else {
-                        knownPeerIds.remove(cid)
+
+                        trackedPeers[cid] = TrackedPeer(
+                            id = cid,
+                            name = name,
+                            online = online,
+                            remoteLastSeenMs = remoteLastSeen,
+                            localFreshUntilMs = freshUntil,
+                        )
                     }
+                    trackedPeers.keys.retainAll(seenIds)
                 }
-                if (!sawSelf) {
-                    active.add(0, Peer(clientId, safeDisplayName, now))
-                }
-                postMain {
-                    onPeers(active)
-                    newlyJoined.forEach { onPeerJoined(it) }
+
+                emitActivePeers(newlyJoined)
+            }
+    }
+
+    private fun startPeerPruneLoop() {
+        prunePeersJob?.cancel()
+        prunePeersJob = scope.launch {
+            while (isActive && running) {
+                delay(PEER_PRUNE_INTERVAL_MS)
+                emitActivePeers(null)
+            }
+        }
+    }
+
+    private fun emitActivePeers(newlyJoinedOut: MutableList<String>?) {
+        val now = System.currentTimeMillis()
+        val active = ArrayList<Peer>()
+        active.add(Peer(clientId, safeDisplayName, now))
+
+        synchronized(peerLock) {
+            trackedPeers.values.forEach { p ->
+                val isFresh = p.online && now < p.localFreshUntilMs
+                if (isFresh) {
+                    active.add(Peer(p.id, p.name, now))
+                    if (knownPeerIds.add(p.id)) {
+                        newlyJoinedOut?.add(p.id)
+                    }
+                } else {
+                    knownPeerIds.remove(p.id)
                 }
             }
+        }
+
+        postMain {
+            onPeers(active)
+            newlyJoinedOut?.forEach { onPeerJoined(it) }
+        }
     }
 
     private fun attachMessagesListener() {
@@ -384,12 +513,14 @@ class RoomClient(
                     return@addSnapshotListener
                 }
                 val docs = snapshot?.documents?.asReversed() ?: return@addSnapshotListener
+                val cutoff = chatClearedAtMs
                 val parsed = docs.mapNotNull { doc ->
                     val id = doc.getString("id") ?: doc.id
                     val senderCid = doc.getString("senderClientId").orEmpty()
                     val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
                     val text = doc.getString("text")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val ts = doc.getLong("ts") ?: System.currentTimeMillis()
+                    if (cutoff > 0L && ts <= cutoff) return@mapNotNull null
                     ChatMsg(
                         id = id,
                         name = name,
@@ -408,6 +539,7 @@ class RoomClient(
         presenceJob?.cancel()
         presenceJob = scope.launch {
             var created = false
+            var tick = 0
             while (isActive && running) {
                 val now = System.currentTimeMillis()
                 try {
@@ -436,8 +568,32 @@ class RoomClient(
                     created = false
                     logFirestoreError(t, FirestoreOperationType.WRITE, "rooms/$cleanRoomCode/peers/$clientId")
                 }
+
+                // Update Home-screen live "In room now" badge every ~50s (on join and every 2nd tick)
+                if (tick % 2 == 0) {
+                    updatePairLivePresence(active = true, nowMs = now)
+                }
+                tick++
                 delay(PRESENCE_INTERVAL_MS)
             }
+        }
+    }
+
+    private suspend fun updatePairLivePresence(active: Boolean, nowMs: Long) {
+        val ref = pairInviteRef ?: return
+        val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+        if (myEmail.isBlank()) return
+        try {
+            ref.update(
+                mapOf(
+                    "activeByEmail" to if (active) myEmail else "",
+                    "activeByName" to if (active) safeDisplayName else "",
+                    "activeAtMs" to if (active) nowMs else 0L,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        } catch (_: Throwable) {
+            // Pair invite might not exist or might have been removed; safe to ignore.
         }
     }
 
@@ -447,14 +603,22 @@ class RoomClient(
         position: Double,
         action: String,
     ) {
-        if (!running || !roomReady) return
+        if (!running) return
         val safePos = if (position.isFinite() && position >= 0.0) position else 0.0
         val cleanVid = videoId.trim().take(32)
         if (cleanVid.isNotBlank()) currentVid = cleanVid
         lastT = safePos
         lastPlaying = playing
+
+        if (!roomReady) {
+            synchronized(pendingLock) {
+                pendingPlayback = PendingPlayback(currentVid, playing, safePos, action)
+            }
+            return
+        }
+
         val seq = nextSeq()
-        lastHandledSeq = seq
+        lastHandledActionKey = "$seq:$clientId:$action"
 
         scope.launch {
             try {
@@ -515,11 +679,15 @@ class RoomClient(
     }
 
     fun sendQueue(videoIds: List<String>) {
-        if (!running || !roomReady) return
+        if (!running) return
         val clean = videoIds.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
             .distinct()
             .take(MAX_QUEUE_SIZE)
         lastEmittedQueue = clean
+        if (!roomReady) {
+            synchronized(pendingLock) { pendingQueue = clean }
+            return
+        }
         scope.launch {
             try {
                 roomRef.update(
@@ -563,7 +731,13 @@ class RoomClient(
     fun sendChat(text: String) {
         val cleanText = text.trim().take(MAX_MSG_LEN)
         val uid = auth.currentUser?.uid
-        if (cleanText.isBlank() || uid.isNullOrBlank() || !running || !roomReady) return
+        if (cleanText.isBlank() || uid.isNullOrBlank() || !running) return
+        if (!roomReady) {
+            synchronized(pendingLock) {
+                if (pendingChats.size < 10) pendingChats.addLast(cleanText)
+            }
+            return
+        }
 
         val now = System.currentTimeMillis()
         val msgId = "m-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
@@ -594,20 +768,40 @@ class RoomClient(
         }
     }
 
-    fun requestState() {
-        // Firestore addSnapshotListener is always live; nothing extra to poll.
+    fun clearChat() {
+        if (!running || !roomReady) return
+        val now = System.currentTimeMillis()
+        chatClearedAtMs = now
+        postMain { onChatCleared(now) }
+        scope.launch {
+            try {
+                roomRef.update(
+                    mapOf(
+                        "chatClearedAt" to now,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            }
+        }
     }
 
     fun refresh() {
-        if (!running || !roomReady) return
+        if (!running) return
+        if (!roomReady) {
+            retryConnect()
+            return
+        }
         val uid = auth.currentUser?.uid ?: return
+        val now = System.currentTimeMillis()
         scope.launch {
             try {
                 peerRef.update(
                     mapOf(
                         "name" to safeDisplayName,
                         "online" to true,
-                        "lastSeenMs" to System.currentTimeMillis(),
+                        "lastSeenMs" to now,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 ).await()
@@ -619,13 +813,14 @@ class RoomClient(
                             "uid" to uid,
                             "name" to safeDisplayName,
                             "online" to true,
-                            "lastSeenMs" to System.currentTimeMillis(),
+                            "lastSeenMs" to now,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()
                 } catch (_: Throwable) {
                 }
             }
+            updatePairLivePresence(active = true, nowMs = now)
         }
     }
 
@@ -633,20 +828,33 @@ class RoomClient(
         if (!running) return
         running = false
         roomReady = false
-        presenceJob?.cancel()
-        presenceJob = null
-        roomListener?.remove()
-        roomListener = null
-        peersListener?.remove()
-        peersListener = null
-        messagesListener?.remove()
-        messagesListener = null
+        connectJob?.cancel(); connectJob = null
+        presenceJob?.cancel(); presenceJob = null
+        prunePeersJob?.cancel(); prunePeersJob = null
+        roomListener?.remove(); roomListener = null
+        peersListener?.remove(); peersListener = null
+        messagesListener?.remove(); messagesListener = null
 
         val ref = peerRef
-        CoroutineScope(Dispatchers.IO).launch {
+        val inviteRef = pairInviteRef
+        val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 ref.delete().await()
             } catch (_: Throwable) {
+            }
+            if (inviteRef != null && myEmail.isNotBlank()) {
+                try {
+                    inviteRef.update(
+                        mapOf(
+                            "activeByEmail" to "",
+                            "activeByName" to "",
+                            "activeAtMs" to 0L,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                } catch (_: Throwable) {
+                }
             }
         }
         scope.cancel()

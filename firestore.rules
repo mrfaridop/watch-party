@@ -62,25 +62,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidFriendPair(data) {
-      return data.keys().hasAll(['ownerUid', 'friendEmail', 'friendLabel', 'roomCode', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerUid', 'friendEmail', 'friendLabel', 'roomCode', 'createdAt', 'updatedAt'])
-        && isValidId(data.ownerUid)
-        && data.ownerUid == request.auth.uid
-        && isValidEmail(data.friendEmail)
-        && data.friendLabel is string
-        && data.friendLabel.size() >= 1
-        && data.friendLabel.size() <= 48
-        && data.roomCode is string
-        && data.roomCode.size() == 12
-        && data.roomCode.matches('^[A-Z2-9]{12}$')
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
     function isValidPairInvite(data) {
-      return data.keys().hasAll(['roomCode', 'memberEmails', 'createdByUid', 'createdByEmail', 'createdByName', 'otherEmail', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['roomCode', 'memberEmails', 'createdByUid', 'createdByEmail', 'createdByName', 'otherEmail', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll([
+          'roomCode', 'memberEmails', 'createdByUid', 'createdByEmail',
+          'createdByName', 'otherEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'memberEmails', 'createdByUid', 'createdByEmail',
+          'createdByName', 'otherEmail', 'activeByEmail', 'activeByName',
+          'activeAtMs', 'createdAt', 'updatedAt'
+        ])
         && data.roomCode is string
         && data.roomCode.size() == 12
         && data.roomCode.matches('^[A-Z2-9]{12}$')
@@ -90,9 +81,7 @@ service cloud.firestore {
         && isValidEmail(data.memberEmails[1])
         && data.memberEmails[0] != data.memberEmails[1]
         && isValidId(data.createdByUid)
-        && data.createdByUid == request.auth.uid
         && isValidEmail(data.createdByEmail)
-        && data.createdByEmail == myEmail()
         && isValidEmail(data.otherEmail)
         && data.otherEmail != data.createdByEmail
         && data.createdByEmail in data.memberEmails
@@ -100,6 +89,9 @@ service cloud.firestore {
         && data.createdByName is string
         && data.createdByName.size() >= 1
         && data.createdByName.size() <= 48
+        && (!('activeByEmail' in data) || (data.activeByEmail is string && data.activeByEmail.size() <= 160))
+        && (!('activeByName' in data) || (data.activeByName is string && data.activeByName.size() <= 48))
+        && (!('activeAtMs' in data) || (data.activeAtMs is int && data.activeAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -129,7 +121,7 @@ service cloud.firestore {
           'roomCode', 'memberEmails', 'videoId', 'playing', 'position',
           'action', 'actionSeq', 'actionBy', 'actionAt', 'queue',
           'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy',
-          'createdAt', 'updatedAt'
+          'chatClearedAt', 'createdAt', 'updatedAt'
         ])
         && data.roomCode is string
         && data.roomCode.size() == 12
@@ -156,6 +148,7 @@ service cloud.firestore {
         && data.lastReactionName.size() <= 48
         && data.lastReactionBy is string
         && data.lastReactionBy.size() <= 128
+        && (!('chatClearedAt' in data) || (data.chatClearedAt is int && data.chatClearedAt >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -222,53 +215,6 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId);
-
-      match /friends/{friendId} {
-        allow get: if isSignedIn()
-          && isValidId(userId)
-          && isValidId(friendId)
-          && isOwner(userId)
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
-
-        allow list: if isSignedIn()
-          && isOwner(userId)
-          && resource.data.ownerUid == request.auth.uid;
-
-        allow create: if isSignedIn()
-          && isValidId(userId)
-          && isValidId(friendId)
-          && isVerifiedUser()
-          && isValidFriendPair(incoming())
-          && isOwner(userId)
-          && incoming().ownerUid == userId
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
-
-        allow update: if isSignedIn()
-          && isValidId(userId)
-          && isValidId(friendId)
-          && isVerifiedUser()
-          && isValidFriendPair(incoming())
-          && isOwner(userId)
-          && incoming().ownerUid == existing().ownerUid
-          && incoming().friendEmail == existing().friendEmail
-          && incoming().roomCode == existing().roomCode
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['friendLabel', 'updatedAt'])
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
-
-        allow delete: if isSignedIn()
-          && isValidId(userId)
-          && isValidId(friendId)
-          && isOwner(userId)
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
-      }
     }
 
     // ---- Shared 2-Member Google Pairings (/pairInvites/{pairId}) ----------
@@ -286,11 +232,29 @@ service cloud.firestore {
         && isValidId(pairId)
         && isVerifiedUser()
         && isValidPairInvite(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdByEmail == myEmail()
         && incoming().roomCode == pairId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if false;
+      allow update: if isSignedIn()
+        && isValidId(pairId)
+        && isVerifiedUser()
+        && isValidPairInvite(incoming())
+        && myEmail() in existing().memberEmails
+        && incoming().roomCode == existing().roomCode
+        && incoming().memberEmails == existing().memberEmails
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByEmail == existing().createdByEmail
+        && incoming().createdByName == existing().createdByName
+        && incoming().otherEmail == existing().otherEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (incoming().activeByEmail == '' || incoming().activeByEmail == myEmail())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeByEmail', 'activeByName', 'activeAtMs', 'updatedAt'
+        ]);
 
       allow delete: if isSignedIn()
         && isValidId(pairId)
@@ -339,7 +303,9 @@ service cloud.firestore {
           // Action: Emoji reaction
           incoming().diff(existing()).affectedKeys().hasOnly([
             'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy', 'updatedAt'
-          ])
+          ]) ||
+          // Action: Clear chat marker
+          incoming().diff(existing()).affectedKeys().hasOnly(['chatClearedAt', 'updatedAt'])
         );
 
       allow delete: if false;

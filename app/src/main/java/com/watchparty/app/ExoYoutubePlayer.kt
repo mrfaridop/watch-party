@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,7 +44,7 @@ class ExoYoutubePlayer(context: Context) {
     // ApplicationContext. Use applicationContext only for non-UI ExoPlayer/DataSource.
     private val uiCtx = context
     private val appCtx = context.applicationContext
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -51,6 +52,12 @@ class ExoYoutubePlayer(context: Context) {
 
     @Volatile
     var onVideoEnded: (() -> Unit)? = null
+
+    @Volatile
+    var onTitleResolved: ((videoId: String, title: String) -> Unit)? = null
+
+    @Volatile
+    private var userMuted = false
 
     private val root = FrameLayout(uiCtx)
 
@@ -146,14 +153,14 @@ class ExoYoutubePlayer(context: Context) {
     private var fbWatchdogRunnable: Runnable? = null
 
     init {
-        player?.addListener(object : Player.Listener {
+        val exo = player
+        exo?.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val vid = currentVideoId
                 if (vid.isBlank()) return
-                val p = player ?: return
                 YoutubeResolver.invalidateCache(vid)
-                retrySeekMs = if (p.currentPosition > 0) p.currentPosition else retrySeekMs
-                resumeAfterRetry = p.playWhenReady || p.isPlaying
+                retrySeekMs = if (exo.currentPosition > 0) exo.currentPosition else retrySeekMs
+                resumeAfterRetry = exo.playWhenReady || exo.isPlaying
                 if (errorRetries < 5) {
                     errorRetries++
                     val nextAttempt = errorRetries
@@ -257,8 +264,12 @@ class ExoYoutubePlayer(context: Context) {
             if (pendingTarget != videoId || resolveGen != gen) return
 
             if (streams != null) {
+                val resolvedTitle = streams.title
                 withContext(Dispatchers.Main) {
                     if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                    if (!resolvedTitle.isNullOrBlank()) {
+                        onTitleResolved?.invoke(videoId, resolvedTitle)
+                    }
                     val p = player
                     if (p == null) {
                         activateFallback(videoId)
@@ -267,6 +278,7 @@ class ExoYoutubePlayer(context: Context) {
                     try {
                         val source = buildSource(streams)
                         mediaReady = true
+                        p.volume = if (userMuted) 0f else 1f
                         p.setMediaSource(source)
                         p.prepare()
                         if (retrySeekMs > 0) p.seekTo(retrySeekMs)
@@ -476,7 +488,7 @@ class ExoYoutubePlayer(context: Context) {
                                     applyFallback(pend)
                                 }
                             }
-                            if (!fbPaused && fbMuted) {
+                            if (!fbPaused && fbMuted && !userMuted) {
                                 fbWebView?.evaluateJavascript(
                                     "(function(){try{var v=document.querySelector('video');" +
                                         "if(v){v.muted=false;v.volume=1;}return '1';}catch(e){return '0';}})()",
@@ -610,6 +622,33 @@ class ExoYoutubePlayer(context: Context) {
     fun play(t: Double) { queue("play:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
     fun pause(t: Double) { queue("pause:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
     fun seek(t: Double) { queue("seek:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
+
+    fun isMuted(): Boolean = userMuted
+
+    fun setMuted(muted: Boolean) {
+        userMuted = muted
+        try {
+            player?.volume = if (muted) 0f else 1f
+        } catch (_: Throwable) {
+        }
+        if (fallbackActive) {
+            val m = if (muted) "true" else "false"
+            val v = if (muted) "0" else "1"
+            try {
+                fbWebView?.evaluateJavascript(
+                    "(function(){try{var v=document.querySelector('video');if(v){v.muted=$m;v.volume=$v;}}catch(e){}})()",
+                    null,
+                )
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun isBuffering(): Boolean {
+        if (fallbackActive) return fbDuration <= 0.0
+        val p = player ?: return false
+        return resolving || p.playbackState == Player.STATE_BUFFERING
+    }
 
     fun isReady(): Boolean {
         if (fallbackActive) return fbDuration > 0.0

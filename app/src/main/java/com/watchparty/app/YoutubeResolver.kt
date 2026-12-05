@@ -7,6 +7,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
  * Resolves a YouTube video ID into direct googlevideo stream URLs.
@@ -69,7 +70,46 @@ object YoutubeResolver {
     // video do not hit YouTube again (avoids rate-limit / "not a bot" blocks).
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
     private val cache = HashMap<String, Pair<Long, Streams>>()
+    private val titleCache = HashMap<String, String>()
     private val cacheLock = Any()
+
+    fun getCachedTitle(videoId: String): String? = synchronized(cacheLock) { titleCache[videoId] }
+
+    private fun rememberTitle(videoId: String, title: String?) {
+        val clean = title?.trim()?.take(120) ?: return
+        if (clean.isBlank()) return
+        synchronized(cacheLock) {
+            if (titleCache.size > 200) titleCache.clear()
+            titleCache[videoId] = clean
+        }
+    }
+
+    /** Lightweight YouTube oEmbed lookup for readable queue / history song titles. */
+    fun fetchVideoTitle(videoId: String): String? {
+        if (videoId.length != 11) return null
+        getCachedTitle(videoId)?.let { return it }
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json")
+            conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 8000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+            if (conn.responseCode == 200) {
+                val raw = readAll(conn.inputStream)
+                val title = JSONObject(raw).optString("title", "").trim().take(120)
+                if (title.isNotBlank()) {
+                    rememberTitle(videoId, title)
+                    title
+                } else null
+            } else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     fun invalidateCache(videoId: String) {
         synchronized(cacheLock) {
@@ -91,6 +131,7 @@ object YoutubeResolver {
             }
         }
         val s = resolveStreams(videoId, 0)
+        rememberTitle(videoId, s.title)
         if (s.playable() && s.error.isNullOrBlank()) {
             synchronized(cacheLock) { cache[videoId] = now to s }
         }
@@ -229,11 +270,12 @@ object YoutubeResolver {
     ): Streams {
         var conn: HttpURLConnection? = null
         return try {
+            val gl = Locale.getDefault().country.uppercase(Locale.US).takeIf { it.length == 2 } ?: "IN"
             val client = JSONObject()
             client.put("clientName", name)
             client.put("clientVersion", version)
             client.put("hl", "en")
-            client.put("gl", "US")
+            client.put("gl", gl)
             if (sdk > 0) client.put("androidSdkVersion", sdk)
             if (extra != null) {
                 val keys = extra.keys()

@@ -1,25 +1,17 @@
 package com.watchparty.app
 
 import android.app.Activity
+import android.os.Build
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,29 +30,31 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,12 +69,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,21 +89,8 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.sin
 import kotlin.random.Random
-
-private val REACTION_EMOJIS = listOf("❤️", "😂", "🔥", "👏", "😮")
-
-private data class FloatingReaction(
-    val id: String,
-    val emoji: String,
-    val sender: String,
-    val mine: Boolean,
-    val xFraction: Float,
-    val swaySign: Float,
-)
 
 fun extractVideoId(input: String): String? {
     val s = input.trim()
@@ -119,24 +99,24 @@ fun extractVideoId(input: String): String? {
     return p.find(s)?.groupValues?.getOrNull(1)
 }
 
-private fun fmt(seconds: Double): String {
-    if (!seconds.isFinite() || seconds <= 0.0) return "0:00"
-    val total = seconds.toLong()
-    return "%d:%02d".format(total / 60, total % 60)
-}
-
 private fun chatTime(ts: Long): String =
     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
 
 @Composable
-fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
+fun RoomScreen(
+    vm: MainViewModel,
+    roomTitle: String,
+    name: String,
+    inPipMode: Boolean = false,
+    onEnterPip: () -> Boolean = { false },
+) {
     val peers by vm.peers.collectAsState()
     val messages by vm.messages.collectAsState()
     val connection by vm.connection.collectAsState()
     val currentVideoId by vm.currentVideoId.collectAsState()
     val videoQueue by vm.videoQueue.collectAsState()
     val videoHistory by vm.videoHistory.collectAsState()
-    val links by vm.links.collectAsState()
+    val videoTitles by vm.videoTitles.collectAsState()
 
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -158,6 +138,9 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
     var position by remember { mutableDoubleStateOf(0.0) }
     var duration by remember { mutableDoubleStateOf(0.0) }
     var paused by remember { mutableStateOf(true) }
+    var muted by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var showClearChatDialog by remember { mutableStateOf(false) }
     var userSeeking by remember { mutableStateOf(false) }
     var seekValue by remember { mutableFloatStateOf(0f) }
     var urlInput by remember { mutableStateOf("") }
@@ -174,6 +157,8 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
     var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
+    var unreadChatCount by remember { mutableIntStateOf(0) }
+    var seenMessageCount by remember { mutableIntStateOf(0) }
 
     fun nowMs() = SystemClock.elapsedRealtime()
 
@@ -235,9 +220,9 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
         showReplay = false
         player.seek(t)
         if (fromId != null && fromId != vm.clientId) {
-            vm.addSystemMessage("${peerName(fromId)} jumped to ${fmt(t)}")
+            vm.addSystemMessage("${peerName(fromId)} jumped to ${fmtDuration(t)}")
         } else if (fromId == vm.clientId) {
-            vm.addSystemMessage("You jumped to ${fmt(t)}")
+            vm.addSystemMessage("You jumped to ${fmtDuration(t)}")
         }
     }
 
@@ -258,12 +243,45 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
         vm.sendSeek(t)
     }
 
+    fun togglePlay() {
+        leaderId = vm.clientId
+        if (paused) {
+            doPlay(position, vm.clientId)
+            vm.sendPlay(position)
+        } else {
+            doPause(position, vm.clientId)
+            vm.sendPause(position)
+        }
+    }
+
+    fun toggleMute() {
+        muted = !muted
+        player.setMuted(muted)
+    }
+
+    fun handlePrev() {
+        val prev = vm.playPreviousFromHistory()
+        if (prev != null) {
+            startLocalPlayback(prev)
+            vm.addSystemMessage("Previous: ${vm.displayTitle(prev)}")
+        }
+    }
+
+    fun handleNext() {
+        val next = vm.playNextFromQueue()
+        if (next != null) {
+            startLocalPlayback(next)
+            vm.addSystemMessage("Next: ${vm.displayTitle(next)}")
+        }
+    }
+
+    player.onTitleResolved = { vid, title -> vm.cacheVideoTitle(vid, title) }
     player.onVideoEnded = {
         showReplay = true
         val next = vm.playNextFromQueue()
         if (next != null) {
             startLocalPlayback(next)
-            vm.addSystemMessage("Next from queue: $next")
+            vm.addSystemMessage("Next from queue: ${vm.displayTitle(next)}")
         }
     }
 
@@ -345,7 +363,9 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
                         leaderId = cmd.by; lastLeaderSeenAt = nowMs()
                         if (cmd.playing) {
                             if (paused) doPlay(cmd.t, cmd.by)
-                            else if (duration > 0.0 && abs(position - cmd.t) > 2.5) doSeek(cmd.t, cmd.by)
+                            else if (duration > 0.0 && !player.isBuffering() && abs(position - cmd.t) > 2.5) {
+                                doSeek(cmd.t, cmd.by)
+                            }
                         } else {
                             if (!paused) doPause(cmd.t, cmd.by)
                             else if (duration > 0.0 && abs(position - cmd.t) > 2.5) doSeek(cmd.t, cmd.by)
@@ -394,16 +414,25 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
         }
     }
 
+    // Buffering-safe local playback monitor & drift correction
     LaunchedEffect(player, currentVideoId) {
         while (true) {
             delay(500)
             if (currentVideoId.isBlank()) continue
+            val buffering = player.isBuffering()
             player.readState { t, d, p ->
                 position = t
                 if (d.isFinite() && d > 0.0) duration = d
                 paused = p
                 val n = nowMs()
-                if (n <= suppressUntil) { lastT = t; return@readState }
+                if (n <= suppressUntil || buffering) {
+                    lastT = t
+                    if (buffering && refPlaying) {
+                        refT = t
+                        refAt = n
+                    }
+                    return@readState
+                }
                 val isLeader = leaderId == vm.clientId
                 if (p != lastPaused) {
                     val wantedPaused = !intendedPlaying
@@ -459,8 +488,75 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    LaunchedEffect(messages.size, tab) {
+        if (tab == 1) {
+            unreadChatCount = 0
+            seenMessageCount = messages.size
+            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+        } else if (messages.size > seenMessageCount) {
+            val addedFriendMsgs = messages.drop(seenMessageCount).count { !it.mine && it.name != "System" }
+            if (addedFriendMsgs > 0) unreadChatCount += addedFriendMsgs
+            seenMessageCount = messages.size
+        }
+    }
+
+    // Picture-in-Picture mode: show only the clean edge-to-edge video player!
+    if (inPipMode && currentVideoId.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            AndroidView(
+                factory = {
+                    val v = player.view
+                    (v.parent as? ViewGroup)?.removeView(v)
+                    v
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
+
+    // Fullscreen landscape mode
+    if (isFullscreen && currentVideoId.isNotBlank()) {
+        FullscreenPlayerScreen(
+            player = player,
+            videoId = currentVideoId,
+            canPrev = videoHistory.isNotEmpty(),
+            canNext = videoQueue.isNotEmpty(),
+            paused = paused,
+            muted = muted,
+            position = position,
+            duration = duration,
+            userSeeking = userSeeking,
+            seekValue = seekValue,
+            showReplay = showReplay,
+            floatingReactions = floatingReactions,
+            onPrev = { handlePrev() },
+            onNext = { handleNext() },
+            onTogglePlay = { togglePlay() },
+            onSkipBack10 = { skipBy(-10.0) },
+            onSkipForward10 = { skipBy(10.0) },
+            onToggleMute = { toggleMute() },
+            onSeekChange = { userSeeking = true; seekValue = it },
+            onSeekFinished = {
+                val t = seekValue.toDouble()
+                userSeeking = false
+                leaderId = vm.clientId
+                doSeek(t, vm.clientId)
+                vm.sendSeek(t)
+            },
+            onReplay = {
+                showReplay = false
+                doPlay(0.0, vm.clientId)
+                vm.sendPlay(0.0)
+            },
+            onReact = { vm.sendReaction(it) },
+            onExitFullscreen = { isFullscreen = false },
+        )
+        return
     }
 
     BackHandler { vm.leaveRoom() }
@@ -468,6 +564,7 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
     SystemBars(light = false, color = Wa.DarkHeader)
 
     val connected = connection == "Connected"
+    val showRetryConnect = connection == "Connection error" || connection == "Reconnecting…"
 
     Column(
         modifier = Modifier
@@ -483,23 +580,35 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
             connected = connected,
             connection = connection,
             peerCount = peers.size,
-            links = links,
+            showRetry = showRetryConnect,
+            canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
+            canClearChat = messages.isNotEmpty(),
             onBack = { vm.leaveRoom() },
+            onRetryConnect = { vm.retryConnection() },
+            onEnterPip = { onEnterPip() },
+            onClearChat = { showClearChatDialog = true },
         )
 
-        RoomTabs(tab = tab, onSelect = { tab = it })
+        RoomTabs(
+            tab = tab,
+            unreadCount = unreadChatCount,
+            onSelect = {
+                tab = it
+                if (it == 1) unreadChatCount = 0
+            },
+        )
 
         if (tab == 0) {
             BrowseScreen(
                 onLoadVideo = { id ->
                     vm.loadVideo(id)
                     startLocalPlayback(id)
-                    vm.addSystemMessage("You loaded: $id")
+                    vm.addSystemMessage("You loaded: ${vm.displayTitle(id)}")
                     tab = 1
                 },
                 onAddToQueue = { id ->
                     vm.addToQueue(id)
-                    vm.addSystemMessage("Added to queue: $id")
+                    vm.addSystemMessage("Added to queue: ${vm.displayTitle(id)}")
                 },
             )
         } else {
@@ -511,39 +620,22 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
                 canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty(),
                 canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty(),
                 paused = paused,
+                muted = muted,
                 position = position,
                 duration = duration,
                 userSeeking = userSeeking,
                 seekValue = seekValue,
                 showReplay = showReplay,
                 videoQueue = videoQueue,
+                videoTitles = videoTitles,
                 floatingReactions = floatingReactions,
-                onPrev = {
-                    val prev = vm.playPreviousFromHistory()
-                    if (prev != null) {
-                        startLocalPlayback(prev)
-                        vm.addSystemMessage("Previous video: $prev")
-                    }
-                },
-                onNext = {
-                    val next = vm.playNextFromQueue()
-                    if (next != null) {
-                        startLocalPlayback(next)
-                        vm.addSystemMessage("Next video: $next")
-                    }
-                },
-                onTogglePlay = {
-                    leaderId = vm.clientId
-                    if (paused) {
-                        doPlay(position, vm.clientId)
-                        vm.sendPlay(position)
-                    } else {
-                        doPause(position, vm.clientId)
-                        vm.sendPause(position)
-                    }
-                },
+                onPrev = { handlePrev() },
+                onNext = { handleNext() },
+                onTogglePlay = { togglePlay() },
                 onSkipBack10 = { skipBy(-10.0) },
                 onSkipForward10 = { skipBy(10.0) },
+                onToggleMute = { toggleMute() },
+                onEnterFullscreen = { isFullscreen = true },
                 onSeekChange = {
                     userSeeking = true
                     seekValue = it
@@ -564,7 +656,10 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
                     vm.removeFromQueue(vid)
                     vm.loadVideo(vid)
                     startLocalPlayback(vid)
-                    vm.addSystemMessage("Playing from queue: $vid")
+                    vm.addSystemMessage("Playing from queue: ${vm.displayTitle(vid)}")
+                },
+                onRemoveFromQueue = { vid ->
+                    vm.removeFromQueue(vid)
                 },
             )
 
@@ -576,7 +671,7 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
                     if (id != null) {
                         vm.loadVideo(id)
                         startLocalPlayback(id)
-                        vm.addSystemMessage("You loaded: $id")
+                        vm.addSystemMessage("You loaded: ${vm.displayTitle(id)}")
                         urlInput = ""
                     } else {
                         Toast.makeText(context, "Invalid YouTube link", Toast.LENGTH_SHORT).show()
@@ -611,6 +706,27 @@ fun RoomScreen(vm: MainViewModel, roomTitle: String, name: String) {
             )
         }
     }
+
+    if (showClearChatDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearChatDialog = false },
+            title = { Text("Chat clear karein?") },
+            text = { Text("Is room ki purani chat dono phones se clear ho jayegi.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearChatDialog = false
+                    vm.clearChat()
+                }) {
+                    Text("Clear", color = Wa.Red)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearChatDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -619,8 +735,13 @@ private fun RoomHeader(
     connected: Boolean,
     connection: String,
     peerCount: Int,
-    links: Int,
+    showRetry: Boolean,
+    canPip: Boolean,
+    canClearChat: Boolean,
     onBack: () -> Unit,
+    onRetryConnect: () -> Unit,
+    onEnterPip: () -> Unit,
+    onClearChat: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -648,11 +769,10 @@ private fun RoomHeader(
                 Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(11.dp))
                 Spacer(Modifier.width(4.dp))
                 val friendHere = connected && peerCount > 1
-                val linkSuffix = if (connected && links > 0) " · Google Sync" else ""
                 Text(
                     text = when {
-                        friendHere -> "$peerCount people in room$linkSuffix"
-                        connected -> "Waiting for friend…$linkSuffix"
+                        friendHere -> "$peerCount people in room · Google Sync"
+                        connected -> "Waiting for friend… · Google Sync"
                         else -> connection
                     },
                     color = when {
@@ -665,12 +785,45 @@ private fun RoomHeader(
                 )
             }
         }
-        Spacer(Modifier.width(8.dp))
+        if (showRetry) {
+            IconButton(onClick = onRetryConnect) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Retry connection", tint = Wa.Green)
+            }
+        }
+        if (canPip) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Wa.DarkCard)
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onEnterPip)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = "PiP",
+                    color = Wa.DarkText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        if (canClearChat) {
+            IconButton(onClick = onClearChat) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Clear chat",
+                    tint = Wa.DarkMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun RoomTabs(tab: Int, onSelect: (Int) -> Unit) {
+private fun RoomTabs(tab: Int, unreadCount: Int, onSelect: (Int) -> Unit) {
     TabRow(
         selectedTabIndex = tab,
         containerColor = Wa.DarkHeader,
@@ -692,7 +845,10 @@ private fun RoomTabs(tab: Int, onSelect: (Int) -> Unit) {
         Tab(
             selected = tab == 1,
             onClick = { onSelect(1) },
-            text = { Text("Party", color = if (tab == 1) Wa.Green else Wa.DarkMuted, fontWeight = FontWeight.SemiBold) },
+            text = {
+                val label = if (unreadCount > 0 && tab != 1) "Party ($unreadCount)" else "Party"
+                Text(label, color = if (tab == 1) Wa.Green else Wa.DarkMuted, fontWeight = FontWeight.SemiBold)
+            },
         )
     }
 }
@@ -706,22 +862,27 @@ private fun PartyVideoCard(
     canPrev: Boolean,
     canNext: Boolean,
     paused: Boolean,
+    muted: Boolean,
     position: Double,
     duration: Double,
     userSeeking: Boolean,
     seekValue: Float,
     showReplay: Boolean,
     videoQueue: List<String>,
+    videoTitles: Map<String, String>,
     floatingReactions: List<FloatingReaction>,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onTogglePlay: () -> Unit,
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEnterFullscreen: () -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     onReplay: () -> Unit,
     onPlayFromQueue: (String) -> Unit,
+    onRemoveFromQueue: (String) -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -761,7 +922,7 @@ private fun PartyVideoCard(
                         text = if (connected && peerCount > 1)
                             "Waiting for friend to load a video…"
                         else
-                            "Paste a YouTube link below",
+                            "Paste a YouTube link or open Browse",
                         color = Wa.DarkMuted,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.SansSerif,
@@ -791,6 +952,8 @@ private fun PartyVideoCard(
                             canPrev = canPrev,
                             canNext = canNext,
                             paused = paused,
+                            muted = muted,
+                            isFullscreen = false,
                             position = position,
                             duration = duration,
                             userSeeking = userSeeking,
@@ -800,6 +963,8 @@ private fun PartyVideoCard(
                             onTogglePlay = onTogglePlay,
                             onSkipBack10 = onSkipBack10,
                             onSkipForward10 = onSkipForward10,
+                            onToggleMute = onToggleMute,
+                            onToggleFullscreen = onEnterFullscreen,
                             onSeekChange = onSeekChange,
                             onSeekFinished = onSeekFinished,
                             modifier = Modifier.matchParentSize(),
@@ -807,7 +972,12 @@ private fun PartyVideoCard(
                     }
                 }
                 if (videoQueue.isNotEmpty()) {
-                    QueueStrip(videoQueue = videoQueue, onPlayFromQueue = onPlayFromQueue)
+                    QueueStrip(
+                        videoQueue = videoQueue,
+                        videoTitles = videoTitles,
+                        onPlayFromQueue = onPlayFromQueue,
+                        onRemoveFromQueue = onRemoveFromQueue,
+                    )
                 }
             }
         }
@@ -822,310 +992,12 @@ private fun PartyVideoCard(
 }
 
 @Composable
-private fun VideoPlayerOverlay(
-    videoId: String,
-    canPrev: Boolean,
-    canNext: Boolean,
-    paused: Boolean,
-    position: Double,
-    duration: Double,
-    userSeeking: Boolean,
-    seekValue: Float,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onSkipBack10: () -> Unit,
-    onSkipForward10: () -> Unit,
-    onSeekChange: (Float) -> Unit,
-    onSeekFinished: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var controlsVisible by remember(videoId) { mutableStateOf(true) }
-    var interactionTick by remember(videoId) { mutableIntStateOf(0) }
-
-    LaunchedEffect(paused) {
-        if (paused) controlsVisible = true
-    }
-
-    LaunchedEffect(controlsVisible, paused, userSeeking, interactionTick) {
-        if (controlsVisible && !paused && !userSeeking) {
-            delay(3_000L)
-            controlsVisible = false
-        }
-    }
-
-    val tapInteraction = remember { MutableInteractionSource() }
-
-    Box(
-        modifier = modifier.clickable(
-            interactionSource = tapInteraction,
-            indication = null,
-        ) {
-            controlsVisible = !controlsVisible
-            if (controlsVisible) interactionTick++
-        },
-    ) {
-        AnimatedVisibility(
-            visible = controlsVisible || paused || userSeeking,
-            enter = fadeIn(animationSpec = tween(180)),
-            exit = fadeOut(animationSpec = tween(220)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.44f)),
-            ) {
-                // Center YouTube-style controls: Prev | -10s | Play/Pause | +10s | Next
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = if (canPrev) 0.55f else 0.28f))
-                            .clickable(enabled = canPrev) {
-                                interactionTick++
-                                onPrev()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "⏮",
-                            color = if (canPrev) Color.White else Color.White.copy(alpha = 0.35f),
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .clickable {
-                                interactionTick++
-                                onSkipBack10()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "−10s",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.68f))
-                            .border(1.2.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                            .clickable {
-                                interactionTick++
-                                onTogglePlay()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (paused) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp),
-                            )
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(
-                                    Modifier
-                                        .size(width = 6.dp, height = 22.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color.White),
-                                )
-                                Box(
-                                    Modifier
-                                        .size(width = 6.dp, height = 22.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color.White),
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .clickable {
-                                interactionTick++
-                                onSkipForward10()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "+10s",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = if (canNext) 0.55f else 0.28f))
-                            .clickable(enabled = canNext) {
-                                interactionTick++
-                                onNext()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "⏭",
-                            color = if (canNext) Color.White else Color.White.copy(alpha = 0.35f),
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
-                        )
-                    }
-                }
-
-                // Bottom interactive YouTube-style seek slider & live timestamp
-                if (duration > 0.0) {
-                    val displayPos = if (userSeeking) seekValue.toDouble() else position
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
-                                )
-                            )
-                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "${fmt(displayPos)} / ${fmt(duration)}",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Slider(
-                            value = (if (userSeeking) seekValue else position.toFloat())
-                                .coerceIn(0f, duration.toFloat()),
-                            onValueChange = {
-                                interactionTick++
-                                onSeekChange(it)
-                            },
-                            onValueChangeFinished = {
-                                interactionTick++
-                                onSeekFinished()
-                            },
-                            valueRange = 0f..duration.toFloat(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(26.dp),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Wa.Green,
-                                activeTrackColor = Wa.Green,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReplayOverlay(onReplay: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.4f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = "🔄", color = Wa.Green, fontSize = 40.sp)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Video ended",
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.SansSerif,
-            )
-            Spacer(Modifier.height(8.dp))
-            GradientButton(
-                text = "Replay",
-                enabled = true,
-                onClick = onReplay,
-                modifier = Modifier.width(120.dp),
-                height = 40.dp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun QueueStrip(videoQueue: List<String>, onPlayFromQueue: (String) -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = "Up next (${videoQueue.size}):",
-            color = Wa.DarkMuted,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.SansSerif,
-        )
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            videoQueue.take(10).forEachIndexed { index, vid ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.DarkLine.copy(alpha = 0.6f))
-                        .clickable { onPlayFromQueue(vid) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Q${index + 1}: $vid",
-                        color = Wa.DarkText,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun PartyLinkBar(
     urlInput: String,
     onUrlChange: (String) -> Unit,
     onLoad: () -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1138,10 +1010,24 @@ private fun PartyLinkBar(
                 onValueChange = onUrlChange,
                 placeholder = "Paste YouTube link or video ID",
                 dark = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = {
+                    focusManager.clearFocus()
+                    onLoad()
+                }),
             )
         }
         Spacer(Modifier.width(8.dp))
-        GradientButton(text = "Load", onClick = onLoad, enabled = true, height = 40.dp)
+        GradientButton(
+            text = "Load",
+            onClick = {
+                focusManager.clearFocus()
+                onLoad()
+            },
+            enabled = urlInput.isNotBlank(),
+            height = 44.dp,
+            modifier = Modifier.width(74.dp),
+        )
     }
 }
 
@@ -1228,7 +1114,7 @@ private fun PeersStrip(peers: List<Peer>, clientId: String) {
             ) {
                 InitialsAvatar(name = peer.name, size = 22.dp, fontSize = 9f)
                 Spacer(Modifier.width(6.dp))
-                StatusDot(online = System.currentTimeMillis() - peer.lastSeen < 70_000L, size = 6.dp)
+                StatusDot(online = true, size = 6.dp)
                 Spacer(Modifier.width(5.dp))
                 Text(
                     text = if (isYou) "${peer.name} (you)" else peer.name,
@@ -1293,6 +1179,8 @@ private fun RoomChatSection(
                     placeholder = "Message",
                     dark = true,
                     cornerRadius = 23.dp,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSendChat() }),
                 )
             }
             Spacer(Modifier.width(8.dp))
@@ -1368,77 +1256,6 @@ private fun ChatMessageRow(msg: ChatMsg) {
                         modifier = Modifier.align(Alignment.End),
                         fontFamily = FontFamily.SansSerif,
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloatingReactionsOverlay(
-    reactions: List<FloatingReaction>,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(modifier = modifier) {
-        val density = LocalDensity.current
-        val widthPx = with(density) { maxWidth.toPx() }
-        val heightPx = with(density) { maxHeight.toPx() }
-
-        reactions.forEach { reaction ->
-            key(reaction.id) {
-                val progress = remember { Animatable(0f) }
-                LaunchedEffect(reaction.id) {
-                    progress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(durationMillis = 2000, easing = LinearEasing),
-                    )
-                }
-                val p = progress.value
-                val scale = when {
-                    p < 0.14f -> 0.55f + (p / 0.14f) * 0.65f
-                    p < 0.28f -> 1.2f - ((p - 0.14f) / 0.14f) * 0.2f
-                    else -> 1f
-                }
-                val alpha = when {
-                    p < 0.1f -> p / 0.1f
-                    p > 0.72f -> ((1f - p) / 0.28f).coerceIn(0f, 1f)
-                    else -> 1f
-                }
-                val swayPx = sin(p * PI * 2.0).toFloat() * 18f * reaction.swaySign
-                val startX = (widthPx * reaction.xFraction).coerceIn(24f, (widthPx - 64f).coerceAtLeast(24f))
-                val risePx = heightPx * 0.78f
-
-                Column(
-                    modifier = Modifier
-                        .offset(
-                            x = with(density) { startX.toDp() },
-                            y = with(density) { (heightPx - 52f).coerceAtLeast(0f).toDp() },
-                        )
-                        .graphicsLayer {
-                            translationX = swayPx
-                            translationY = -risePx * p
-                            scaleX = scale
-                            scaleY = scale
-                            this.alpha = alpha
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(text = reaction.emoji, fontSize = 28.sp)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    ) {
-                        Text(
-                            text = reaction.sender.take(10),
-                            color = if (reaction.mine) Wa.Green else Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.SansSerif,
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
         }

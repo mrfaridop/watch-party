@@ -39,55 +39,9 @@
       },
       "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
     },
-    "FriendPair": {
-      "title": "FriendPair",
-      "description": "A saved Google friend entry with a deterministic shared private room code.",
-      "type": "object",
-      "properties": {
-        "ownerUid": {
-          "type": "string",
-          "description": "Firebase Auth UID of the owner of this friend entry.",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "friendEmail": {
-          "type": "string",
-          "format": "email",
-          "description": "Normalized lowercase Google email of the friend.",
-          "minLength": 5,
-          "maxLength": 160,
-          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
-        },
-        "friendLabel": {
-          "type": "string",
-          "description": "Short display label for the friend.",
-          "minLength": 1,
-          "maxLength": 48
-        },
-        "roomCode": {
-          "type": "string",
-          "description": "Deterministic 12-character private room code derived from both Google emails.",
-          "minLength": 12,
-          "maxLength": 12,
-          "pattern": "^[A-Z2-9]{12}$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the friend entry was created."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the friend entry was last updated."
-        }
-      },
-      "required": ["ownerUid", "friendEmail", "friendLabel", "roomCode", "createdAt", "updatedAt"]
-    },
     "PairInvite": {
       "title": "PairInvite",
-      "description": "Shared 2-person Google friend pairing so adding a friend on one phone automatically appears on the other phone.",
+      "description": "Shared 2-person Google friend pairing with live In-room presence status.",
       "type": "object",
       "properties": {
         "roomCode": {
@@ -130,6 +84,20 @@
           "maxLength": 160,
           "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
         },
+        "activeByEmail": {
+          "type": "string",
+          "description": "Optional lowercase email of a member currently active in the room (empty when none).",
+          "maxLength": 160
+        },
+        "activeByName": {
+          "type": "string",
+          "description": "Optional display name of the member currently active in the room.",
+          "maxLength": 48
+        },
+        "activeAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when the member last pinged presence in the room."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -145,7 +113,7 @@
     },
     "RoomState": {
       "title": "RoomState",
-      "description": "Real-time synced playback, queue, and latest reaction state for a private Watch Party room.",
+      "description": "Real-time synced playback, queue, chat clear marker, and latest reaction state for a private Watch Party room.",
       "type": "object",
       "properties": {
         "roomCode": {
@@ -202,6 +170,10 @@
         "lastReactionBy": {
           "type": "string",
           "maxLength": 128
+        },
+        "chatClearedAt": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds before which room messages are hidden."
         },
         "createdAt": {
           "type": "string",
@@ -300,23 +272,17 @@
       },
       "description": "Private user profile document keyed by Firebase Auth UID."
     },
-    "/users/{userId}/friends/{friendId}": {
-      "schema": {
-        "$ref": "#/entities/FriendPair"
-      },
-      "description": "Private list of saved Google friends for 1-tap room sync."
-    },
     "/pairInvites/{pairId}": {
       "schema": {
         "$ref": "#/entities/PairInvite"
       },
-      "description": "Shared 2-member Google friend pairings visible only to the two paired verified emails."
+      "description": "Shared 2-member Google friend pairings with live room presence visible only to the two paired verified emails."
     },
     "/rooms/{roomId}": {
       "schema": {
         "$ref": "#/entities/RoomState"
       },
-      "description": "Private real-time Watch Party room playback, queue, and reaction state."
+      "description": "Private real-time Watch Party room playback, queue, chat clear marker, and reaction state."
     },
     "/rooms/{roomId}/peers/{peerId}": {
       "schema": {

@@ -3,10 +3,16 @@ package com.watchparty.app
 import android.app.Activity
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.Collections
 import java.util.UUID
 
 sealed interface Screen {
@@ -30,10 +36,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _connection = MutableStateFlow("Offline")
     val connection: StateFlow<String> = _connection.asStateFlow()
 
-    /** Number of live broker/transport links (raw + WebSocket). */
-    private val _links = MutableStateFlow(0)
-    val links: StateFlow<Int> = _links.asStateFlow()
-
     private val _currentVideoId = MutableStateFlow("")
     val currentVideoId: StateFlow<String> = _currentVideoId.asStateFlow()
 
@@ -45,6 +47,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _videoHistory = MutableStateFlow(emptyList<String>())
     val videoHistory: StateFlow<List<String>> = _videoHistory.asStateFlow()
 
+    /** Cached human-readable YouTube titles keyed by 11-char videoId. */
+    private val _videoTitles = MutableStateFlow<Map<String, String>>(emptyMap())
+    val videoTitles: StateFlow<Map<String, String>> = _videoTitles.asStateFlow()
+
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
@@ -54,15 +60,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val savedFriends: StateFlow<List<SavedFriendPair>> = googleSync.friends
 
     private var client: RoomClient? = null
+    private var nameSyncJob: Job? = null
+    private val titleInFlight = Collections.synchronizedSet(HashSet<String>())
 
-    // Per-launch identity. Deliberately NOT persisted: if two copies of the app
-    // run on one phone (app cloner / dual-app) they must not share an id, or
-    // every message from one copy is dropped as "from myself". A fresh id per
-    // launch also avoids stale MQTT session takeovers after a crash.
+    // Per-launch identity so dual-app / cloned installs never collide.
     val clientId: String = UUID.randomUUID().toString()
 
-    // De-duplicate chat by stable message id so retained catch-up + live copies
-    // never show the same message twice.
     private val msgSeen = HashSet<String>()
 
     private fun addMessage(msg: ChatMsg) {
@@ -79,6 +82,50 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putString("name", value).apply()
         }
 
+    /** Immediately saves edited display name locally and syncs to Firestore (debounced). */
+    fun updateDisplayName(raw: String) {
+        val clean = raw.take(24)
+        savedName = clean
+        nameSyncJob?.cancel()
+        val trimmed = clean.trim()
+        if (trimmed.isNotBlank()) {
+            nameSyncJob = viewModelScope.launch {
+                delay(1_200L)
+                googleSync.updateProfileDisplayName(trimmed)
+            }
+        }
+    }
+
+    fun cacheVideoTitle(videoId: String, title: String) {
+        val clean = title.trim().take(120)
+        if (videoId.isBlank() || clean.isBlank()) return
+        if (_videoTitles.value[videoId] == clean) return
+        _videoTitles.value = _videoTitles.value + (videoId to clean)
+    }
+
+    fun displayTitle(videoId: String): String =
+        _videoTitles.value[videoId]?.takeIf { it.isNotBlank() } ?: videoId
+
+    fun resolveVideoTitle(videoId: String) {
+        if (videoId.length != 11) return
+        if (_videoTitles.value.containsKey(videoId)) return
+        YoutubeResolver.getCachedTitle(videoId)?.let {
+            cacheVideoTitle(videoId, it)
+            return
+        }
+        if (!titleInFlight.add(videoId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val title = YoutubeResolver.fetchVideoTitle(videoId)
+                if (!title.isNullOrBlank()) {
+                    cacheVideoTitle(videoId, title)
+                }
+            } finally {
+                titleInFlight.remove(videoId)
+            }
+        }
+    }
+
     fun joinRoom(
         code: String,
         name: String,
@@ -92,6 +139,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val cleanCode = code.trim().uppercase()
         val cleanName = name.trim().ifBlank { "Guest" }
         savedName = cleanName
+        googleSync.updateProfileDisplayName(cleanName)
 
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
@@ -102,7 +150,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
         _connection.value = "Connecting…"
-        _links.value = 0
 
         val c = RoomClient(
             firestore = firestore,
@@ -133,9 +180,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onStatus = { _connection.value = it },
             onPeerJoined = { peerJoined.tryEmit(it) },
-            onLinks = { _links.value = it },
-            onQueue = { _videoQueue.value = it },
+            onQueue = { queue ->
+                _videoQueue.value = queue
+                queue.take(12).forEach { resolveVideoTitle(it) }
+            },
             onReaction = { reactions.tryEmit(it) },
+            onChatCleared = { clearedAt ->
+                synchronized(msgSeen) { msgSeen.clear() }
+                _messages.value = _messages.value.filter { it.ts > clearedAt }
+            },
         )
         client = c
         c.start()
@@ -143,7 +196,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _screen.value = Screen.Room(cleanCode, cleanName, title.ifBlank { "Watch Party" })
     }
 
-    /** Optional Google Sign-In flow (auto-fills display name if currently empty). */
     fun signInWithGoogle(activity: Activity, onSignedInName: (String) -> Unit = {}) {
         googleSync.signInWithGoogle(activity) { googleName ->
             if (savedName.isBlank()) {
@@ -207,7 +259,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
         _connection.value = "Offline"
-        _links.value = 0
+    }
+
+    fun retryConnection() {
+        client?.retryConnect()
+    }
+
+    fun clearChat() {
+        client?.clearChat()
     }
 
     fun sendChat(text: String) {
@@ -220,9 +279,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val lastSysAtByText = HashMap<String, Long>()
 
-    /** Local-only system message (Teleparty-style "started playing / jumped to").
-     *  Not sent over MQTT; each phone adds it when it processes a peer command
-     *  or a local action, so both sides see the same timeline. */
     fun addSystemMessage(text: String) {
         val now = System.currentTimeMillis()
         val prev = lastSysAtByText[text] ?: 0L
@@ -246,6 +302,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _videoHistory.value = (_videoHistory.value + prev).takeLast(30)
         }
         _currentVideoId.value = videoId
+        resolveVideoTitle(videoId)
     }
 
     fun loadVideo(videoId: String) {
@@ -254,22 +311,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendLoad(videoId)
     }
 
-    /** Add a video to the shared watch queue and sync it to peers. */
     fun addToQueue(videoId: String) {
         if (videoId.isBlank()) return
         val updated = (_videoQueue.value + videoId).distinct()
         _videoQueue.value = updated
+        resolveVideoTitle(videoId)
         client?.sendQueue(updated)
     }
 
-    /** Remove a video from the shared watch queue and sync it to peers. */
     fun removeFromQueue(videoId: String) {
         val updated = _videoQueue.value.filterNot { it == videoId }
         _videoQueue.value = updated
         client?.sendQueue(updated)
     }
 
-    /** Poll the next video from the queue (returns null if empty) and sync. */
     fun pollNextVideo(): String? {
         val current = _videoQueue.value
         if (current.isEmpty()) return null
@@ -280,7 +335,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return next
     }
 
-    /** Advance to the next queued video and notify peers. */
     fun playNextFromQueue(): String? {
         val next = pollNextVideo() ?: return null
         switchCurrentVideo(next)
@@ -288,7 +342,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return next
     }
 
-    /** Go back to the previous video in room history and notify peers. */
     fun playPreviousFromHistory(): String? {
         val hist = _videoHistory.value
         if (hist.isEmpty()) return null
@@ -301,6 +354,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             client?.sendQueue(updatedQueue)
         }
         _currentVideoId.value = prev
+        resolveVideoTitle(prev)
         client?.sendPrevious(prev)
         return prev
     }
@@ -317,16 +371,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendSeek(t)
     }
 
-    /** Previous video in queue */
-    fun sendPrevious(videoId: String) {
-        client?.sendPrevious(videoId)
-    }
-
-    /** Next video in queue */
-    fun sendNext(videoId: String) {
-        client?.sendNext(videoId)
-    }
-
     fun sendState(videoId: String, t: Double, playing: Boolean) {
         client?.sendState(videoId, t, playing)
     }
@@ -335,12 +379,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendSync(videoId, t, playing)
     }
 
-    /** Ask the peer to resend the video/position (used by a follower that has none). */
-    fun requestState() {
-        client?.requestState()
-    }
-
-    /** Called when the app returns to the foreground: re-pull retained state/chat. */
     fun refresh() {
         client?.refresh()
     }
@@ -351,6 +389,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        nameSyncJob?.cancel()
         stopClient()
         googleSync.close()
         super.onCleared()
