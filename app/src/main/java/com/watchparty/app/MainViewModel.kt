@@ -218,6 +218,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendSeek(t)
     }
 
+    /** Previous video in queue */
+    fun sendPrevious(videoId: String) {
+        client?.sendPrevious(videoId)
+    }
+
+    /** Next video in queue */
+    fun sendNext(videoId: String) {
+        client?.sendNext(videoId)
+    }
+
     fun sendState(videoId: String, t: Double, playing: Boolean) {
         client?.sendState(videoId, t, playing)
     }
