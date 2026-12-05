@@ -1,8 +1,10 @@
 package com.watchparty.app
 
-import android.graphics.Color as AndroidColor
+import android.annotation.SuppressLint
+import android.content.Context
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -12,115 +14,265 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
-@Composable
-fun BrowseScreen(onLoadVideo: (String) -> Unit, onAddToQueue: (String) -> Unit) {
-    val context = LocalContext.current
-    var detected by remember { mutableStateOf<String?>(null) }
-    var canGoBack by remember { mutableStateOf(false) }
+@SuppressLint("SetJavaScriptEnabled")
+class BrowseWebHolder(context: Context) {
+    var detectedVideoId by mutableStateOf<String?>(null)
+        private set
+    var canGoBack by mutableStateOf(false)
+        private set
+    var firstVisualReady by mutableStateOf(false)
+        private set
+    var loadProgress by mutableIntStateOf(0)
+        private set
 
-    val webView = remember {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                mediaPlaybackRequiresUserGesture = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                cacheMode = WebSettings.LOAD_DEFAULT
-                allowFileAccess = false
-                allowContentAccess = true
-                javaScriptCanOpenWindowsAutomatically = false
-                userAgentString =
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-            }
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(this, true)
-            webViewClient = object : WebViewClient() {
-                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                    super.doUpdateVisitedHistory(view, url, isReload)
-                    detected = url?.let { extractVideoId(it) }
-                    canGoBack = view?.canGoBack() == true
+    private var isActive = false
+    private var startedLoad = false
+    private var destroyed = false
+
+    val webView: WebView = WebView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        // Match app dark background instead of harsh black so there is never a black flash
+        setBackgroundColor(0xFF0B141A.toInt())
+
+        settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+            allowFileAccess = false
+            allowContentAccess = true
+            javaScriptCanOpenWindowsAutomatically = false
+            userAgentString =
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        }
+
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(this, true)
+
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                loadProgress = newProgress
+                if (newProgress >= 55 && !firstVisualReady) {
+                    firstVisualReady = true
                 }
+            }
+        }
 
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    detected = url?.let { extractVideoId(it) }
-                    canGoBack = view?.canGoBack() == true
+        webViewClient = object : WebViewClient() {
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                firstVisualReady = true
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                detectedVideoId = url?.let { extractVideoId(it) }
+                canGoBack = view?.canGoBack() == true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                firstVisualReady = true
+                loadProgress = 100
+                detectedVideoId = url?.let { extractVideoId(it) }
+                canGoBack = view?.canGoBack() == true
+                try {
+                    cookieManager.flush()
+                } catch (_: Throwable) {
+                }
+                if (!isActive && !destroyed) {
+                    pausePageMedia()
                     try {
-                        cookieManager.flush()
+                        view?.onPause()
                     } catch (_: Throwable) {
                     }
                 }
-
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean = false
             }
-            setBackgroundColor(AndroidColor.BLACK)
-        }.also { it.loadUrl("https://m.youtube.com") }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean = false
+        }
     }
 
-    DisposableEffect(webView) {
-        onDispose {
+    fun preloadIfNeeded() {
+        if (destroyed || startedLoad) return
+        startedLoad = true
+        try {
+            webView.loadUrl("https://m.youtube.com")
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun onEnterBrowse() {
+        isActive = true
+        if (destroyed) return
+        preloadIfNeeded()
+        try {
+            webView.onResume()
+            webView.resumeTimers()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun onLeaveBrowse() {
+        isActive = false
+        if (destroyed) return
+        pausePageMedia()
+        if (firstVisualReady) {
             try {
-                webView.stopLoading()
                 webView.onPause()
-                webView.loadUrl("about:blank")
-                webView.destroy()
             } catch (_: Throwable) {
             }
         }
     }
 
-    BackHandler(enabled = canGoBack) {
-        webView.goBack()
+    private fun pausePageMedia() {
+        if (destroyed || !startedLoad) return
+        try {
+            webView.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});",
+                null,
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun goBack() {
+        if (!destroyed && webView.canGoBack()) {
+            webView.goBack()
+        }
+    }
+
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        try {
+            webView.stopLoading()
+            webView.onPause()
+            webView.loadUrl("about:blank")
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+@Composable
+fun BrowseScreen(
+    holder: BrowseWebHolder,
+    onLoadVideo: (String) -> Unit,
+    onAddToQueue: (String) -> Unit,
+) {
+    LaunchedEffect(holder) {
+        holder.onEnterBrowse()
+    }
+
+    DisposableEffect(holder) {
+        onDispose {
+            holder.onLeaveBrowse()
+        }
+    }
+
+    BackHandler(enabled = holder.canGoBack) {
+        holder.goBack()
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
         AndroidView(
-            factory = { webView },
+            factory = {
+                val v = holder.webView
+                (v.parent as? ViewGroup)?.removeView(v)
+                v
+            },
+            onRelease = { v ->
+                (v.parent as? ViewGroup)?.removeView(v)
+            },
             modifier = Modifier.fillMaxSize(),
         )
 
-        val id = detected
+        if (!holder.firstVisualReady) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Wa.DarkBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(
+                        color = Wa.Green,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "YouTube khul raha hai…",
+                        color = Wa.DarkMuted,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+        }
+
+        if (holder.loadProgress in 1..99) {
+            LinearProgressIndicator(
+                progress = { holder.loadProgress / 100f },
+                color = Wa.Green,
+                trackColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .align(Alignment.TopCenter),
+            )
+        }
+
+        val id = holder.detectedVideoId
         if (id != null) {
             Row(
                 modifier = Modifier
@@ -136,7 +288,7 @@ fun BrowseScreen(onLoadVideo: (String) -> Unit, onAddToQueue: (String) -> Unit) 
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.DarkBg)
                 Spacer(Modifier.width(10.dp))
-                androidx.compose.foundation.layout.Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Play this in Party",
                         color = Wa.DarkBg,

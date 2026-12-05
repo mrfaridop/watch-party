@@ -107,6 +107,7 @@ dependencies {
     // Media3 ExoPlayer — native YouTube playback for the Party tab (Option B).
     val media3Version = "1.3.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     // Optional Google Sign-In + Firestore saved friend sync

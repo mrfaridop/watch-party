@@ -5,7 +5,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -70,7 +69,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -95,8 +93,29 @@ import kotlin.random.Random
 fun extractVideoId(input: String): String? {
     val s = input.trim()
     if (s.matches(Regex("^[A-Za-z0-9_-]{11}$"))) return s
-    val p = Regex("(?:v=|/embed/|youtu\\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})")
+    val p = Regex("(?:[?&]v=|/embed/|youtu\\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})")
     return p.find(s)?.groupValues?.getOrNull(1)
+}
+
+data class ParsedYoutubeLink(
+    val videoId: String?,
+    val playlistId: String?,
+    val matchedUrl: String,
+)
+
+private val YT_URL_REGEX = Regex(
+    "(?:https?://)?(?:(?:www|m|music)\\.)?(?:youtube\\.com|youtu\\.be)/\\S+",
+    RegexOption.IGNORE_CASE,
+)
+private val YT_PLAYLIST_REGEX = Regex("[?&]list=([A-Za-z0-9_-]{10,})")
+
+fun parseYoutubeMessageLink(input: String): ParsedYoutubeLink? {
+    val urlMatch = YT_URL_REGEX.find(input) ?: return null
+    val url = urlMatch.value.trimEnd('.', ',', ')', ']', '>', '"', '\'')
+    val videoId = extractVideoId(url)
+    val playlistId = YT_PLAYLIST_REGEX.find(url)?.groupValues?.getOrNull(1)
+    if (videoId == null && playlistId == null) return null
+    return ParsedYoutubeLink(videoId = videoId, playlistId = playlistId, matchedUrl = url)
 }
 
 private fun chatTime(ts: Long): String =
@@ -122,12 +141,18 @@ fun RoomScreen(
     val listState = rememberLazyListState()
 
     val player = remember { ExoYoutubePlayer(context) }
+    val browseHolder = remember { BrowseWebHolder(context) }
+    LaunchedEffect(browseHolder) {
+        delay(250L)
+        browseHolder.preloadIfNeeded()
+    }
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             player.destroy()
+            browseHolder.destroy()
         }
     }
 
@@ -143,7 +168,6 @@ fun RoomScreen(
     var showClearChatDialog by remember { mutableStateOf(false) }
     var userSeeking by remember { mutableStateOf(false) }
     var seekValue by remember { mutableFloatStateOf(0f) }
-    var urlInput by remember { mutableStateOf("") }
     var chatInput by remember { mutableStateOf("") }
     val floatingReactions = remember { mutableStateListOf<FloatingReaction>() }
     var lastT by remember { mutableDoubleStateOf(0.0) }
@@ -159,6 +183,8 @@ fun RoomScreen(
     var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
     var unreadChatCount by remember { mutableIntStateOf(0) }
     var seenMessageCount by remember { mutableIntStateOf(0) }
+    var availableQualities by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var selectedQuality by remember { mutableIntStateOf(0) }
 
     fun nowMs() = SystemClock.elapsedRealtime()
 
@@ -275,7 +301,16 @@ fun RoomScreen(
         }
     }
 
+    fun handleSelectQuality(height: Int) {
+        suppressUntil = nowMs() + 2_200L
+        player.selectQuality(height)
+    }
+
     player.onTitleResolved = { vid, title -> vm.cacheVideoTitle(vid, title) }
+    player.onQualitiesChanged = { list, sel ->
+        availableQualities = list
+        selectedQuality = sel
+    }
     player.onVideoEnded = {
         showReplay = true
         val next = vm.playNextFromQueue()
@@ -533,6 +568,8 @@ fun RoomScreen(
             userSeeking = userSeeking,
             seekValue = seekValue,
             showReplay = showReplay,
+            availableQualities = availableQualities,
+            selectedQuality = selectedQuality,
             floatingReactions = floatingReactions,
             onPrev = { handlePrev() },
             onNext = { handleNext() },
@@ -540,6 +577,7 @@ fun RoomScreen(
             onSkipBack10 = { skipBy(-10.0) },
             onSkipForward10 = { skipBy(10.0) },
             onToggleMute = { toggleMute() },
+            onSelectQuality = { handleSelectQuality(it) },
             onSeekChange = { userSeeking = true; seekValue = it },
             onSeekFinished = {
                 val t = seekValue.toDouble()
@@ -600,6 +638,7 @@ fun RoomScreen(
 
         if (tab == 0) {
             BrowseScreen(
+                holder = browseHolder,
                 onLoadVideo = { id ->
                     vm.loadVideo(id)
                     startLocalPlayback(id)
@@ -626,6 +665,8 @@ fun RoomScreen(
                 userSeeking = userSeeking,
                 seekValue = seekValue,
                 showReplay = showReplay,
+                availableQualities = availableQualities,
+                selectedQuality = selectedQuality,
                 videoQueue = videoQueue,
                 videoTitles = videoTitles,
                 floatingReactions = floatingReactions,
@@ -636,6 +677,7 @@ fun RoomScreen(
                 onSkipForward10 = { skipBy(10.0) },
                 onToggleMute = { toggleMute() },
                 onEnterFullscreen = { isFullscreen = true },
+                onSelectQuality = { handleSelectQuality(it) },
                 onSeekChange = {
                     userSeeking = true
                     seekValue = it
@@ -663,22 +705,6 @@ fun RoomScreen(
                 },
             )
 
-            PartyLinkBar(
-                urlInput = urlInput,
-                onUrlChange = { urlInput = it },
-                onLoad = {
-                    val id = extractVideoId(urlInput)
-                    if (id != null) {
-                        vm.loadVideo(id)
-                        startLocalPlayback(id)
-                        vm.addSystemMessage("You loaded: ${vm.displayTitle(id)}")
-                        urlInput = ""
-                    } else {
-                        Toast.makeText(context, "Invalid YouTube link", Toast.LENGTH_SHORT).show()
-                    }
-                },
-            )
-
             PlayerStatusBanner(
                 visible = currentVideoId.isNotBlank() && duration <= 0.0 && playerStatus.isNotBlank(),
                 playerStatus = playerStatus,
@@ -697,8 +723,26 @@ fun RoomScreen(
                 chatInput = chatInput,
                 onChatInputChange = { chatInput = it },
                 onSendChat = {
-                    if (chatInput.isNotBlank()) {
-                        vm.sendChat(chatInput)
+                    val text = chatInput.trim()
+                    if (text.isNotBlank()) {
+                        val yt = parseYoutubeMessageLink(text)
+                        if (yt != null) {
+                            if (yt.playlistId != null) {
+                                vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
+                                    startLocalPlayback(vid)
+                                }
+                            } else if (yt.videoId != null) {
+                                vm.loadVideo(yt.videoId)
+                                startLocalPlayback(yt.videoId)
+                                vm.addSystemMessage("You loaded: ${vm.displayTitle(yt.videoId)}")
+                            }
+                            val extraMsg = text.replace(yt.matchedUrl, "").trim()
+                            if (extraMsg.isNotBlank()) {
+                                vm.sendChat(extraMsg)
+                            }
+                        } else {
+                            vm.sendChat(text)
+                        }
                         chatInput = ""
                     }
                 },
@@ -868,6 +912,8 @@ private fun PartyVideoCard(
     userSeeking: Boolean,
     seekValue: Float,
     showReplay: Boolean,
+    availableQualities: List<Int>,
+    selectedQuality: Int,
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     floatingReactions: List<FloatingReaction>,
@@ -878,6 +924,7 @@ private fun PartyVideoCard(
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
     onEnterFullscreen: () -> Unit,
+    onSelectQuality: (Int) -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     onReplay: () -> Unit,
@@ -922,7 +969,7 @@ private fun PartyVideoCard(
                         text = if (connected && peerCount > 1)
                             "Waiting for friend to load a video…"
                         else
-                            "Paste a YouTube link or open Browse",
+                            "Paste a YouTube link in chat or open Browse",
                         color = Wa.DarkMuted,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.SansSerif,
@@ -958,6 +1005,8 @@ private fun PartyVideoCard(
                             duration = duration,
                             userSeeking = userSeeking,
                             seekValue = seekValue,
+                            availableQualities = availableQualities,
+                            selectedQuality = selectedQuality,
                             onPrev = onPrev,
                             onNext = onNext,
                             onTogglePlay = onTogglePlay,
@@ -965,6 +1014,7 @@ private fun PartyVideoCard(
                             onSkipForward10 = onSkipForward10,
                             onToggleMute = onToggleMute,
                             onToggleFullscreen = onEnterFullscreen,
+                            onSelectQuality = onSelectQuality,
                             onSeekChange = onSeekChange,
                             onSeekFinished = onSeekFinished,
                             modifier = Modifier.matchParentSize(),
@@ -992,54 +1042,15 @@ private fun PartyVideoCard(
 }
 
 @Composable
-private fun PartyLinkBar(
-    urlInput: String,
-    onUrlChange: (String) -> Unit,
-    onLoad: () -> Unit,
-) {
-    val focusManager = LocalFocusManager.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            WaTextField(
-                value = urlInput,
-                onValueChange = onUrlChange,
-                placeholder = "Paste YouTube link or video ID",
-                dark = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = {
-                    focusManager.clearFocus()
-                    onLoad()
-                }),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        GradientButton(
-            text = "Load",
-            onClick = {
-                focusManager.clearFocus()
-                onLoad()
-            },
-            enabled = urlInput.isNotBlank(),
-            height = 44.dp,
-            modifier = Modifier.width(74.dp),
-        )
-    }
-}
-
-@Composable
 private fun PlayerStatusBanner(
     visible: Boolean,
     playerStatus: String,
     onRetry: () -> Unit,
 ) {
     if (!visible) return
-    val infoOnly = playerStatus.contains("web player", ignoreCase = true) ||
-        playerStatus.contains("load ho rahi", ignoreCase = true)
+    val infoOnly = playerStatus.contains("load ho rahi", ignoreCase = true) ||
+        playerStatus.contains("reconnect ho rahi", ignoreCase = true) ||
+        playerStatus.contains("retry ho rahi", ignoreCase = true)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1176,7 +1187,7 @@ private fun RoomChatSection(
                 WaTextField(
                     value = chatInput,
                     onValueChange = onChatInputChange,
-                    placeholder = "Message",
+                    placeholder = "Message or YouTube link",
                     dark = true,
                     cornerRadius = 23.dp,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),

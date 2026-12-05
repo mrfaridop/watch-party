@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.UUID
 
@@ -313,10 +314,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addToQueue(videoId: String) {
         if (videoId.isBlank()) return
-        val updated = (_videoQueue.value + videoId).distinct()
+        val updated = (_videoQueue.value + videoId).distinct().take(50)
         _videoQueue.value = updated
         resolveVideoTitle(videoId)
         client?.sendQueue(updated)
+    }
+
+    fun addManyToQueue(videoIds: List<String>, replaceExisting: Boolean = false) {
+        val current = _currentVideoId.value
+        val valid = videoIds.filter { it.length == 11 && it != current }
+        if (valid.isEmpty()) return
+        val merged = if (replaceExisting) valid else (_videoQueue.value + valid)
+        val updated = merged.distinct().take(50)
+        _videoQueue.value = updated
+        updated.take(12).forEach { resolveVideoTitle(it) }
+        client?.sendQueue(updated)
+    }
+
+    /**
+     * Resolves a YouTube playlist or Mix link, starts playing the first/seed video
+     * immediately, and pushes the rest of the playlist into the shared room queue.
+     */
+    fun loadPlaylist(
+        playlistId: String,
+        seedVideoId: String?,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        if (!seedVideoId.isNullOrBlank() && seedVideoId.length == 11) {
+            loadVideo(seedVideoId)
+            onPlayVideo(seedVideoId)
+            addSystemMessage("Playlist load ho rahi hai…")
+        } else {
+            addSystemMessage("Playlist load ho rahi hai…")
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = YoutubeResolver.fetchPlaylist(
+                playlistId = playlistId,
+                seedVideoId = seedVideoId,
+                maxVideos = 30,
+            )
+            withContext(Dispatchers.Main) {
+                if (result.items.isEmpty()) {
+                    if (seedVideoId.isNullOrBlank()) {
+                        addSystemMessage("Playlist load nahi ho payi (private ya invalid link)")
+                    }
+                    return@withContext
+                }
+                result.items.forEach { item ->
+                    if (!item.title.isNullOrBlank()) {
+                        cacheVideoTitle(item.videoId, item.title)
+                    }
+                }
+                val firstId = result.items.first().videoId
+                val restIds = result.items.drop(1).map { it.videoId }
+                if (seedVideoId.isNullOrBlank() || firstId != seedVideoId) {
+                    loadVideo(firstId)
+                    onPlayVideo(firstId)
+                }
+                if (restIds.isNotEmpty()) {
+                    addManyToQueue(restIds, replaceExisting = true)
+                }
+                val label = result.title?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
+                val count = result.items.size
+                addSystemMessage("Playlist loaded: $label ($count songs)")
+            }
+        }
     }
 
     fun removeFromQueue(videoId: String) {

@@ -32,13 +32,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -103,6 +107,8 @@ internal fun VideoPlayerOverlay(
     duration: Double,
     userSeeking: Boolean,
     seekValue: Float,
+    availableQualities: List<Int>,
+    selectedQuality: Int,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -110,6 +116,7 @@ internal fun VideoPlayerOverlay(
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    onSelectQuality: (Int) -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     modifier: Modifier = Modifier,
@@ -118,6 +125,7 @@ internal fun VideoPlayerOverlay(
     var interactionTick by remember(videoId) { mutableIntStateOf(0) }
     var seekFeedback by remember(videoId) { mutableStateOf<String?>(null) }
     var seekFeedbackTick by remember(videoId) { mutableIntStateOf(0) }
+    var showQualitySheet by remember(videoId) { mutableStateOf(false) }
 
     LaunchedEffect(paused) {
         if (paused) controlsVisible = true
@@ -218,6 +226,12 @@ internal fun VideoPlayerOverlay(
                     seekValue = seekValue,
                     muted = muted,
                     isFullscreen = isFullscreen,
+                    selectedQuality = selectedQuality,
+                    hasQualities = availableQualities.isNotEmpty(),
+                    onOpenQuality = {
+                        interactionTick++
+                        showQualitySheet = true
+                    },
                     onToggleMute = { interactionTick++; onToggleMute() },
                     onToggleFullscreen = { interactionTick++; onToggleFullscreen() },
                     onSeekChange = { interactionTick++; onSeekChange(it) },
@@ -226,6 +240,18 @@ internal fun VideoPlayerOverlay(
                 )
             }
         }
+    }
+
+    if (showQualitySheet && availableQualities.isNotEmpty()) {
+        QualityPickerDialog(
+            qualities = availableQualities,
+            selectedQuality = selectedQuality,
+            onSelect = { h ->
+                showQualitySheet = false
+                onSelectQuality(h)
+            },
+            onDismiss = { showQualitySheet = false },
+        )
     }
 }
 
@@ -358,6 +384,9 @@ private fun BottomPlayerBar(
     seekValue: Float,
     muted: Boolean,
     isFullscreen: Boolean,
+    selectedQuality: Int,
+    hasQualities: Boolean,
+    onOpenQuality: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onSeekChange: (Float) -> Unit,
@@ -387,6 +416,25 @@ private fun BottomPlayerBar(
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.weight(1f),
             )
+            if (hasQualities && selectedQuality > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenQuality)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "${selectedQuality}p ⚙",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
@@ -437,6 +485,118 @@ private fun BottomPlayerBar(
 }
 
 @Composable
+internal fun QualityPickerDialog(
+    qualities: List<Int>,
+    selectedQuality: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF141C22))
+                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
+                .padding(vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Quality for current video",
+                    color = Wa.DarkText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+                if (selectedQuality > 0) {
+                    Text(
+                        text = "  ·  ${selectedQuality}p",
+                        color = Wa.Green,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close",
+                        tint = Wa.DarkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = Wa.DarkLine)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                qualities.forEach { h ->
+                    val isSelected = h == selectedQuality
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (isSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable { onSelect(h) }
+                            .padding(horizontal = 18.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Selected",
+                                    tint = Wa.Green,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${h}p",
+                            color = if (isSelected) Wa.Green else Wa.DarkText,
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                        val tag = when {
+                            h >= 2160 -> "4K"
+                            h >= 1440 -> "2K"
+                            h >= 720 -> "HD"
+                            h == qualities.minOrNull() -> "Data saver"
+                            else -> ""
+                        }
+                        if (tag.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tag,
+                                color = Wa.DarkMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun FullscreenPlayerScreen(
     player: ExoYoutubePlayer,
     videoId: String,
@@ -449,6 +609,8 @@ internal fun FullscreenPlayerScreen(
     userSeeking: Boolean,
     seekValue: Float,
     showReplay: Boolean,
+    availableQualities: List<Int>,
+    selectedQuality: Int,
     floatingReactions: List<FloatingReaction>,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -456,6 +618,7 @@ internal fun FullscreenPlayerScreen(
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onSelectQuality: (Int) -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     onReplay: () -> Unit,
@@ -515,6 +678,8 @@ internal fun FullscreenPlayerScreen(
                 duration = duration,
                 userSeeking = userSeeking,
                 seekValue = seekValue,
+                availableQualities = availableQualities,
+                selectedQuality = selectedQuality,
                 onPrev = onPrev,
                 onNext = onNext,
                 onTogglePlay = onTogglePlay,
@@ -522,6 +687,7 @@ internal fun FullscreenPlayerScreen(
                 onSkipForward10 = onSkipForward10,
                 onToggleMute = onToggleMute,
                 onToggleFullscreen = onExitFullscreen,
+                onSelectQuality = onSelectQuality,
                 onSeekChange = onSeekChange,
                 onSeekFinished = onSeekFinished,
                 modifier = Modifier.matchParentSize(),
