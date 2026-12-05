@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -10,6 +11,18 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+val firebaseConfig: Map<String, Any?> = run {
+    val f = rootProject.file("firebase-applet-config.json")
+    if (f.exists()) {
+        @Suppress("UNCHECKED_CAST")
+        (JsonSlurper().parse(f) as? Map<String, Any?>) ?: emptyMap()
+    } else {
+        emptyMap()
+    }
+}
+
+fun fbStr(key: String): String = (firebaseConfig[key] as? String)?.trim().orEmpty()
+
 android {
     namespace = "com.watchparty.app"
     compileSdk = 34
@@ -18,9 +31,17 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 42
-        versionName = "0.3.28"
+        versionCode = 43
+        versionName = "0.3.29"
         vectorDrawables { useSupportLibrary = true }
+
+        resValue("string", "wp_firebase_project_id", fbStr("projectId"))
+        resValue("string", "wp_firebase_app_id", "1:342144960790:android:39b1776b339e67ea4ce837")
+        resValue("string", "wp_firebase_api_key", fbStr("apiKey"))
+        resValue("string", "wp_firebase_db_id", fbStr("firestoreDatabaseId"))
+        resValue("string", "wp_firebase_storage_bucket", fbStr("storageBucket"))
+        resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
+        resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -82,10 +103,18 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
     // Media3 ExoPlayer — native YouTube playback for the Party tab (Option B).
     val media3Version = "1.3.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+    // Optional Google Sign-In + Firestore saved friend sync
+    implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("androidx.credentials:credentials:1.2.2")
+    implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

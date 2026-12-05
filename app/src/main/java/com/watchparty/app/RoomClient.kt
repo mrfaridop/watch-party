@@ -2,11 +2,27 @@ package com.watchparty.app
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class Peer(
     val id: String,
@@ -49,13 +65,17 @@ sealed interface PlayerCmd {
 }
 
 /**
- * One room connection over the public MQTT brokers.
+ * Private real-time Watch Party room sync powered 100% by Google Firebase Firestore.
  *
- * All outbound socket writes / subscribes run on [netExec] so callers on the
- * Android main thread never hit NetworkOnMainThreadException.
+ * Syncs playback (load/play/pause/seek/prev/next/drift-sync), shared watch queue,
+ * live emoji reactions, online presence, and room chat strictly between verified
+ * member emails in `/rooms/{roomCode}`.
  */
 class RoomClient(
+    private val firestore: FirebaseFirestore,
+    private val auth: FirebaseAuth,
     private val roomCode: String,
+    private val memberEmails: List<String>,
     private val clientId: String,
     private val displayName: String,
     private val onPeers: (List<Peer>) -> Unit,
@@ -67,673 +87,606 @@ class RoomClient(
     private val onQueue: (List<String>) -> Unit = {},
     private val onReaction: (ReactionEvent) -> Unit = {},
 ) {
-    private val base = "watchparty/v1/${roomCode.uppercase()}"
-    private val evTopic = "$base/ev"
-    private val presenceTopic = "$base/p/$clientId"
-    private val stateTopic = "$base/state"
-    private val queueTopic = "$base/queue"
-    private val chatLogTopic = "$base/cl/$clientId"
-
-    private val peers = LinkedHashMap<String, Peer>()
-    private val main = Handler(Looper.getMainLooper())
-    private val netExec = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "watchparty-net").apply { isDaemon = true }
+    companion object {
+        private const val TAG = "WatchPartyRoomFS"
+        private const val PRESENCE_INTERVAL_MS = 25_000L
+        private const val PRESENCE_TTL_MS = 70_000L
+        private const val SYNC_THROTTLE_MS = 12_000L
+        private const val MAX_QUEUE_SIZE = 50
+        private const val MAX_MSG_LEN = 500
     }
 
-    @Volatile
-    private var currentVid = ""
-    @Volatile
-    private var lastT = 0.0
-    @Volatile
-    private var lastPlaying = false
-    @Volatile
-    private var currentQueue: List<String> = emptyList()
-    private var chatSeq = 0
-    private var reactSeq = 0
+    private val cleanRoomCode = roomCode.trim().uppercase()
+    private val safeDisplayName = displayName.trim().take(48).ifBlank { "Guest" }
+    private val roomRef: DocumentReference = firestore.collection("rooms").document(cleanRoomCode)
+    private val peerRef: DocumentReference = roomRef.collection("peers").document(clientId)
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val chatLog = LinkedHashMap<String, JSONObject>()
-    private val chatIds = HashSet<String>()
-
-    private data class OutEvent(
-        val topic: String,
-        val payload: String,
-        val retain: Boolean,
-        val at: Long,
-    )
-
-    private val outbox = java.util.ArrayDeque<OutEvent>()
-    private val mqtts = CopyOnWriteArrayList<MqttMini>()
-    private val live = java.util.Collections.newSetFromMap(
-        ConcurrentHashMap<MqttMini, Boolean>()
-    )
+    private var roomListener: ListenerRegistration? = null
+    private var peersListener: ListenerRegistration? = null
+    private var messagesListener: ListenerRegistration? = null
+    private var presenceJob: Job? = null
 
     @Volatile
     private var running = false
 
-    private val seen = LinkedHashSet<String>()
+    @Volatile
+    private var roomReady = false
 
-    private val presenceTick = object : Runnable {
-        override fun run() {
-            if (!running) return
-            netExec.execute {
-                if (!running) return@execute
-                publishPresence(true)
-                prune()
-            }
-            main.postDelayed(this, 5_000L)
+    @Volatile
+    private var currentVid = ""
+
+    @Volatile
+    private var lastT = 0.0
+
+    @Volatile
+    private var lastPlaying = false
+
+    @Volatile
+    private var lastSyncWriteAt = 0L
+
+    private val seqCounter = AtomicLong(System.currentTimeMillis() * 10L)
+    private var initializedRoomSnap = false
+    private var lastHandledSeq = -1L
+    private var lastHandledReactionId = ""
+    private var lastEmittedQueue: List<String> = emptyList()
+    private val knownPeerIds = HashSet<String>()
+
+    private fun nextSeq(): Long {
+        val nowBase = System.currentTimeMillis() * 10L
+        while (true) {
+            val prev = seqCounter.get()
+            val next = if (nowBase > prev) nowBase else prev + 1L
+            if (seqCounter.compareAndSet(prev, next)) return next
         }
     }
 
     fun start() {
         if (running) return
         running = true
+        postMain {
+            onStatus("Connecting…")
+            onLinks(0)
+            onPeers(listOf(Peer(clientId, safeDisplayName, System.currentTimeMillis())))
+        }
 
-        data class Endpoint(val host: String, val port: Int, val ws: Boolean, val path: String)
-        val endpoints = listOf(
-            Endpoint("broker.emqx.io", 1883, false, ""),
-            Endpoint("broker.hivemq.com", 1883, false, ""),
-            Endpoint("broker.emqx.io", 8084, true, "/mqtt"),
-            Endpoint("broker.hivemq.com", 8884, true, "/mqtt"),
-            Endpoint("test.mosquitto.org", 8081, true, "/mqtt"),
+        scope.launch {
+            val uid = auth.currentUser?.uid
+            if (uid.isNullOrBlank()) {
+                postMain { onStatus("Sign in required") }
+                return@launch
+            }
+
+            val ok = ensureRoomExists()
+            if (!running) return@launch
+            if (!ok) {
+                postMain {
+                    onStatus("Connection error")
+                    onLinks(0)
+                }
+                return@launch
+            }
+
+            roomReady = true
+            postMain {
+                onStatus("Connected")
+                onLinks(1)
+            }
+
+            attachRoomListener()
+            attachPeersListener()
+            attachMessagesListener()
+            startPresenceLoop(uid)
+        }
+    }
+
+    private suspend fun ensureRoomExists(): Boolean {
+        val normalizedMembers = memberEmails
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+            .take(2)
+        if (normalizedMembers.isEmpty()) return false
+
+        val initialPayload = hashMapOf<String, Any>(
+            "roomCode" to cleanRoomCode,
+            "memberEmails" to normalizedMembers,
+            "videoId" to "",
+            "playing" to false,
+            "position" to 0.0,
+            "action" to "init",
+            "actionSeq" to nextSeq(),
+            "actionBy" to clientId,
+            "actionAt" to System.currentTimeMillis(),
+            "queue" to emptyList<String>(),
+            "lastReactionId" to "",
+            "lastReactionEmoji" to "",
+            "lastReactionName" to "",
+            "lastReactionBy" to "",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
         )
-        val started = ArrayList<MqttMini>()
-        for ((idx, ep) in endpoints.withIndex()) {
-            val holder = arrayOfNulls<MqttMini>(1)
-            val listener = object : MqttMini.Listener {
-                override fun onConnected() {
-                    val m = holder[0] ?: return
-                    m.subscribe("$base/#")
-                    onAnyConnected(m)
-                }
 
-                override fun onMessage(topic: String, payload: String, retained: Boolean) {
-                    handle(payload, retained)
-                }
-
-                override fun onDisconnected(reason: String) {
-                    onAnyDisconnected(holder[0])
-                }
+        try {
+            roomRef.set(initialPayload).await()
+            return true
+        } catch (_: Throwable) {
+            // Expected if the room document already exists (update rule forbids overwriting createdAt).
+            return try {
+                val snap = roomRef.get().await()
+                snap.exists()
+            } catch (err: Throwable) {
+                logFirestoreError(err, FirestoreOperationType.GET, "rooms/$cleanRoomCode")
+                false
             }
-            val m = MqttMini(
-                arrayOf(ep.host),
-                ep.port,
-                "wp-${clientId.take(10)}-$idx",
-                null,
-                null,
-                listener,
-                ep.ws,
-                ep.path,
-            )
-            holder[0] = m
-            started.add(m)
         }
-        mqtts.addAll(started)
-        for (m in started) m.start()
     }
 
-    fun stop() {
-        running = false
-        main.removeCallbacksAndMessages(null)
-        synchronized(outbox) { outbox.clear() }
-        netExec.execute {
-            try {
-                publishPresence(false)
-                publish(chatLogTopic, "", true)
-            } catch (_: Throwable) {
+    private fun attachRoomListener() {
+        roomListener?.remove()
+        roomListener = roomRef.addSnapshotListener { snap, error ->
+            if (!running) return@addSnapshotListener
+            if (error != null) {
+                logFirestoreError(error, FirestoreOperationType.GET, "rooms/$cleanRoomCode")
+                postMain {
+                    onStatus("Reconnecting…")
+                    onLinks(0)
+                }
+                return@addSnapshotListener
             }
-            for (m in mqtts) {
+            if (snap == null || !snap.exists()) return@addSnapshotListener
+
+            postMain {
+                onStatus("Connected")
+                onLinks(1)
+            }
+            handleRoomSnapshot(snap)
+        }
+    }
+
+    private fun handleRoomSnapshot(snap: DocumentSnapshot) {
+        if (snap.metadata.hasPendingWrites()) return
+
+        val videoId = snap.getString("videoId").orEmpty().trim()
+        val playing = snap.getBoolean("playing") ?: false
+        val pos = (snap.getDouble("position") ?: 0.0).coerceAtLeast(0.0)
+        val action = snap.getString("action").orEmpty()
+        val actionSeq = snap.getLong("actionSeq") ?: 0L
+        val actionBy = snap.getString("actionBy").orEmpty()
+        val actionAt = snap.getLong("actionAt") ?: System.currentTimeMillis()
+
+        val rawQueue = (snap.get("queue") as? List<*>)
+            ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.take(MAX_QUEUE_SIZE)
+            ?: emptyList()
+
+        val reactionId = snap.getString("lastReactionId").orEmpty()
+        val reactionEmoji = snap.getString("lastReactionEmoji").orEmpty()
+        val reactionName = snap.getString("lastReactionName").orEmpty().ifBlank { "Friend" }
+        val reactionBy = snap.getString("lastReactionBy").orEmpty()
+
+        if (rawQueue != lastEmittedQueue) {
+            lastEmittedQueue = rawQueue
+            postMain { onQueue(rawQueue) }
+        }
+
+        val now = System.currentTimeMillis()
+
+        if (!initializedRoomSnap) {
+            initializedRoomSnap = true
+            lastHandledSeq = actionSeq
+            lastHandledReactionId = reactionId
+            if (videoId.isNotBlank() && actionBy != clientId) {
+                currentVid = videoId
+                lastPlaying = playing
+                val elapsedSec = if (playing) ((now - actionAt).coerceIn(0L, 60_000L) / 1000.0) else 0.0
+                val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+                lastT = adjT
+                postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
+            }
+            return
+        }
+
+        if (reactionId.isNotBlank() && reactionId != lastHandledReactionId) {
+            lastHandledReactionId = reactionId
+            if (reactionBy != clientId && reactionEmoji.isNotBlank()) {
+                val ev = ReactionEvent(
+                    id = reactionId,
+                    emoji = reactionEmoji,
+                    name = reactionName,
+                    mine = false,
+                    ts = now,
+                )
+                postMain { onReaction(ev) }
+            }
+        }
+
+        if (actionSeq <= lastHandledSeq) return
+        lastHandledSeq = actionSeq
+        if (actionBy == clientId || action == "init") return
+
+        if (videoId.isNotBlank()) currentVid = videoId
+        lastPlaying = playing
+        val elapsedSec = if (playing) ((now - actionAt).coerceIn(0L, 12_000L) / 1000.0) else 0.0
+        val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+        lastT = adjT
+
+        val cmd: PlayerCmd? = when (action) {
+            "load" -> if (videoId.isNotBlank()) PlayerCmd.Load(videoId, actionBy) else null
+            "play" -> PlayerCmd.Play(adjT, now, actionBy)
+            "pause" -> PlayerCmd.Pause(pos, now, actionBy)
+            "seek" -> PlayerCmd.Seek(pos, now, actionBy)
+            "prev" -> if (videoId.isNotBlank()) PlayerCmd.Previous(videoId, actionBy) else null
+            "next" -> if (videoId.isNotBlank()) PlayerCmd.Next(videoId, actionBy) else null
+            "sync" -> if (videoId.isNotBlank()) PlayerCmd.Sync(videoId, adjT, playing, now, actionBy) else null
+            else -> null
+        }
+
+        if (cmd != null) {
+            postMain { onPlayer(cmd) }
+        }
+    }
+
+    private fun attachPeersListener() {
+        peersListener?.remove()
+        peersListener = roomRef.collection("peers")
+            .limit(10)
+            .addSnapshotListener { snapshot, error ->
+                if (!running) return@addSnapshotListener
+                if (error != null) {
+                    logFirestoreError(error, FirestoreOperationType.LIST, "rooms/$cleanRoomCode/peers")
+                    return@addSnapshotListener
+                }
+                val now = System.currentTimeMillis()
+                val active = ArrayList<Peer>()
+                var sawSelf = false
+                val newlyJoined = ArrayList<String>()
+
+                snapshot?.documents?.forEach { doc ->
+                    val cid = doc.getString("clientId") ?: doc.id
+                    val online = doc.getBoolean("online") ?: false
+                    val lastSeen = doc.getLong("lastSeenMs") ?: 0L
+                    val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
+
+                    if (cid == clientId) {
+                        sawSelf = true
+                        active.add(Peer(clientId, safeDisplayName, now))
+                    } else if (online && (now - lastSeen) < PRESENCE_TTL_MS) {
+                        active.add(Peer(cid, name, lastSeen))
+                        if (knownPeerIds.add(cid)) {
+                            newlyJoined.add(cid)
+                        }
+                    } else {
+                        knownPeerIds.remove(cid)
+                    }
+                }
+                if (!sawSelf) {
+                    active.add(0, Peer(clientId, safeDisplayName, now))
+                }
+                postMain {
+                    onPeers(active)
+                    newlyJoined.forEach { onPeerJoined(it) }
+                }
+            }
+    }
+
+    private fun attachMessagesListener() {
+        messagesListener?.remove()
+        messagesListener = roomRef.collection("messages")
+            .orderBy("ts", Query.Direction.DESCENDING)
+            .limit(80)
+            .addSnapshotListener { snapshot, error ->
+                if (!running) return@addSnapshotListener
+                if (error != null) {
+                    logFirestoreError(error, FirestoreOperationType.LIST, "rooms/$cleanRoomCode/messages")
+                    return@addSnapshotListener
+                }
+                val docs = snapshot?.documents?.asReversed() ?: return@addSnapshotListener
+                val parsed = docs.mapNotNull { doc ->
+                    val id = doc.getString("id") ?: doc.id
+                    val senderCid = doc.getString("senderClientId").orEmpty()
+                    val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
+                    val text = doc.getString("text")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val ts = doc.getLong("ts") ?: System.currentTimeMillis()
+                    ChatMsg(
+                        id = id,
+                        name = name,
+                        text = text,
+                        ts = ts,
+                        mine = senderCid == clientId,
+                    )
+                }
+                postMain {
+                    parsed.forEach { onChat(it) }
+                }
+            }
+    }
+
+    private fun startPresenceLoop(uid: String) {
+        presenceJob?.cancel()
+        presenceJob = scope.launch {
+            var created = false
+            while (isActive && running) {
+                val now = System.currentTimeMillis()
                 try {
-                    m.stop()
-                } catch (_: Throwable) {
+                    if (!created) {
+                        val payload = hashMapOf<String, Any>(
+                            "clientId" to clientId,
+                            "uid" to uid,
+                            "name" to safeDisplayName,
+                            "online" to true,
+                            "lastSeenMs" to now,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        peerRef.set(payload).await()
+                        created = true
+                    } else {
+                        peerRef.update(
+                            mapOf(
+                                "name" to safeDisplayName,
+                                "online" to true,
+                                "lastSeenMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    }
+                } catch (t: Throwable) {
+                    created = false
+                    logFirestoreError(t, FirestoreOperationType.WRITE, "rooms/$cleanRoomCode/peers/$clientId")
                 }
+                delay(PRESENCE_INTERVAL_MS)
             }
-            mqtts.clear()
-            synchronized(live) { live.clear() }
-            netExec.shutdown()
         }
     }
 
-    private fun onAnyConnected(m: MqttMini) {
-        val first: Boolean
-        synchronized(live) {
-            first = live.isEmpty()
-            live.add(m)
-        }
-        netExec.execute {
-            if (!running) return@execute
-            flushOutbox()
-            publishPresence(true)
-        }
-        main.post { onStatus("Connected") }
-        main.removeCallbacks(presenceTick)
-        main.post(presenceTick)
-        reportLinks()
+    private fun updatePlayback(
+        videoId: String,
+        playing: Boolean,
+        position: Double,
+        action: String,
+    ) {
+        if (!running || !roomReady) return
+        val safePos = if (position.isFinite() && position >= 0.0) position else 0.0
+        val cleanVid = videoId.trim().take(32)
+        if (cleanVid.isNotBlank()) currentVid = cleanVid
+        lastT = safePos
+        lastPlaying = playing
+        val seq = nextSeq()
+        lastHandledSeq = seq
 
-        if (first) {
-            netExec.execute {
-                if (running) sendEvent("join", JSONObject().put("name", displayName))
+        scope.launch {
+            try {
+                roomRef.update(
+                    mapOf(
+                        "videoId" to currentVid,
+                        "playing" to playing,
+                        "position" to safePos,
+                        "action" to action,
+                        "actionSeq" to seq,
+                        "actionBy" to clientId,
+                        "actionAt" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
             }
-            main.postDelayed({
-                netExec.execute { if (running) sendEvent("syncreq") }
-            }, 800L)
-            main.postDelayed({
-                netExec.execute { if (running) sendEvent("syncreq") }
-            }, 2_600L)
-        }
-    }
-
-    private fun onAnyDisconnected(m: MqttMini?) {
-        if (m == null) return
-        val none: Boolean
-        synchronized(live) {
-            live.remove(m)
-            none = live.isEmpty()
-        }
-        reportLinks()
-        if (none && running) main.post { onStatus("Reconnecting…") }
-    }
-
-    private fun reportLinks() {
-        val n = synchronized(live) { live.size }
-        main.post { onLinks(n) }
-    }
-
-    fun sendChat(text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val ts = System.currentTimeMillis()
-        val id = "$clientId-$ts-${chatSeq++}"
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", "chat")
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("ts", ts)
-        o.put("text", trimmed)
-        o.put("id", id)
-        val local = ChatMsg(id, displayName, trimmed, ts, true)
-        main.post { onChat(local) }
-        netExec.execute {
-            if (!running) return@execute
-            rememberChat(o)
-            publishEvent(o)
-            publishChatLog()
-        }
-    }
-
-    fun sendReaction(emoji: String) {
-        val clean = emoji.trim()
-        if (clean.isEmpty()) return
-        val ts = System.currentTimeMillis()
-        val id = "$clientId-$ts-${reactSeq++}"
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", "react")
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("ts", ts)
-        o.put("emoji", clean)
-        o.put("id", id)
-        val local = ReactionEvent(id, clean, displayName, true, ts)
-        main.post { onReaction(local) }
-        netExec.execute {
-            if (running) publishEvent(o)
         }
     }
 
     fun sendLoad(videoId: String) {
-        currentVid = videoId
-        lastT = 0.0
-        lastPlaying = false
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("load", JSONObject().put("vid", videoId))
-            publishRetainedState()
-        }
-        main.postDelayed({
-            netExec.execute { if (running && currentVid == videoId) publishRetainedState() }
-        }, 800L)
-        main.postDelayed({
-            netExec.execute { if (running && currentVid == videoId) publishRetainedState() }
-        }, 2_000L)
+        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "load")
     }
 
     fun sendPlay(t: Double) {
-        lastT = t
-        lastPlaying = true
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("play", JSONObject().put("t", t))
-            publishRetainedState()
-        }
+        updatePlayback(videoId = currentVid, playing = true, position = t, action = "play")
     }
 
     fun sendPause(t: Double) {
-        lastT = t
-        lastPlaying = false
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("pause", JSONObject().put("t", t))
-            publishRetainedState()
-        }
+        updatePlayback(videoId = currentVid, playing = false, position = t, action = "pause")
     }
 
     fun sendSeek(t: Double) {
-        lastT = t
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("seek", JSONObject().put("t", t))
-            publishRetainedState()
-        }
+        updatePlayback(videoId = currentVid, playing = lastPlaying, position = t, action = "seek")
     }
 
-    /** Previous video in shared queue/history */
     fun sendPrevious(videoId: String) {
-        currentVid = videoId
-        lastT = 0.0
-        lastPlaying = true
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("previous", JSONObject().put("vid", videoId))
-            publishRetainedState()
-        }
+        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "prev")
     }
 
-    /** Next video in shared queue */
     fun sendNext(videoId: String) {
-        currentVid = videoId
-        lastT = 0.0
-        lastPlaying = true
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("next", JSONObject().put("vid", videoId))
-            publishRetainedState()
-        }
-    }
-
-    /** Sync the shared watch queue across all peers in the room. */
-    fun sendQueue(items: List<String>) {
-        currentQueue = items
-        netExec.execute {
-            if (!running) return@execute
-            val arr = JSONArray()
-            for (vid in items) arr.put(vid)
-            sendEvent("queue", JSONObject().put("items", arr))
-            publishRetainedQueue()
-        }
-    }
-
-    fun sendSync(videoId: String, t: Double, playing: Boolean) {
-        if (videoId.isBlank()) return
-        currentVid = videoId
-        lastT = t
-        lastPlaying = playing
-        netExec.execute {
-            if (running) publishRetainedState()
-        }
+        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "next")
     }
 
     fun sendState(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
-        currentVid = videoId
-        lastT = t
-        lastPlaying = playing
-        netExec.execute {
-            if (!running) return@execute
-            sendEvent("load", JSONObject().put("vid", videoId))
-            sendEvent(if (playing) "play" else "pause", JSONObject().put("t", t))
-            publishRetainedState()
+        lastSyncWriteAt = System.currentTimeMillis()
+        updatePlayback(videoId = videoId, playing = playing, position = t, action = "sync")
+    }
+
+    fun sendSync(videoId: String, t: Double, playing: Boolean) {
+        if (videoId.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (now - lastSyncWriteAt < SYNC_THROTTLE_MS) return
+        lastSyncWriteAt = now
+        updatePlayback(videoId = videoId, playing = playing, position = t, action = "sync")
+    }
+
+    fun sendQueue(videoIds: List<String>) {
+        if (!running || !roomReady) return
+        val clean = videoIds.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
+            .distinct()
+            .take(MAX_QUEUE_SIZE)
+        lastEmittedQueue = clean
+        scope.launch {
+            try {
+                roomRef.update(
+                    mapOf(
+                        "queue" to clean,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            }
+        }
+    }
+
+    fun sendReaction(emoji: String) {
+        val cleanEmoji = emoji.trim().take(16)
+        if (cleanEmoji.isBlank() || !running || !roomReady) return
+        val now = System.currentTimeMillis()
+        val rid = "r-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        lastHandledReactionId = rid
+        val local = ReactionEvent(id = rid, emoji = cleanEmoji, name = safeDisplayName, mine = true, ts = now)
+        postMain { onReaction(local) }
+
+        scope.launch {
+            try {
+                roomRef.update(
+                    mapOf(
+                        "lastReactionId" to rid,
+                        "lastReactionEmoji" to cleanEmoji,
+                        "lastReactionName" to safeDisplayName,
+                        "lastReactionBy" to clientId,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            }
+        }
+    }
+
+    fun sendChat(text: String) {
+        val cleanText = text.trim().take(MAX_MSG_LEN)
+        val uid = auth.currentUser?.uid
+        if (cleanText.isBlank() || uid.isNullOrBlank() || !running || !roomReady) return
+
+        val now = System.currentTimeMillis()
+        val msgId = "m-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
+        val local = ChatMsg(
+            id = msgId,
+            name = safeDisplayName,
+            text = cleanText,
+            ts = now,
+            mine = true,
+        )
+        postMain { onChat(local) }
+
+        scope.launch {
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "id" to msgId,
+                    "senderUid" to uid,
+                    "senderClientId" to clientId,
+                    "name" to safeDisplayName,
+                    "text" to cleanText,
+                    "ts" to now,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                roomRef.collection("messages").document(msgId).set(payload).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/messages/$msgId")
+            }
         }
     }
 
     fun requestState() {
-        netExec.execute {
-            if (running) sendEvent("syncreq")
-        }
+        // Firestore addSnapshotListener is always live; nothing extra to poll.
     }
 
     fun refresh() {
-        if (!running) return
-        netExec.execute {
-            if (!running) return@execute
-            for (m in mqtts) {
+        if (!running || !roomReady) return
+        val uid = auth.currentUser?.uid ?: return
+        scope.launch {
+            try {
+                peerRef.update(
+                    mapOf(
+                        "name" to safeDisplayName,
+                        "online" to true,
+                        "lastSeenMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (_: Throwable) {
                 try {
-                    if (m.isConnected()) m.subscribe("$base/#")
+                    peerRef.set(
+                        hashMapOf<String, Any>(
+                            "clientId" to clientId,
+                            "uid" to uid,
+                            "name" to safeDisplayName,
+                            "online" to true,
+                            "lastSeenMs" to System.currentTimeMillis(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
                 } catch (_: Throwable) {
                 }
             }
-            publishChatLog()
-            sendEvent("syncreq")
         }
     }
 
-    private fun handle(payload: String, retained: Boolean = false) {
-        val o = try {
-            JSONObject(payload)
-        } catch (_: Throwable) {
-            return
-        }
-        val type = o.optString("type")
-        val from = o.optString("from")
-        if (from.isBlank() || from == clientId) return
+    fun stop() {
+        if (!running) return
+        running = false
+        roomReady = false
+        presenceJob?.cancel()
+        presenceJob = null
+        roomListener?.remove()
+        roomListener = null
+        peersListener?.remove()
+        peersListener = null
+        messagesListener?.remove()
+        messagesListener = null
 
-        val ts = o.optLong("ts", System.currentTimeMillis())
-
-        if (retained && type == "presence" &&
-            System.currentTimeMillis() - ts > 60_000L
-        ) return
-
-        val name = o.optString("name", "Guest")
-
-        if (retained && (type == "state" || type == "queue") &&
-            System.currentTimeMillis() - ts > 12L * 60L * 60L * 1000L
-        ) return
-
-        touchPeer(from, name)
-
-        if (type != "presence" && type != "chatlog" && type != "queue") {
-            val key = type + "|" + from + "|" + ts + "|" +
-                o.optString("id") + "|" + o.optString("emoji") + "|" +
-                o.optString("text") + "|" + o.optString("vid") + "|" +
-                o.optDouble("t") + "|" + o.optBoolean("playing")
-            synchronized(seen) {
-                if (!seen.add(key)) return
-                if (seen.size > 900) {
-                    val it = seen.iterator()
-                    if (it.hasNext()) {
-                        it.next()
-                        it.remove()
-                    }
-                }
-            }
-        }
-
-        when (type) {
-            "presence" -> {
-                val online = o.optBoolean("online", true)
-                // Only LIVE presence counts as online. Retained presence is
-                // replayed from old sessions and must not create fake peers.
-                synchronized(peers) {
-                    if (online && !retained) {
-                        peers[from] = Peer(from, name, System.currentTimeMillis())
-                    } else if (!online) {
-                        peers.remove(from)
-                    }
-                }
-                emitPeers()
-            }
-
-            "join", "ping", "syncreq" -> {
-                synchronized(peers) {
-                    peers[from] = Peer(from, name, System.currentTimeMillis())
-                }
-                emitPeers()
-                if (type == "join") {
-                    netExec.execute {
-                        if (!running) return@execute
-                        publishPresence(true)
-                        sendEvent("ping", JSONObject().put("name", displayName))
-                    }
-                }
-                if (type != "ping") {
-                    netExec.execute {
-                        if (!running) return@execute
-                        publishRetainedState()
-                        publishRetainedQueue()
-                        publishChatLog()
-                    }
-                    main.post { onPeerJoined(from) }
-                }
-            }
-
-            "chat" -> handleIncomingChat(o)
-
-            "react" -> {
-                if (retained) return
-                val emoji = o.optString("emoji").trim()
-                if (emoji.isNotBlank()) {
-                    val id = o.optString("id").ifBlank { "$from-$ts-$emoji" }
-                    main.post { onReaction(ReactionEvent(id, emoji, name, false, ts)) }
-                }
-            }
-
-            "chatlog" -> {
-                val arr = o.optJSONArray("messages") ?: return
-                for (i in 0 until arr.length()) {
-                    val m = arr.optJSONObject(i) ?: continue
-                    handleIncomingChat(m)
-                }
-            }
-
-            "load" -> {
-                val vid = o.optString("vid")
-                if (vid.isNotBlank()) {
-                    main.post { onPlayer(PlayerCmd.Load(vid, from)) }
-                }
-            }
-
-            "play" -> main.post { onPlayer(PlayerCmd.Play(o.optDouble("t", 0.0), ts, from)) }
-            "pause" -> main.post { onPlayer(PlayerCmd.Pause(o.optDouble("t", 0.0), ts, from)) }
-            "seek" -> main.post { onPlayer(PlayerCmd.Seek(o.optDouble("t", 0.0), ts, from)) }
-
-            "previous" -> {
-                val vid = o.optString("vid")
-                if (vid.isNotBlank()) {
-                    main.post { onPlayer(PlayerCmd.Previous(vid, from)) }
-                }
-            }
-
-            "next" -> {
-                val vid = o.optString("vid")
-                if (vid.isNotBlank()) {
-                    main.post { onPlayer(PlayerCmd.Next(vid, from)) }
-                }
-            }
-
-            "queue" -> {
-                val arr = o.optJSONArray("items") ?: return
-                val list = ArrayList<String>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i).trim()
-                    if (v.isNotBlank() && !list.contains(v)) list.add(v)
-                }
-                currentQueue = list
-                main.post { onQueue(list) }
-            }
-
-            "state" -> {
-                val vid = o.optString("vid")
-                if (vid.isNotBlank()) {
-                    main.post {
-                        onPlayer(
-                            PlayerCmd.Sync(
-                                videoId = vid,
-                                t = o.optDouble("t", 0.0),
-                                playing = o.optBoolean("playing", false),
-                                ts = ts,
-                                by = from,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun buildEvent(type: String, extra: JSONObject = JSONObject()): JSONObject {
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", type)
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("ts", System.currentTimeMillis())
-        val keys = extra.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            o.put(k, extra.get(k))
-        }
-        return o
-    }
-
-    private fun sendEvent(type: String, extra: JSONObject = JSONObject()) {
-        publishEvent(buildEvent(type, extra))
-    }
-
-    private fun publishEvent(o: JSONObject) {
-        val payload = o.toString()
-        if (!publish(evTopic, payload, false)) {
-            synchronized(outbox) {
-                if (outbox.size >= 120) outbox.removeFirst()
-                outbox.addLast(OutEvent(evTopic, payload, false, System.currentTimeMillis()))
-            }
-        }
-    }
-
-    private fun publishRetainedState() {
-        val vid = currentVid
-        if (vid.isBlank()) return
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", "state")
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("vid", vid)
-        o.put("t", lastT)
-        o.put("playing", lastPlaying)
-        o.put("ts", System.currentTimeMillis())
-        publish(stateTopic, o.toString(), true)
-    }
-
-    private fun publishRetainedQueue() {
-        val arr = JSONArray()
-        for (vid in currentQueue) arr.put(vid)
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", "queue")
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("items", arr)
-        o.put("ts", System.currentTimeMillis())
-        publish(queueTopic, o.toString(), true)
-    }
-
-    private fun rememberChat(o: JSONObject) {
-        val id = o.optString("id")
-        if (id.isBlank()) return
-        synchronized(chatLog) {
-            chatLog[id] = o
-            while (chatLog.size > 40) {
-                val first = chatLog.keys.firstOrNull() ?: break
-                chatLog.remove(first)
-            }
-        }
-    }
-
-    private fun publishChatLog() {
-        val arr = JSONArray()
-        synchronized(chatLog) {
-            for (v in chatLog.values) arr.put(v)
-        }
-        if (arr.length() == 0) return
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", "chatlog")
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("ts", System.currentTimeMillis())
-        o.put("messages", arr)
-        publish(chatLogTopic, o.toString(), true)
-    }
-
-    private fun handleIncomingChat(o: JSONObject) {
-        val from = o.optString("from")
-        if (from.isBlank() || from == clientId) return
-        val text = o.optString("text")
-        if (text.isBlank()) return
-        val ts = o.optLong("ts", System.currentTimeMillis())
-        val id = o.optString("id").ifBlank { "$from-$ts" }
-        synchronized(chatIds) {
-            if (!chatIds.add(id)) return
-            if (chatIds.size > 1000) chatIds.clear()
-        }
-        rememberChat(o)
-        val msg = ChatMsg(id, o.optString("name", "Guest"), text, ts, false)
-        main.post { onChat(msg) }
-    }
-
-    private fun flushOutbox() {
-        synchronized(outbox) {
-            val now = System.currentTimeMillis()
-            while (true) {
-                val first = outbox.peekFirst() ?: break
-                if (now - first.at > 30_000L) outbox.removeFirst() else break
-            }
-            while (true) {
-                val e = outbox.peekFirst() ?: break
-                if (!publish(e.topic, e.payload, e.retain)) return
-                outbox.removeFirst()
-            }
-        }
-    }
-
-    private fun publish(topic: String, payload: String, retain: Boolean): Boolean {
-        var ok = false
-        for (m in mqtts) {
-            if (!m.isConnected()) continue
+        val ref = peerRef
+        CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (m.publish(topic, payload, retain)) ok = true
+                ref.delete().await()
             } catch (_: Throwable) {
             }
         }
-        return ok
+        scope.cancel()
     }
 
-    private fun publishPresence(online: Boolean) {
-        val o = JSONObject()
-        o.put("v", 1)
-        o.put("type", "presence")
-        o.put("from", clientId)
-        o.put("name", displayName)
-        o.put("online", online)
-        o.put("ts", System.currentTimeMillis())
-        val payload = o.toString()
-        for (m in mqtts) {
-            try {
-                if (m.isConnected()) m.publish(presenceTopic, payload, true)
-            } catch (_: Throwable) {
-            }
-        }
-
-        if (online) {
-            synchronized(peers) {
-                peers[clientId] = Peer(clientId, displayName, System.currentTimeMillis())
-            }
-            emitPeers()
-        }
+    private fun postMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
-    private fun touchPeer(from: String, name: String) {
-        synchronized(peers) {
-            peers[from] = Peer(from, name, System.currentTimeMillis())
+    private fun logFirestoreError(
+        error: Throwable,
+        operationType: FirestoreOperationType,
+        path: String?,
+    ) {
+        val user = auth.currentUser
+        val providers = JSONArray()
+        user?.providerData?.forEach { p ->
+            providers.put(
+                JSONObject().apply {
+                    put("providerId", p.providerId)
+                    put("email", p.email)
+                },
+            )
         }
-        emitPeers()
-    }
-
-    private fun prune() {
-        val cutoff = System.currentTimeMillis() - 20_000L
-        synchronized(peers) {
-            val it = peers.entries.iterator()
-            while (it.hasNext()) {
-                val e = it.next()
-                if (e.key != clientId && e.value.lastSeen < cutoff) it.remove()
-            }
+        val errInfo = JSONObject().apply {
+            put("error", error.message ?: error.toString())
+            put("operationType", operationType.wire)
+            put("path", path)
+            put(
+                "authInfo",
+                JSONObject().apply {
+                    put("userId", user?.uid)
+                    put("email", user?.email)
+                    put("emailVerified", user?.isEmailVerified)
+                    put("isAnonymous", user?.isAnonymous)
+                    put("tenantId", user?.tenantId)
+                    put("providerInfo", providers)
+                },
+            )
         }
-        emitPeers()
-    }
-
-    private fun emitPeers() {
-        val snapshot = synchronized(peers) { peers.values.toList() }
-            .sortedWith(compareBy({ it.id != clientId }, { it.name.lowercase() }))
-        main.post { onPeers(snapshot) }
+        Log.e(TAG, "Firestore Error: $errInfo")
     }
 }

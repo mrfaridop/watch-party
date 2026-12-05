@@ -1,7 +1,7 @@
 package com.watchparty.app
 
+import android.app.Activity
 import android.app.Application
-import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,7 +11,7 @@ import java.util.UUID
 
 sealed interface Screen {
     object Home : Screen
-    data class Room(val code: String, val name: String) : Screen
+    data class Room(val code: String, val name: String, val title: String = "Watch Party") : Screen
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -49,6 +49,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
 
+    private val googleSync = GoogleSyncManager(app.applicationContext)
+    val googleAccount: StateFlow<GoogleAccountState> = googleSync.account
+    val savedFriends: StateFlow<List<SavedFriendPair>> = googleSync.friends
+
     private var client: RoomClient? = null
 
     // Per-launch identity. Deliberately NOT persisted: if two copies of the app
@@ -56,27 +60,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // every message from one copy is dropped as "from myself". A fresh id per
     // launch also avoids stale MQTT session takeovers after a crash.
     val clientId: String = UUID.randomUUID().toString()
-
-    // Persistent device ID (like DuoCall). Uses the real Android ID
-    // (Settings.Secure.ANDROID_ID) so it's the same across reinstalls on the
-    // same device — no permissions needed. Shown on the home screen so a friend
-    // can join by entering this ID instead of a room code.
-    private val deviceIdKey = "deviceId"
-    private val _deviceId: String = {
-        val stored = prefs.getString(deviceIdKey, null)
-        if (stored != null && stored.isNotBlank()) stored
-        else {
-            val androidId = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID)
-            val id = if (androidId != null && androidId.isNotBlank() && androidId != "0000000000000000") {
-                androidId.uppercase()
-            } else {
-                (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("")
-            }
-            prefs.edit().putString(deviceIdKey, id).apply()
-            id
-        }
-    }()
-    val deviceId: String = _deviceId
 
     // De-duplicate chat by stable message id so retained catch-up + live copies
     // never show the same message twice.
@@ -96,13 +79,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putString("name", value).apply()
         }
 
-    fun createRoom(name: String): String {
-        val code = generateCode()
-        joinRoom(code, name)
-        return code
-    }
+    fun joinRoom(
+        code: String,
+        name: String,
+        memberEmails: List<String>,
+        title: String = "Watch Party",
+    ) {
+        val firestore = googleSync.firestore
+        val firebaseAuth = googleSync.firebaseAuth
+        if (firestore == null || firebaseAuth == null) return
 
-    fun joinRoom(code: String, name: String) {
         val cleanCode = code.trim().uppercase()
         val cleanName = name.trim().ifBlank { "Guest" }
         savedName = cleanName
@@ -119,7 +105,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _links.value = 0
 
         val c = RoomClient(
+            firestore = firestore,
+            auth = firebaseAuth,
             roomCode = cleanCode,
+            memberEmails = memberEmails,
             clientId = clientId,
             displayName = cleanName,
             onPeers = { _peers.value = it },
@@ -151,13 +140,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client = c
         c.start()
 
-        _screen.value = Screen.Room(cleanCode, cleanName)
+        _screen.value = Screen.Room(cleanCode, cleanName, title.ifBlank { "Watch Party" })
     }
 
-    /** Join using a friend's device ID (treated as the room code). */
-    fun joinByDeviceId(deviceId: String, name: String) {
-        val cleanCode = deviceId.trim().uppercase().filter { it.isLetterOrDigit() }
-        if (cleanCode.isNotBlank()) joinRoom(cleanCode, name)
+    /** Optional Google Sign-In flow (auto-fills display name if currently empty). */
+    fun signInWithGoogle(activity: Activity, onSignedInName: (String) -> Unit = {}) {
+        googleSync.signInWithGoogle(activity) { googleName ->
+            if (savedName.isBlank()) {
+                savedName = googleName
+            }
+            onSignedInName(googleName)
+        }
+    }
+
+    fun signOutGoogle(activity: Activity? = null) {
+        googleSync.signOut(activity)
+    }
+
+    fun addGoogleFriend(email: String, label: String = "", onDone: (String?) -> Unit = {}) {
+        googleSync.addFriend(email, label, onDone)
+    }
+
+    fun removeGoogleFriend(friendId: String) {
+        googleSync.removeFriend(friendId)
+    }
+
+    fun clearGoogleError() {
+        googleSync.clearError()
+    }
+
+    /** 1-tap sync room for two devices signed into the same Google account. */
+    fun joinGoogleSelfRoom(name: String) {
+        val acc = googleAccount.value
+        if (!acc.signedIn || acc.selfRoomCode.isBlank() || acc.email.isBlank()) return
+        val effectiveName = name.trim().ifBlank { acc.displayName.ifBlank { "Guest" } }
+        joinRoom(
+            code = acc.selfRoomCode,
+            name = effectiveName,
+            memberEmails = listOf(acc.email),
+            title = "Watch Party",
+        )
+    }
+
+    /** 1-tap shared private room for two friends signed into their own Google accounts. */
+    fun joinGoogleFriendRoom(friend: SavedFriendPair, name: String) {
+        val acc = googleAccount.value
+        if (!acc.signedIn || acc.email.isBlank()) return
+        val effectiveName = name.trim().ifBlank { acc.displayName.ifBlank { "Guest" } }
+        val members = listOf(acc.email, friend.friendEmail).sorted()
+        joinRoom(
+            code = friend.roomCode,
+            name = effectiveName,
+            memberEmails = members,
+            title = friend.friendLabel.ifBlank { "Watch Party" },
+        )
     }
 
     fun leaveRoom() {
@@ -316,11 +352,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         stopClient()
+        googleSync.close()
         super.onCleared()
-    }
-
-    private fun generateCode(): String {
-        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        return (1..6).map { alphabet.random() }.joinToString("")
     }
 }

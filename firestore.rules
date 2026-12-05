@@ -1,0 +1,414 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Security Primitives ---------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 5 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isRoomMember(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId))
+        && myEmail() in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberEmails;
+    }
+
+    // ---- Validation Blueprints --------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && data.email == myEmail()
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendPair(data) {
+      return data.keys().hasAll(['ownerUid', 'friendEmail', 'friendLabel', 'roomCode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'friendEmail', 'friendLabel', 'roomCode', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && isValidEmail(data.friendEmail)
+        && data.friendLabel is string
+        && data.friendLabel.size() >= 1
+        && data.friendLabel.size() <= 48
+        && data.roomCode is string
+        && data.roomCode.size() == 12
+        && data.roomCode.matches('^[A-Z2-9]{12}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPairInvite(data) {
+      return data.keys().hasAll(['roomCode', 'memberEmails', 'createdByUid', 'createdByEmail', 'createdByName', 'otherEmail', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['roomCode', 'memberEmails', 'createdByUid', 'createdByEmail', 'createdByName', 'otherEmail', 'createdAt', 'updatedAt'])
+        && data.roomCode is string
+        && data.roomCode.size() == 12
+        && data.roomCode.matches('^[A-Z2-9]{12}$')
+        && data.memberEmails is list
+        && data.memberEmails.size() == 2
+        && isValidEmail(data.memberEmails[0])
+        && isValidEmail(data.memberEmails[1])
+        && data.memberEmails[0] != data.memberEmails[1]
+        && isValidId(data.createdByUid)
+        && data.createdByUid == request.auth.uid
+        && isValidEmail(data.createdByEmail)
+        && data.createdByEmail == myEmail()
+        && isValidEmail(data.otherEmail)
+        && data.otherEmail != data.createdByEmail
+        && data.createdByEmail in data.memberEmails
+        && data.otherEmail in data.memberEmails
+        && data.createdByName is string
+        && data.createdByName.size() >= 1
+        && data.createdByName.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMemberEmails(listVal) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 2
+        && isValidEmail(listVal[0])
+        && (listVal.size() == 1 || (isValidEmail(listVal[1]) && listVal[0] != listVal[1]));
+    }
+
+    function isValidRoomQueue(listVal) {
+      return listVal is list
+        && listVal.size() <= 50
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 32));
+    }
+
+    function isValidRoomState(data) {
+      return data.keys().hasAll([
+          'roomCode', 'memberEmails', 'videoId', 'playing', 'position',
+          'action', 'actionSeq', 'actionBy', 'actionAt', 'queue',
+          'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'memberEmails', 'videoId', 'playing', 'position',
+          'action', 'actionSeq', 'actionBy', 'actionAt', 'queue',
+          'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.roomCode is string
+        && data.roomCode.size() == 12
+        && data.roomCode.matches('^[A-Z2-9]{12}$')
+        && isValidRoomMemberEmails(data.memberEmails)
+        && data.videoId is string
+        && data.videoId.size() <= 32
+        && data.playing is bool
+        && (data.position is int || data.position is float)
+        && data.position >= 0
+        && data.action is string
+        && data.action in ['init', 'load', 'play', 'pause', 'seek', 'prev', 'next', 'sync']
+        && data.actionSeq is int
+        && data.actionBy is string
+        && data.actionBy.size() >= 1
+        && data.actionBy.size() <= 128
+        && data.actionAt is int
+        && isValidRoomQueue(data.queue)
+        && data.lastReactionId is string
+        && data.lastReactionId.size() <= 64
+        && data.lastReactionEmoji is string
+        && data.lastReactionEmoji.size() <= 16
+        && data.lastReactionName is string
+        && data.lastReactionName.size() <= 48
+        && data.lastReactionBy is string
+        && data.lastReactionBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomPeer(data) {
+      return data.keys().hasAll(['clientId', 'uid', 'name', 'online', 'lastSeenMs', 'updatedAt'])
+        && data.keys().hasOnly(['clientId', 'uid', 'name', 'online', 'lastSeenMs', 'updatedAt'])
+        && isValidId(data.clientId)
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 48
+        && data.online is bool
+        && data.lastSeenMs is int
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMessage(data) {
+      return data.keys().hasAll(['id', 'senderUid', 'senderClientId', 'name', 'text', 'ts', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderUid', 'senderClientId', 'name', 'text', 'ts', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && isValidId(data.senderClientId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 48
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 500
+        && data.ts is int
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Private User Profiles (/users/{userId}) --------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId);
+
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId);
+
+      match /friends/{friendId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(friendId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow list: if isSignedIn()
+          && isOwner(userId)
+          && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(friendId)
+          && isVerifiedUser()
+          && isValidFriendPair(incoming())
+          && isOwner(userId)
+          && incoming().ownerUid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(friendId)
+          && isVerifiedUser()
+          && isValidFriendPair(incoming())
+          && isOwner(userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().friendEmail == existing().friendEmail
+          && incoming().roomCode == existing().roomCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['friendLabel', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(friendId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+    }
+
+    // ---- Shared 2-Member Google Pairings (/pairInvites/{pairId}) ----------
+    match /pairInvites/{pairId} {
+      allow get: if isSignedIn()
+        && isValidId(pairId)
+        && isVerifiedUser()
+        && myEmail() in resource.data.memberEmails;
+
+      allow list: if isSignedIn()
+        && isVerifiedUser()
+        && myEmail() in resource.data.memberEmails;
+
+      allow create: if isSignedIn()
+        && isValidId(pairId)
+        && isVerifiedUser()
+        && isValidPairInvite(incoming())
+        && incoming().roomCode == pairId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(pairId)
+        && isVerifiedUser()
+        && myEmail() in resource.data.memberEmails;
+    }
+
+    // ---- Private Real-Time Watch Party Rooms (/rooms/{roomId}) ------------
+    match /rooms/{roomId} {
+      allow get: if isSignedIn()
+        && isValidId(roomId)
+        && isVerifiedUser()
+        && myEmail() in resource.data.memberEmails;
+
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(roomId)
+        && isVerifiedUser()
+        && isValidRoomState(incoming())
+        && incoming().roomCode == roomId
+        && myEmail() in incoming().memberEmails
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(roomId)
+        && isVerifiedUser()
+        && isValidRoomState(incoming())
+        && myEmail() in existing().memberEmails
+        && incoming().roomCode == existing().roomCode
+        && incoming().memberEmails == existing().memberEmails
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Playback sync (load / play / pause / seek / prev / next / sync)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'videoId', 'playing', 'position', 'action', 'actionSeq', 'actionBy', 'actionAt', 'updatedAt'
+          ]) ||
+          // Action: Queue update
+          incoming().diff(existing()).affectedKeys().hasOnly(['queue', 'updatedAt']) ||
+          // Action: Playback + Queue atomic update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'videoId', 'playing', 'position', 'action', 'actionSeq', 'actionBy', 'actionAt', 'queue', 'updatedAt'
+          ]) ||
+          // Action: Emoji reaction
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy', 'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+
+      // ---- Room Presence (/rooms/{roomId}/peers/{peerId}) -----------------
+      match /peers/{peerId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(peerId)
+          && isVerifiedUser()
+          && isRoomMember(roomId);
+
+        allow list: if isSignedIn()
+          && isVerifiedUser()
+          && isRoomMember(roomId);
+
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(peerId)
+          && isVerifiedUser()
+          && isValidRoomPeer(incoming())
+          && incoming().clientId == peerId
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId);
+
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(peerId)
+          && isVerifiedUser()
+          && isValidRoomPeer(incoming())
+          && existing().uid == request.auth.uid
+          && incoming().clientId == existing().clientId
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'online', 'lastSeenMs', 'updatedAt'])
+          && isRoomMember(roomId);
+
+        allow delete: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(peerId)
+          && isVerifiedUser()
+          && existing().uid == request.auth.uid
+          && isRoomMember(roomId);
+      }
+
+      // ---- Room Chat (/rooms/{roomId}/messages/{messageId}) ---------------
+      match /messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && isVerifiedUser()
+          && isRoomMember(roomId);
+
+        allow list: if isSignedIn()
+          && isVerifiedUser()
+          && isRoomMember(roomId);
+
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && isVerifiedUser()
+          && isValidRoomMessage(incoming())
+          && incoming().id == messageId
+          && incoming().createdAt == request.time
+          && isRoomMember(roomId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

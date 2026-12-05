@@ -38,7 +38,11 @@ import org.json.JSONTokener
 @OptIn(UnstableApi::class)
 class ExoYoutubePlayer(context: Context) {
 
-    private val ctx = context.applicationContext
+    // Keep Activity/UI context for Views (PlayerView, FrameLayout, WebView) so
+    // OEM ROMs (MIUI/HyperOS, Android 14+) never fail inflating Views with an
+    // ApplicationContext. Use applicationContext only for non-UI ExoPlayer/DataSource.
+    private val uiCtx = context
+    private val appCtx = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -46,45 +50,58 @@ class ExoYoutubePlayer(context: Context) {
     var onStatus: ((String) -> Unit)? = null
 
     @Volatile
-    var onMeta: ((title: String, author: String) -> Unit)? = null
-
-    @Volatile
     var onVideoEnded: (() -> Unit)? = null
 
-    private val playerView = PlayerView(ctx).apply {
-        layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        useController = false
-    }
+    private val root = FrameLayout(uiCtx)
 
-    private val root = FrameLayout(ctx).apply {
-        addView(
-            playerView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+    private val playerView: PlayerView? = try {
+        PlayerView(uiCtx).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
-        )
+            useController = false
+            root.addView(
+                this,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+    } catch (_: Throwable) {
+        null
     }
 
-    private val player: ExoPlayer = ExoPlayer.Builder(ctx).build().apply {
-        setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            true,
-        )
-        setHandleAudioBecomingNoisy(true)
-        setWakeMode(C.WAKE_MODE_NETWORK)
-        repeatMode = Player.REPEAT_MODE_OFF
-        playerView.player = this
+    private val player: ExoPlayer? = try {
+        ExoPlayer.Builder(appCtx).build().apply {
+            try {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    true,
+                )
+            } catch (_: Throwable) {
+            }
+            try {
+                setHandleAudioBecomingNoisy(true)
+            } catch (_: Throwable) {
+            }
+            try {
+                setWakeMode(C.WAKE_MODE_NETWORK)
+            } catch (_: Throwable) {
+            }
+            repeatMode = Player.REPEAT_MODE_OFF
+            playerView?.player = this
+        }
+    } catch (_: Throwable) {
+        null
     }
 
     private val dataSourceFactory: DefaultDataSource.Factory = DefaultDataSource.Factory(
-        ctx,
+        appCtx,
         DefaultHttpDataSource.Factory()
             .setUserAgent(
                 "com.google.android.youtube/20.10.38 (Linux; U; Android 13) gzip"
@@ -129,13 +146,14 @@ class ExoYoutubePlayer(context: Context) {
     private var fbWatchdogRunnable: Runnable? = null
 
     init {
-        player.addListener(object : Player.Listener {
+        player?.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val vid = currentVideoId
                 if (vid.isBlank()) return
+                val p = player ?: return
                 YoutubeResolver.invalidateCache(vid)
-                retrySeekMs = if (player.currentPosition > 0) player.currentPosition else retrySeekMs
-                resumeAfterRetry = player.playWhenReady || player.isPlaying
+                retrySeekMs = if (p.currentPosition > 0) p.currentPosition else retrySeekMs
+                resumeAfterRetry = p.playWhenReady || p.isPlaying
                 if (errorRetries < 5) {
                     errorRetries++
                     val nextAttempt = errorRetries
@@ -195,14 +213,21 @@ class ExoYoutubePlayer(context: Context) {
             pendingAction = null
             destroyFallback()
         }
+        val p = player
+        val pv = playerView
+        if (p == null || pv == null) {
+            pendingTarget = videoId
+            activateFallback(videoId)
+            return
+        }
         val gen = ++resolveGen
         resolving = true
         pendingTarget = videoId
         mediaReady = false
         onStatus?.invoke("Video load ho rahi hai…")
-        playerView.player = player
-        player.stop()
-        player.clearMediaItems()
+        pv.player = p
+        p.stop()
+        p.clearMediaItems()
         scope.launch { doResolve(videoId, attempt, useCache, gen) }
     }
 
@@ -234,19 +259,20 @@ class ExoYoutubePlayer(context: Context) {
             if (streams != null) {
                 withContext(Dispatchers.Main) {
                     if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                    val p = player
+                    if (p == null) {
+                        activateFallback(videoId)
+                        return@withContext
+                    }
                     try {
                         val source = buildSource(streams)
                         mediaReady = true
-                        player.setMediaSource(source)
-                        player.prepare()
-                        if (retrySeekMs > 0) player.seekTo(retrySeekMs)
-                        if (resumeAfterRetry) player.playWhenReady = true
+                        p.setMediaSource(source)
+                        p.prepare()
+                        if (retrySeekMs > 0) p.seekTo(retrySeekMs)
+                        if (resumeAfterRetry) p.playWhenReady = true
                         applyPending()
                         onStatus?.invoke("")
-                        // Notify title/author
-                        val title = streams.title?.ifBlank { "YouTube Video" } ?: "YouTube Video"
-                        val author = streams.author?.ifBlank { "Unknown" } ?: "Unknown"
-                        onMeta?.invoke(title, author)
                     } catch (_: Throwable) {
                         YoutubeResolver.invalidateCache(videoId)
                         errorRetries++
@@ -315,13 +341,13 @@ class ExoYoutubePlayer(context: Context) {
         fbEndedFired = false
         fbPending = null
         fbAppliedOnce = false
-        try { player.stop() } catch (_: Throwable) {}
-        try { playerView.visibility = View.GONE } catch (_: Throwable) {}
+        try { player?.stop() } catch (_: Throwable) {}
+        try { playerView?.visibility = View.GONE } catch (_: Throwable) {}
 
         removeWebView()
 
         try {
-            val w = WebView(ctx)
+            val w = WebView(uiCtx)
             w.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -516,7 +542,7 @@ class ExoYoutubePlayer(context: Context) {
         fbPending = null
         fbAppliedOnce = false
         removeWebView()
-        try { playerView.visibility = View.VISIBLE } catch (_: Throwable) {}
+        try { playerView?.visibility = View.VISIBLE } catch (_: Throwable) {}
     }
 
     // -----------------------------------------------------------------------
@@ -560,22 +586,23 @@ class ExoYoutubePlayer(context: Context) {
             applyFallback(action)
             return
         }
+        val p = player ?: return
         val parts = action.split(":")
         val kind = parts[0]
         val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
         when (kind) {
             "play" -> {
-                player.seekTo(tMs)
-                player.playWhenReady = true
+                p.seekTo(tMs)
+                p.playWhenReady = true
                 resumeAfterRetry = true
             }
             "pause" -> {
-                player.seekTo(tMs)
-                player.playWhenReady = false
+                p.seekTo(tMs)
+                p.playWhenReady = false
                 resumeAfterRetry = false
             }
             "seek" -> {
-                player.seekTo(tMs)
+                p.seekTo(tMs)
             }
         }
     }
@@ -584,9 +611,11 @@ class ExoYoutubePlayer(context: Context) {
     fun pause(t: Double) { queue("pause:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
     fun seek(t: Double) { queue("seek:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
 
-    fun isReady(): Boolean =
-        if (fallbackActive) fbDuration > 0.0
-        else mediaReady && player.playbackState != Player.STATE_IDLE
+    fun isReady(): Boolean {
+        if (fallbackActive) return fbDuration > 0.0
+        val p = player ?: return false
+        return mediaReady && p.playbackState != Player.STATE_IDLE
+    }
 
     fun isBusy(): Boolean = resolving
 
@@ -596,7 +625,10 @@ class ExoYoutubePlayer(context: Context) {
             cb(fbTime, d, if (d <= 0.0) true else fbPaused)
             return
         }
-        val p = player
+        val p = player ?: run {
+            cb(0.0, 0.0, true)
+            return
+        }
         val position = p.currentPosition.toDouble() / 1000.0
         val duration = p.duration.toDouble() / 1000.0
         val paused = !p.playWhenReady || p.playbackState == Player.STATE_IDLE
@@ -607,7 +639,7 @@ class ExoYoutubePlayer(context: Context) {
         resolveGen++
         scope.cancel()
         destroyFallback()
-        playerView.player = null
-        player.release()
+        try { playerView?.player = null } catch (_: Throwable) {}
+        try { player?.release() } catch (_: Throwable) {}
     }
 }

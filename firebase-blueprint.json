@@ -1,0 +1,334 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated user profile for Watch Party.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google email address.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in Watch Party.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "FriendPair": {
+      "title": "FriendPair",
+      "description": "A saved Google friend entry with a deterministic shared private room code.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner of this friend entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "friendEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google email of the friend.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "friendLabel": {
+          "type": "string",
+          "description": "Short display label for the friend.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Deterministic 12-character private room code derived from both Google emails.",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^[A-Z2-9]{12}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the friend entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the friend entry was last updated."
+        }
+      },
+      "required": ["ownerUid", "friendEmail", "friendLabel", "roomCode", "createdAt", "updatedAt"]
+    },
+    "PairInvite": {
+      "title": "PairInvite",
+      "description": "Shared 2-person Google friend pairing so adding a friend on one phone automatically appears on the other phone.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Deterministic 12-character shared room code.",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^[A-Z2-9]{12}$"
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Exactly 2 sorted lowercase Google email addresses of the paired friends."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who created the pairing.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google email of the creator.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of the creator.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "otherEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google email of the invited friend.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pairing was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pairing was last updated."
+        }
+      },
+      "required": ["roomCode", "memberEmails", "createdByUid", "createdByEmail", "createdByName", "otherEmail", "createdAt", "updatedAt"]
+    },
+    "RoomState": {
+      "title": "RoomState",
+      "description": "Real-time synced playback, queue, and latest reaction state for a private Watch Party room.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^[A-Z2-9]{12}$"
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "1 or 2 normalized lowercase Google emails authorized to access this room."
+        },
+        "videoId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "position": {
+          "type": "number"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["init", "load", "play", "pause", "seek", "prev", "next", "sync"]
+        },
+        "actionSeq": {
+          "type": "integer"
+        },
+        "actionBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actionAt": {
+          "type": "integer"
+        },
+        "queue": {
+          "type": "array",
+          "description": "Bounded list (max 50) of queued YouTube video IDs."
+        },
+        "lastReactionId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastReactionEmoji": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "lastReactionName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "lastReactionBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomCode", "memberEmails", "videoId", "playing", "position", "action", "actionSeq", "actionBy", "actionAt", "queue", "lastReactionId", "lastReactionEmoji", "lastReactionName", "lastReactionBy", "createdAt", "updatedAt"]
+    },
+    "RoomPeer": {
+      "title": "RoomPeer",
+      "description": "Online presence entry for a connected device inside a Watch Party room.",
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "lastSeenMs": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["clientId", "uid", "name", "online", "lastSeenMs", "updatedAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "A chat message sent inside a private Watch Party room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderClientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "ts": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "senderUid", "senderClientId", "name", "text", "ts", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/friends/{friendId}": {
+      "schema": {
+        "$ref": "#/entities/FriendPair"
+      },
+      "description": "Private list of saved Google friends for 1-tap room sync."
+    },
+    "/pairInvites/{pairId}": {
+      "schema": {
+        "$ref": "#/entities/PairInvite"
+      },
+      "description": "Shared 2-member Google friend pairings visible only to the two paired verified emails."
+    },
+    "/rooms/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/RoomState"
+      },
+      "description": "Private real-time Watch Party room playback, queue, and reaction state."
+    },
+    "/rooms/{roomId}/peers/{peerId}": {
+      "schema": {
+        "$ref": "#/entities/RoomPeer"
+      },
+      "description": "Active device presence inside a private Watch Party room."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/RoomMessage"
+      },
+      "description": "Real-time chat messages inside a private Watch Party room."
+    }
+  }
+}

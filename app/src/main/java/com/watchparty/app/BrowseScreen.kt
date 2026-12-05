@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.graphics.Color as AndroidColor
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -68,6 +69,9 @@ fun BrowseScreen(onLoadVideo: (String) -> Unit, onAddToQueue: (String) -> Unit) 
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                         "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
             }
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
@@ -79,6 +83,10 @@ fun BrowseScreen(onLoadVideo: (String) -> Unit, onAddToQueue: (String) -> Unit) 
                     super.onPageFinished(view, url)
                     detected = url?.let { extractVideoId(it) }
                     canGoBack = view?.canGoBack() == true
+                    try {
+                        cookieManager.flush()
+                    } catch (_: Throwable) {
+                    }
                 }
 
                 override fun shouldOverrideUrlLoading(
