@@ -23,7 +23,16 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    val debugKs = rootProject.file("debug.keystore")
     signingConfigs {
+        if (debugKs.exists()) {
+            create("debugConfig") {
+                storeFile = debugKs
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         create("release") {
             if (keystoreProps.isNotEmpty()) {
                 storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
@@ -35,6 +44,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (debugKs.exists()) {
+                signingConfig = signingConfigs.getByName("debugConfig")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

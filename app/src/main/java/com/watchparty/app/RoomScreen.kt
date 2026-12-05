@@ -5,12 +5,16 @@ import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,10 +57,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,8 +72,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -78,10 +88,25 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.random.Random
+
+private val REACTION_EMOJIS = listOf("❤️", "😂", "🔥", "👏", "😮")
+
+private data class FloatingReaction(
+    val id: String,
+    val emoji: String,
+    val sender: String,
+    val mine: Boolean,
+    val xFraction: Float,
+    val swaySign: Float,
+)
 
 fun extractVideoId(input: String): String? {
     val s = input.trim()
@@ -105,6 +130,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     val messages by vm.messages.collectAsState()
     val connection by vm.connection.collectAsState()
     val currentVideoId by vm.currentVideoId.collectAsState()
+    val videoQueue by vm.videoQueue.collectAsState()
+    val videoHistory by vm.videoHistory.collectAsState()
     val links by vm.links.collectAsState()
 
     val context = LocalContext.current
@@ -141,6 +168,7 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     var seekValue by remember { mutableFloatStateOf(0f) }
     var urlInput by remember { mutableStateOf("") }
     var chatInput by remember { mutableStateOf("") }
+    val floatingReactions = remember { mutableStateListOf<FloatingReaction>() }
     var lastT by remember { mutableDoubleStateOf(0.0) }
     var lastPaused by remember { mutableStateOf(true) }
     var refT by remember { mutableDoubleStateOf(0.0) }
@@ -149,46 +177,6 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
     var intendedPlaying by remember { mutableStateOf(false) }
     var pendingSince by remember { mutableLongStateOf(0L) }
     var loadedVideoId by remember { mutableStateOf("") }
-    player.onVideoEnded = {
-        showReplay = true
-        // Auto-play next from queue if available
-        val next = vm.pollNextVideo()
-        if (next != null) {
-            loadedVideoId = next
-            position = 0.0
-            duration = 0.0
-            paused = true
-            intendedPlaying = false
-            lastPaused = true
-            lastT = 0.0
-            refT = 0.0
-            pendingSince = 0L
-            refPlaying = false
-            playerStatus = ""
-            suppressUntil = SystemClock.elapsedRealtime() + 1500
-            loadAt = SystemClock.elapsedRealtime()
-            player.load(next)
-            vm.loadVideo(next)
-            vm.sendPlay(0.0)
-            showReplay = false
-            vm.addSystemMessage("Next from queue: $next")
-        }
-    }
-
-    // Android freezes a backgrounded app (especially a cloned/dual app), so it
-    // can miss QoS-0 chat while the user is in the other copy. On resume, pull
-    // the retained video state and chat logs back from the broker.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-
-    var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
-
     var leaderId by remember { mutableStateOf("") }
     var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
 
@@ -209,6 +197,9 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         pendingSince = 0L
         refPlaying = false
         playerStatus = ""
+        videoTitle = ""
+        videoAuthor = ""
+        showReplay = false
         suppressUntil = nowMs() + 1500
         loadAt = nowMs() // new video just started loading
     }
@@ -228,6 +219,38 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             vm.addSystemMessage("You started playing the video")
         }
     }
+
+    fun startLocalPlayback(videoId: String) {
+        leaderId = vm.clientId
+        loadedVideoId = videoId
+        resetForLoad()
+        player.load(videoId)
+        doPlay(0.0, null)
+    }
+
+    player.onVideoEnded = {
+        showReplay = true
+        // Auto-play next from shared queue if available
+        val next = vm.playNextFromQueue()
+        if (next != null) {
+            startLocalPlayback(next)
+            vm.addSystemMessage("Next from queue: $next")
+        }
+    }
+
+    // Android freezes a backgrounded app (especially a cloned/dual app), so it
+    // can miss QoS-0 chat while the user is in the other copy. On resume, pull
+    // the retained video state and chat logs back from the broker.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
 
     fun doPause(t: Double, fromId: String?) {
         suppressUntil = nowMs() + 1500
@@ -266,12 +289,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         vm.sendSeek(t)
     }
 
-    LaunchedEffect(currentVideoId) {
-        if (currentVideoId.isNotBlank()) {
-            player.load(currentVideoId)
-            doPlay(0.0, vm.clientId)
-        }
-    }
+    // Note: Video loading is driven explicitly by local actions and incoming
+    // MQTT playerCmd events so we never double-load or override a paused sync.
 
     LaunchedEffect(player) {
         player.onStatus = { msg -> playerStatus = msg }
@@ -454,6 +473,25 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        vm.reactions.collect { ev ->
+            val item = FloatingReaction(
+                id = ev.id,
+                emoji = ev.emoji,
+                sender = if (ev.mine) "You" else ev.name,
+                mine = ev.mine,
+                xFraction = 0.14f + Random.nextFloat() * 0.72f,
+                swaySign = if (Random.nextBoolean()) 1f else -1f,
+            )
+            if (floatingReactions.size >= 18) floatingReactions.removeAt(0)
+            floatingReactions.add(item)
+            launch {
+                delay(2_200L)
+                floatingReactions.removeAll { it.id == item.id }
+            }
+        }
+    }
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
@@ -559,10 +597,8 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
             BrowseScreen(
                 onLoadVideo = { id ->
                     vm.loadVideo(id)
-                    leaderId = vm.clientId
-                    loadedVideoId = id
-                    resetForLoad()
-                    player.load(id)
+                    startLocalPlayback(id)
+                    vm.addSystemMessage("You loaded: $id")
                     tab = 1
                 },
                 onAddToQueue = { id ->
@@ -681,17 +717,16 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                             }
                         }
                         // Queue UI
-                        val queue = vm.videoQueue.value
-                        if (queue.isNotEmpty()) {
+                        if (videoQueue.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center,
+                                contentAlignment = Alignment.CenterStart,
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column {
                                     Text(
-                                        text = "Up next (${queue.size}):",
+                                        text = "Up next (${videoQueue.size}):",
                                         color = Wa.DarkMuted,
                                         fontSize = 11.sp,
                                         fontFamily = FontFamily.SansSerif,
@@ -699,14 +734,23 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                                     Spacer(Modifier.height(4.dp))
                                     Row(
                                         modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
                                             .padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        queue.take(5).forEachIndexed { index, vid ->
+                                        videoQueue.take(10).forEachIndexed { index, vid ->
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(Wa.DarkLine.copy(alpha = 0.6f))
+                                                    .clickable {
+                                                        vm.removeFromQueue(vid)
+                                                        vm.loadVideo(vid)
+                                                        startLocalPlayback(vid)
+                                                        vm.addSystemMessage("Playing from queue: $vid")
+                                                    }
                                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -723,6 +767,14 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                             }
                         }
                     }
+                }
+
+                // Live floating emoji reactions overlay
+                if (floatingReactions.isNotEmpty()) {
+                    FloatingReactionsOverlay(
+                        reactions = floatingReactions,
+                        modifier = Modifier.matchParentSize(),
+                    )
                 }
             }
 
@@ -745,20 +797,33 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 GradientButton(text = "Load", onClick = {
                     val id = extractVideoId(urlInput)
                     if (id != null) {
-                        vm.loadVideo(id); leaderId = vm.clientId; loadedVideoId = id; resetForLoad(); player.load(id); urlInput = ""
+                        vm.loadVideo(id)
+                        startLocalPlayback(id)
+                        vm.addSystemMessage("You loaded: $id")
+                        urlInput = ""
                     } else Toast.makeText(context, "Invalid YouTube link", Toast.LENGTH_SHORT).show()
                 }, enabled = true, height = 40.dp)
             }
 
-            // Controls: skip back, play/pause, skip forward, seek, time
+            // Controls: previous, skip back, play/pause, skip forward, next, seek, time
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { vm.sendPrevious(currentVideoId) }, enabled = currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) {
+                val canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty()
+                IconButton(
+                    onClick = {
+                        val prev = vm.playPreviousFromHistory()
+                        if (prev != null) {
+                            startLocalPlayback(prev)
+                            vm.addSystemMessage("Previous video: $prev")
+                        }
+                    },
+                    enabled = canPrev,
+                ) {
                     Text(
                         "⏮",
-                        color = if (currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
+                        color = if (canPrev) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -808,10 +873,20 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         fontFamily = FontFamily.SansSerif,
                     )
                 }
-                IconButton(onClick = { vm.sendNext(currentVideoId) }, enabled = currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) {
+                val canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty()
+                IconButton(
+                    onClick = {
+                        val next = vm.playNextFromQueue()
+                        if (next != null) {
+                            startLocalPlayback(next)
+                            vm.addSystemMessage("Next video: $next")
+                        }
+                    },
+                    enabled = canNext,
+                ) {
                     Text(
                         "⏭",
-                        color = if (currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
+                        color = if (canNext) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -884,6 +959,30 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         ) {
                             Text("Retry", color = Wa.DarkBg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
                         }
+                    }
+                }
+            }
+
+            // Live reactions bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                REACTION_EMOJIS.forEach { emoji ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(17.dp))
+                            .background(Wa.DarkCard)
+                            .border(1.dp, Wa.DarkLine, RoundedCornerShape(17.dp))
+                            .clickable { vm.sendReaction(emoji) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = emoji, fontSize = 17.sp)
                     }
                 }
             }
@@ -1014,6 +1113,77 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         tint = if (chatInput.isNotBlank()) Color.White else Wa.DarkMuted,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingReactionsOverlay(
+    reactions: List<FloatingReaction>,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+
+        reactions.forEach { reaction ->
+            key(reaction.id) {
+                val progress = remember { Animatable(0f) }
+                LaunchedEffect(reaction.id) {
+                    progress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 2000, easing = LinearEasing),
+                    )
+                }
+                val p = progress.value
+                val scale = when {
+                    p < 0.14f -> 0.55f + (p / 0.14f) * 0.65f
+                    p < 0.28f -> 1.2f - ((p - 0.14f) / 0.14f) * 0.2f
+                    else -> 1f
+                }
+                val alpha = when {
+                    p < 0.1f -> p / 0.1f
+                    p > 0.72f -> ((1f - p) / 0.28f).coerceIn(0f, 1f)
+                    else -> 1f
+                }
+                val swayPx = sin(p * PI * 2.0).toFloat() * 18f * reaction.swaySign
+                val startX = (widthPx * reaction.xFraction).coerceIn(24f, (widthPx - 64f).coerceAtLeast(24f))
+                val risePx = heightPx * 0.78f
+
+                Column(
+                    modifier = Modifier
+                        .offset(
+                            x = with(density) { startX.toDp() },
+                            y = with(density) { (heightPx - 52f).coerceAtLeast(0f).toDp() },
+                        )
+                        .graphicsLayer {
+                            translationX = swayPx
+                            translationY = -risePx * p
+                            scaleX = scale
+                            scaleY = scale
+                            this.alpha = alpha
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(text = reaction.emoji, fontSize = 28.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = reaction.sender.take(10),
+                            color = if (reaction.mine) Wa.Green else Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.SansSerif,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

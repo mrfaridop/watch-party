@@ -41,8 +41,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _videoQueue = MutableStateFlow(emptyList<String>())
     val videoQueue: StateFlow<List<String>> = _videoQueue.asStateFlow()
 
+    /** Previously played videos in this room for the Previous button. */
+    private val _videoHistory = MutableStateFlow(emptyList<String>())
+    val videoHistory: StateFlow<List<String>> = _videoHistory.asStateFlow()
+
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
 
     private var client: RoomClient? = null
 
@@ -108,6 +113,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _messages.value = emptyList()
         _peers.value = emptyList()
         _currentVideoId.value = ""
+        _videoQueue.value = emptyList()
+        _videoHistory.value = emptyList()
         _connection.value = "Connecting…"
         _links.value = 0
 
@@ -120,12 +127,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             onPlayer = { cmd ->
                 var out = cmd
                 when (cmd) {
-                    is PlayerCmd.Load -> _currentVideoId.value = cmd.videoId
+                    is PlayerCmd.Load -> switchCurrentVideo(cmd.videoId)
+                    is PlayerCmd.Previous -> switchCurrentVideo(cmd.videoId, recordHistory = false)
+                    is PlayerCmd.Next -> switchCurrentVideo(cmd.videoId)
                     is PlayerCmd.Sync -> {
                         val changed = cmd.videoId.isNotBlank() &&
                             cmd.videoId != _currentVideoId.value
                         if (changed) {
-                            _currentVideoId.value = cmd.videoId
+                            switchCurrentVideo(cmd.videoId)
                             out = cmd.copy(newVideo = true)
                         }
                     }
@@ -136,6 +145,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             onStatus = { _connection.value = it },
             onPeerJoined = { peerJoined.tryEmit(it) },
             onLinks = { _links.value = it },
+            onQueue = { _videoQueue.value = it },
+            onReaction = { reactions.tryEmit(it) },
         )
         client = c
         c.start()
@@ -157,12 +168,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _peers.value = emptyList()
         _messages.value = emptyList()
         _currentVideoId.value = ""
+        _videoQueue.value = emptyList()
+        _videoHistory.value = emptyList()
         _connection.value = "Offline"
         _links.value = 0
     }
 
     fun sendChat(text: String) {
         if (text.isNotBlank()) client?.sendChat(text)
+    }
+
+    fun sendReaction(emoji: String) {
+        if (emoji.isNotBlank()) client?.sendReaction(emoji)
     }
 
     private val lastSysAtByText = HashMap<String, Long>()
@@ -186,24 +203,70 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         addMessage(msg)
     }
 
+    private fun switchCurrentVideo(videoId: String, recordHistory: Boolean = true) {
+        if (videoId.isBlank()) return
+        val prev = _currentVideoId.value
+        if (recordHistory && prev.isNotBlank() && prev != videoId) {
+            _videoHistory.value = (_videoHistory.value + prev).takeLast(30)
+        }
+        _currentVideoId.value = videoId
+    }
+
     fun loadVideo(videoId: String) {
         if (videoId.isBlank()) return
-        _currentVideoId.value = videoId
+        switchCurrentVideo(videoId)
         client?.sendLoad(videoId)
     }
 
-    /** Add a video to the shared watch queue. */
+    /** Add a video to the shared watch queue and sync it to peers. */
     fun addToQueue(videoId: String) {
         if (videoId.isBlank()) return
-        _videoQueue.value = (_videoQueue.value + videoId).distinct()
+        val updated = (_videoQueue.value + videoId).distinct()
+        _videoQueue.value = updated
+        client?.sendQueue(updated)
     }
 
-    /** Poll the next video from the queue (returns null if empty). */
+    /** Remove a video from the shared watch queue and sync it to peers. */
+    fun removeFromQueue(videoId: String) {
+        val updated = _videoQueue.value.filterNot { it == videoId }
+        _videoQueue.value = updated
+        client?.sendQueue(updated)
+    }
+
+    /** Poll the next video from the queue (returns null if empty) and sync. */
     fun pollNextVideo(): String? {
         val current = _videoQueue.value
         if (current.isEmpty()) return null
-        _videoQueue.value = current.drop(1)
-        return current.first()
+        val next = current.first()
+        val remaining = current.drop(1)
+        _videoQueue.value = remaining
+        client?.sendQueue(remaining)
+        return next
+    }
+
+    /** Advance to the next queued video and notify peers. */
+    fun playNextFromQueue(): String? {
+        val next = pollNextVideo() ?: return null
+        switchCurrentVideo(next)
+        client?.sendNext(next)
+        return next
+    }
+
+    /** Go back to the previous video in room history and notify peers. */
+    fun playPreviousFromHistory(): String? {
+        val hist = _videoHistory.value
+        if (hist.isEmpty()) return null
+        val prev = hist.last()
+        val cur = _currentVideoId.value
+        _videoHistory.value = hist.dropLast(1)
+        if (cur.isNotBlank() && cur != prev) {
+            val updatedQueue = (listOf(cur) + _videoQueue.value).distinct()
+            _videoQueue.value = updatedQueue
+            client?.sendQueue(updatedQueue)
+        }
+        _currentVideoId.value = prev
+        client?.sendPrevious(prev)
+        return prev
     }
 
     fun sendPlay(t: Double) {

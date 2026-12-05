@@ -429,7 +429,7 @@ object YoutubeResolver {
             while (input.read(buf).also { n = it } != -1) {
                 out.write(buf, 0, n)
             }
-            out.toString(StandardCharsets.UTF_8)
+            String(out.toByteArray(), StandardCharsets.UTF_8)
         }
     }
 }

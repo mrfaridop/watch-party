@@ -22,6 +22,14 @@ data class ChatMsg(
     val mine: Boolean,
 )
 
+data class ReactionEvent(
+    val id: String,
+    val emoji: String,
+    val name: String,
+    val mine: Boolean,
+    val ts: Long,
+)
+
 sealed interface PlayerCmd {
     data class Load(val videoId: String, val by: String) : PlayerCmd
     data class Play(val t: Double, val ts: Long, val by: String) : PlayerCmd
@@ -56,11 +64,14 @@ class RoomClient(
     private val onStatus: (String) -> Unit,
     private val onPeerJoined: (String) -> Unit = {},
     private val onLinks: (Int) -> Unit = {},
+    private val onQueue: (List<String>) -> Unit = {},
+    private val onReaction: (ReactionEvent) -> Unit = {},
 ) {
     private val base = "watchparty/v1/${roomCode.uppercase()}"
     private val evTopic = "$base/ev"
     private val presenceTopic = "$base/p/$clientId"
     private val stateTopic = "$base/state"
+    private val queueTopic = "$base/queue"
     private val chatLogTopic = "$base/cl/$clientId"
 
     private val peers = LinkedHashMap<String, Peer>()
@@ -75,7 +86,10 @@ class RoomClient(
     private var lastT = 0.0
     @Volatile
     private var lastPlaying = false
+    @Volatile
+    private var currentQueue: List<String> = emptyList()
     private var chatSeq = 0
+    private var reactSeq = 0
 
     private val chatLog = LinkedHashMap<String, JSONObject>()
     private val chatIds = HashSet<String>()
@@ -247,6 +261,26 @@ class RoomClient(
         }
     }
 
+    fun sendReaction(emoji: String) {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return
+        val ts = System.currentTimeMillis()
+        val id = "$clientId-$ts-${reactSeq++}"
+        val o = JSONObject()
+        o.put("v", 1)
+        o.put("type", "react")
+        o.put("from", clientId)
+        o.put("name", displayName)
+        o.put("ts", ts)
+        o.put("emoji", clean)
+        o.put("id", id)
+        val local = ReactionEvent(id, clean, displayName, true, ts)
+        main.post { onReaction(local) }
+        netExec.execute {
+            if (running) publishEvent(o)
+        }
+    }
+
     fun sendLoad(videoId: String) {
         currentVid = videoId
         lastT = 0.0
@@ -293,10 +327,11 @@ class RoomClient(
         }
     }
 
-    /** Previous video in shared queue */
+    /** Previous video in shared queue/history */
     fun sendPrevious(videoId: String) {
+        currentVid = videoId
         lastT = 0.0
-        lastPlaying = false
+        lastPlaying = true
         netExec.execute {
             if (!running) return@execute
             sendEvent("previous", JSONObject().put("vid", videoId))
@@ -306,12 +341,25 @@ class RoomClient(
 
     /** Next video in shared queue */
     fun sendNext(videoId: String) {
+        currentVid = videoId
         lastT = 0.0
         lastPlaying = true
         netExec.execute {
             if (!running) return@execute
             sendEvent("next", JSONObject().put("vid", videoId))
             publishRetainedState()
+        }
+    }
+
+    /** Sync the shared watch queue across all peers in the room. */
+    fun sendQueue(items: List<String>) {
+        currentQueue = items
+        netExec.execute {
+            if (!running) return@execute
+            val arr = JSONArray()
+            for (vid in items) arr.put(vid)
+            sendEvent("queue", JSONObject().put("items", arr))
+            publishRetainedQueue()
         }
     }
 
@@ -377,14 +425,15 @@ class RoomClient(
 
         val name = o.optString("name", "Guest")
 
-        if (retained && type == "state" &&
+        if (retained && (type == "state" || type == "queue") &&
             System.currentTimeMillis() - ts > 12L * 60L * 60L * 1000L
         ) return
 
         touchPeer(from, name)
 
-        if (type != "presence" && type != "chatlog") {
+        if (type != "presence" && type != "chatlog" && type != "queue") {
             val key = type + "|" + from + "|" + ts + "|" +
+                o.optString("id") + "|" + o.optString("emoji") + "|" +
                 o.optString("text") + "|" + o.optString("vid") + "|" +
                 o.optDouble("t") + "|" + o.optBoolean("playing")
             synchronized(seen) {
@@ -430,6 +479,7 @@ class RoomClient(
                     netExec.execute {
                         if (!running) return@execute
                         publishRetainedState()
+                        publishRetainedQueue()
                         publishChatLog()
                     }
                     main.post { onPeerJoined(from) }
@@ -437,6 +487,15 @@ class RoomClient(
             }
 
             "chat" -> handleIncomingChat(o)
+
+            "react" -> {
+                if (retained) return
+                val emoji = o.optString("emoji").trim()
+                if (emoji.isNotBlank()) {
+                    val id = o.optString("id").ifBlank { "$from-$ts-$emoji" }
+                    main.post { onReaction(ReactionEvent(id, emoji, name, false, ts)) }
+                }
+            }
 
             "chatlog" -> {
                 val arr = o.optJSONArray("messages") ?: return
@@ -469,6 +528,17 @@ class RoomClient(
                 if (vid.isNotBlank()) {
                     main.post { onPlayer(PlayerCmd.Next(vid, from)) }
                 }
+            }
+
+            "queue" -> {
+                val arr = o.optJSONArray("items") ?: return
+                val list = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank() && !list.contains(v)) list.add(v)
+                }
+                currentQueue = list
+                main.post { onQueue(list) }
             }
 
             "state" -> {
@@ -532,6 +602,19 @@ class RoomClient(
         o.put("playing", lastPlaying)
         o.put("ts", System.currentTimeMillis())
         publish(stateTopic, o.toString(), true)
+    }
+
+    private fun publishRetainedQueue() {
+        val arr = JSONArray()
+        for (vid in currentQueue) arr.put(vid)
+        val o = JSONObject()
+        o.put("v", 1)
+        o.put("type", "queue")
+        o.put("from", clientId)
+        o.put("name", displayName)
+        o.put("items", arr)
+        o.put("ts", System.currentTimeMillis())
+        publish(queueTopic, o.toString(), true)
     }
 
     private fun rememberChat(o: JSONObject) {

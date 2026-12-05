@@ -12,11 +12,13 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -33,6 +35,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
 
+@OptIn(UnstableApi::class)
 class ExoYoutubePlayer(context: Context) {
 
     private val ctx = context.applicationContext
@@ -70,7 +73,7 @@ class ExoYoutubePlayer(context: Context) {
         setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.CONTENT_TYPE_MOVIE)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(),
             true,
         )
@@ -118,6 +121,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var fbDuration = 0.0
     @Volatile private var fbPaused = true
     @Volatile private var fbMuted = false
+    @Volatile private var fbEndedFired = false
     private var fbWebView: WebView? = null
     private var fbPending: String? = null
     private var fbAppliedOnce = false
@@ -308,6 +312,7 @@ class ExoYoutubePlayer(context: Context) {
         fbDuration = 0.0
         fbPaused = true
         fbMuted = false
+        fbEndedFired = false
         fbPending = null
         fbAppliedOnce = false
         try { player.stop() } catch (_: Throwable) {}
@@ -417,7 +422,7 @@ class ExoYoutubePlayer(context: Context) {
                 val js = "(function(){try{var v=document.querySelector('video');" +
                     "if(!v)return '{\"no\":1}';" +
                     "return JSON.stringify({t:v.currentTime||0,d:v.duration||0," +
-                    "p:!!v.paused,m:!!v.muted});}catch(e){return '{}'}})()"
+                    "p:!!v.paused,m:!!v.muted,e:!!v.ended});}catch(e){return '{}'}})()"
                 w.evaluateJavascript(js) { raw ->
                     try {
                         val parsed = JSONTokener(raw ?: "").nextValue()
@@ -428,6 +433,14 @@ class ExoYoutubePlayer(context: Context) {
                             fbDuration = o.optDouble("d", 0.0)
                             fbPaused = o.optBoolean("p", true)
                             fbMuted = o.optBoolean("m", false)
+                            val ended = o.optBoolean("e", false) ||
+                                (fbDuration > 1.0 && fbTime >= fbDuration - 0.35 && fbPaused)
+                            if (ended && !fbEndedFired && fbDuration > 0.0) {
+                                fbEndedFired = true
+                                onVideoEnded?.invoke()
+                            } else if (!ended) {
+                                fbEndedFired = false
+                            }
                             if (fbDuration > 0.0 && !fbAppliedOnce) {
                                 fbAppliedOnce = true
                                 onStatus?.invoke("")
@@ -458,6 +471,7 @@ class ExoYoutubePlayer(context: Context) {
         val w = fbWebView ?: return
         val parts = action.split(":")
         val kind = parts[0]
+        if (kind == "play" || kind == "seek") fbEndedFired = false
         val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
         val sec = (tMs / 1000.0)
         val js = when (kind) {
@@ -498,6 +512,7 @@ class ExoYoutubePlayer(context: Context) {
         fbDuration = 0.0
         fbPaused = true
         fbMuted = false
+        fbEndedFired = false
         fbPending = null
         fbAppliedOnce = false
         removeWebView()
