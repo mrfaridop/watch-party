@@ -27,6 +27,8 @@ sealed interface PlayerCmd {
     data class Play(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Pause(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Seek(val t: Double, val ts: Long, val by: String) : PlayerCmd
+    data class Previous(val videoId: String, val by: String) : PlayerCmd
+    data class Next(val videoId: String, val by: String) : PlayerCmd
     data class Sync(
         val videoId: String,
         val t: Double,
@@ -291,6 +293,28 @@ class RoomClient(
         }
     }
 
+    /** Previous video in shared queue */
+    fun sendPrevious(videoId: String) {
+        lastT = 0.0
+        lastPlaying = false
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("previous", JSONObject().put("vid", videoId))
+            publishRetainedState()
+        }
+    }
+
+    /** Next video in shared queue */
+    fun sendNext(videoId: String) {
+        lastT = 0.0
+        lastPlaying = true
+        netExec.execute {
+            if (!running) return@execute
+            sendEvent("next", JSONObject().put("vid", videoId))
+            publishRetainedState()
+        }
+    }
+
     fun sendSync(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
         currentVid = videoId
@@ -432,6 +456,20 @@ class RoomClient(
             "play" -> main.post { onPlayer(PlayerCmd.Play(o.optDouble("t", 0.0), ts, from)) }
             "pause" -> main.post { onPlayer(PlayerCmd.Pause(o.optDouble("t", 0.0), ts, from)) }
             "seek" -> main.post { onPlayer(PlayerCmd.Seek(o.optDouble("t", 0.0), ts, from)) }
+
+            "previous" -> {
+                val vid = o.optString("vid")
+                if (vid.isNotBlank()) {
+                    main.post { onPlayer(PlayerCmd.Previous(vid, from)) }
+                }
+            }
+
+            "next" -> {
+                val vid = o.optString("vid")
+                if (vid.isNotBlank()) {
+                    main.post { onPlayer(PlayerCmd.Next(vid, from)) }
+                }
+            }
 
             "state" -> {
                 val vid = o.optString("vid")
