@@ -311,6 +311,30 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                     leaderId = cmd.by; lastLeaderSeenAt = nowMs()
                     doSeek(cmd.t, cmd.by)
                 }
+                is PlayerCmd.Previous -> {
+                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
+                    if (cmd.videoId != loadedVideoId) {
+                        loadedVideoId = cmd.videoId
+                        resetForLoad()
+                        player.load(cmd.videoId)
+                        doPlay(0.0, cmd.by)
+                        vm.addSystemMessage("Previous video: $videoTitle")
+                    } else {
+                        doPlay(0.0, cmd.by)
+                    }
+                }
+                is PlayerCmd.Next -> {
+                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
+                    if (cmd.videoId != loadedVideoId) {
+                        loadedVideoId = cmd.videoId
+                        resetForLoad()
+                        player.load(cmd.videoId)
+                        doPlay(0.0, cmd.by)
+                        vm.addSystemMessage("Next video: $videoTitle")
+                    } else {
+                        doPlay(0.0, cmd.by)
+                    }
+                }
                 is PlayerCmd.Sync -> {
                     if (cmd.newVideo) {
                         leaderId = cmd.by; lastLeaderSeenAt = nowMs()
@@ -731,6 +755,15 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                IconButton(onClick = { vm.sendPrevious(currentVideoId) }, enabled = currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) {
+                    Text(
+                        "⏮",
+                        color = if (currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
                 IconButton(onClick = { skipBy(-15.0) }, enabled = currentVideoId.isNotBlank()) {
                     Text(
                         "−15",
@@ -771,6 +804,15 @@ fun RoomScreen(vm: MainViewModel, code: String, name: String) {
                         "+15",
                         color = if (currentVideoId.isNotBlank()) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
                         fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+                IconButton(onClick = { vm.sendNext(currentVideoId) }, enabled = currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) {
+                    Text(
+                        "⏭",
+                        color = if (currentVideoId.isNotBlank() && vm.videoQueue.value.size > 1) Wa.DarkMuted else Wa.DarkMuted.copy(alpha = 0.3f),
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
                     )
