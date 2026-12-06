@@ -2,10 +2,13 @@ package com.watchparty.app
 
 import android.app.Activity
 import android.os.Build
-import android.os.SystemClock
-import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,11 +56,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,7 +65,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,18 +76,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.random.Random
 
 fun extractVideoId(input: String): String? {
     val s = input.trim()
@@ -124,9 +117,8 @@ private fun chatTime(ts: Long): String =
 @Composable
 fun RoomScreen(
     vm: MainViewModel,
+    controller: RoomPlaybackController,
     roomTitle: String,
-    name: String,
-    inPipMode: Boolean = false,
     onEnterPip: () -> Boolean = { false },
 ) {
     val peers by vm.peers.collectAsState()
@@ -139,186 +131,20 @@ fun RoomScreen(
 
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val player = controller.player
+    val browseHolder = controller.browseHolder
+    val progress = controller.progress
 
-    val player = remember { ExoYoutubePlayer(context) }
-    val browseHolder = remember { BrowseWebHolder(context) }
-    LaunchedEffect(browseHolder) {
-        delay(250L)
-        browseHolder.preloadIfNeeded()
-    }
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            player.destroy()
-            browseHolder.destroy()
         }
     }
 
-    var loadAt by remember { mutableLongStateOf(0L) }
-    var suppressUntil by remember { mutableLongStateOf(0L) }
-    var playerStatus by remember { mutableStateOf("") }
-    var showReplay by remember { mutableStateOf(false) }
-    var position by remember { mutableDoubleStateOf(0.0) }
-    var duration by remember { mutableDoubleStateOf(0.0) }
-    var paused by remember { mutableStateOf(true) }
-    var muted by remember { mutableStateOf(false) }
-    var isFullscreen by remember { mutableStateOf(false) }
     var showClearChatDialog by remember { mutableStateOf(false) }
-    var userSeeking by remember { mutableStateOf(false) }
-    var seekValue by remember { mutableFloatStateOf(0f) }
     var chatInput by remember { mutableStateOf("") }
-    val floatingReactions = remember { mutableStateListOf<FloatingReaction>() }
-    var lastT by remember { mutableDoubleStateOf(0.0) }
-    var lastPaused by remember { mutableStateOf(true) }
-    var refT by remember { mutableDoubleStateOf(0.0) }
-    var refAt by remember { mutableLongStateOf(0L) }
-    var refPlaying by remember { mutableStateOf(false) }
-    var intendedPlaying by remember { mutableStateOf(false) }
-    var pendingSince by remember { mutableLongStateOf(0L) }
-    var loadedVideoId by remember { mutableStateOf("") }
-    var leaderId by remember { mutableStateOf("") }
-    var lastLeaderSeenAt by remember { mutableLongStateOf(0L) }
-    var tab by remember { mutableIntStateOf(1) } // 0 = Browse, 1 = Party
-    var unreadChatCount by remember { mutableIntStateOf(0) }
-    var seenMessageCount by remember { mutableIntStateOf(0) }
-    var availableQualities by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var selectedQuality by remember { mutableIntStateOf(0) }
-
-    fun nowMs() = SystemClock.elapsedRealtime()
-
-    val peerById = peers.associateBy { it.id }
-    fun peerName(id: String): String =
-        peerById[id]?.name ?: if (id == vm.clientId) name else "Friend"
-
-    fun resetForLoad() {
-        position = 0.0
-        duration = 0.0
-        paused = true
-        intendedPlaying = false
-        lastPaused = true
-        lastT = 0.0
-        refT = 0.0
-        pendingSince = 0L
-        refPlaying = false
-        playerStatus = ""
-        showReplay = false
-        suppressUntil = nowMs() + 1500
-        loadAt = nowMs()
-    }
-
-    fun doPlay(t: Double, fromId: String?) {
-        suppressUntil = nowMs() + 1500
-        pendingSince = nowMs()
-        intendedPlaying = true
-        paused = false
-        showReplay = false
-        lastT = t; lastPaused = false
-        refT = t; refAt = nowMs(); refPlaying = true
-        player.play(t)
-        if (fromId != null && fromId != vm.clientId) {
-            vm.addSystemMessage("${peerName(fromId)} started playing the video")
-        } else if (fromId == vm.clientId) {
-            vm.addSystemMessage("You started playing the video")
-        }
-    }
-
-    fun doPause(t: Double, fromId: String?) {
-        suppressUntil = nowMs() + 1500
-        pendingSince = nowMs()
-        intendedPlaying = false
-        paused = true
-        showReplay = false
-        lastT = t; lastPaused = true
-        refPlaying = false
-        player.pause(t)
-        if (fromId != null && fromId != vm.clientId) {
-            vm.addSystemMessage("${peerName(fromId)} paused the video")
-        } else if (fromId == vm.clientId) {
-            vm.addSystemMessage("You paused the video")
-        }
-    }
-
-    fun doSeek(t: Double, fromId: String?) {
-        suppressUntil = nowMs() + 1500
-        lastT = t; refT = t; refAt = nowMs()
-        showReplay = false
-        player.seek(t)
-        if (fromId != null && fromId != vm.clientId) {
-            vm.addSystemMessage("${peerName(fromId)} jumped to ${fmtDuration(t)}")
-        } else if (fromId == vm.clientId) {
-            vm.addSystemMessage("You jumped to ${fmtDuration(t)}")
-        }
-    }
-
-    fun startLocalPlayback(videoId: String) {
-        leaderId = vm.clientId
-        loadedVideoId = videoId
-        resetForLoad()
-        player.load(videoId)
-        doPlay(0.0, null)
-    }
-
-    fun skipBy(delta: Double) {
-        if (currentVideoId.isBlank()) return
-        val maxT = if (duration > 0) duration else Double.MAX_VALUE
-        val t = (position + delta).coerceIn(0.0, maxT)
-        leaderId = vm.clientId
-        doSeek(t, vm.clientId)
-        vm.sendSeek(t)
-    }
-
-    fun togglePlay() {
-        leaderId = vm.clientId
-        if (paused) {
-            doPlay(position, vm.clientId)
-            vm.sendPlay(position)
-        } else {
-            doPause(position, vm.clientId)
-            vm.sendPause(position)
-        }
-    }
-
-    fun toggleMute() {
-        muted = !muted
-        player.setMuted(muted)
-    }
-
-    fun handlePrev() {
-        val prev = vm.playPreviousFromHistory()
-        if (prev != null) {
-            startLocalPlayback(prev)
-            vm.addSystemMessage("Previous: ${vm.displayTitle(prev)}")
-        }
-    }
-
-    fun handleNext() {
-        val next = vm.playNextFromQueue()
-        if (next != null) {
-            startLocalPlayback(next)
-            vm.addSystemMessage("Next: ${vm.displayTitle(next)}")
-        }
-    }
-
-    fun handleSelectQuality(height: Int) {
-        suppressUntil = nowMs() + 2_200L
-        player.selectQuality(height)
-    }
-
-    player.onTitleResolved = { vid, title -> vm.cacheVideoTitle(vid, title) }
-    player.onQualitiesChanged = { list, sel ->
-        availableQualities = list
-        selectedQuality = sel
-    }
-    player.onVideoEnded = {
-        showReplay = true
-        val next = vm.playNextFromQueue()
-        if (next != null) {
-            startLocalPlayback(next)
-            vm.addSystemMessage("Next from queue: ${vm.displayTitle(next)}")
-        }
-    }
 
     val lifecycleOwner = (context as? LifecycleOwner) ?: LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -329,275 +155,74 @@ fun RoomScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    LaunchedEffect(player) {
-        player.onStatus = { msg -> playerStatus = msg }
-    }
-
-    LaunchedEffect(player) {
-        vm.playerCmd.collect { cmd ->
-            when (cmd) {
-                is PlayerCmd.Load -> {
-                    leaderId = cmd.by
-                    lastLeaderSeenAt = nowMs()
-                    if (cmd.videoId != loadedVideoId) {
-                        loadedVideoId = cmd.videoId
-                        resetForLoad()
-                        player.load(cmd.videoId)
-                        doPlay(0.0, cmd.by)
-                        if (cmd.by != vm.clientId) {
-                            vm.addSystemMessage("${peerName(cmd.by)} started watching a video")
-                        } else {
-                            vm.addSystemMessage("You loaded a video")
-                        }
-                    }
-                }
-                is PlayerCmd.Play -> {
-                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    if (paused || abs(position - cmd.t) > 2.5) doPlay(cmd.t, cmd.by)
-                }
-                is PlayerCmd.Pause -> {
-                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    if (!paused || abs(position - cmd.t) > 2.5) doPause(cmd.t, cmd.by)
-                }
-                is PlayerCmd.Seek -> {
-                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    doSeek(cmd.t, cmd.by)
-                }
-                is PlayerCmd.Previous -> {
-                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    if (cmd.videoId != loadedVideoId) {
-                        loadedVideoId = cmd.videoId
-                        resetForLoad()
-                        player.load(cmd.videoId)
-                        doPlay(0.0, cmd.by)
-                        vm.addSystemMessage("Switched to previous video")
-                    } else {
-                        doPlay(0.0, cmd.by)
-                    }
-                }
-                is PlayerCmd.Next -> {
-                    leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                    if (cmd.videoId != loadedVideoId) {
-                        loadedVideoId = cmd.videoId
-                        resetForLoad()
-                        player.load(cmd.videoId)
-                        doPlay(0.0, cmd.by)
-                        vm.addSystemMessage("Switched to next video")
-                    } else {
-                        doPlay(0.0, cmd.by)
-                    }
-                }
-                is PlayerCmd.Sync -> {
-                    if (cmd.newVideo) {
-                        leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                        loadedVideoId = cmd.videoId
-                        resetForLoad()
-                        player.load(cmd.videoId)
-                        if (cmd.playing) doPlay(cmd.t, cmd.by) else doPause(cmd.t, cmd.by)
-                    } else if (nowMs() > suppressUntil) {
-                        leaderId = cmd.by; lastLeaderSeenAt = nowMs()
-                        if (cmd.playing) {
-                            if (paused) doPlay(cmd.t, cmd.by)
-                            else if (duration > 0.0 && !player.isBuffering() && abs(position - cmd.t) > 2.5) {
-                                doSeek(cmd.t, cmd.by)
-                            }
-                        } else {
-                            if (!paused) doPause(cmd.t, cmd.by)
-                            else if (duration > 0.0 && abs(position - cmd.t) > 2.5) doSeek(cmd.t, cmd.by)
-                        }
-                    }
-                }
-            }
+    LaunchedEffect(messages.size, controller.tab) {
+        if (controller.tab == 1 && messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
         }
     }
 
-    LaunchedEffect(Unit) {
-        var lastStatePushAt = 0L
-        vm.peerJoined.collectLatest {
-            if (currentVideoId.isNotBlank()) {
-                val n = nowMs()
-                if (n - lastStatePushAt < 5_000L) return@collectLatest
-                lastStatePushAt = n
-                val playing = if (paused != !intendedPlaying) intendedPlaying else !paused
-                vm.sendState(currentVideoId, position, playing)
-            }
+    fun handleMinimizeOrLeave() {
+        if (currentVideoId.isNotBlank() || videoQueue.isNotEmpty()) {
+            vm.minimizeRoom()
+        } else {
+            vm.leaveRoom()
         }
-    }
-
-    LaunchedEffect(player, currentVideoId, connection, leaderId) {
-        while (true) {
-            delay(15_000L)
-            if (currentVideoId.isBlank() || connection != "Connected") continue
-            if (leaderId != vm.clientId) continue
-            val n = nowMs()
-            val loadGrace = n - loadAt <= 8_000L
-            if (n <= suppressUntil && !loadGrace) continue
-            if (!loadGrace && duration <= 0.0) continue
-            if (!loadGrace && paused != !intendedPlaying) continue
-            val effectivePlaying = if (duration <= 0.0) intendedPlaying else !paused
-            if (!effectivePlaying) continue
-            vm.sendSync(currentVideoId, position, true)
-        }
-    }
-
-    LaunchedEffect(currentVideoId, leaderId, connection) {
-        while (true) {
-            delay(5_000L)
-            if (currentVideoId.isBlank() || connection != "Connected") continue
-            if (leaderId.isBlank() || leaderId == vm.clientId) continue
-            if (nowMs() - lastLeaderSeenAt > 35_000L) leaderId = vm.clientId
-        }
-    }
-
-    // Buffering-safe local playback monitor & drift correction
-    LaunchedEffect(player, currentVideoId) {
-        while (true) {
-            delay(500)
-            if (currentVideoId.isBlank()) continue
-            val buffering = player.isBuffering()
-            player.readState { t, d, p ->
-                position = t
-                if (d.isFinite() && d > 0.0) duration = d
-                paused = p
-                val n = nowMs()
-                if (n <= suppressUntil || buffering) {
-                    lastT = t
-                    if (buffering && refPlaying) {
-                        refT = t
-                        refAt = n
-                    }
-                    return@readState
-                }
-                val isLeader = leaderId == vm.clientId
-                if (p != lastPaused) {
-                    val wantedPaused = !intendedPlaying
-                    val waiting = p != wantedPaused && (
-                        (pendingSince > 0L && n - pendingSince < 12_000L) ||
-                            (intendedPlaying && p && duration <= 0.0)
-                        )
-                    if (waiting) {
-                        lastT = t
-                    } else {
-                        intendedPlaying = !p; pendingSince = 0L; lastPaused = p; lastT = t
-                        if (p) {
-                            refPlaying = false
-                            if (isLeader) vm.sendPause(t)
-                        } else {
-                            refT = t; refAt = n; refPlaying = true
-                            if (isLeader) vm.sendPlay(t)
-                        }
-                    }
-                } else if (duration > 0.0 && abs(t - lastT) > 2.0) {
-                    lastT = t; refT = t; refAt = n
-                    if (isLeader) vm.sendSeek(t)
-                } else if (refPlaying && duration > 0.0 && t > 0.5) {
-                    val expected = refT + (n - refAt) / 1000.0
-                    if (abs(t - expected) > 2.5) {
-                        suppressUntil = n + 1200; lastT = expected; player.seek(expected)
-                    } else {
-                        lastT = t
-                    }
-                } else {
-                    lastT = t
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        vm.reactions.collect { ev ->
-            val item = FloatingReaction(
-                id = ev.id,
-                emoji = ev.emoji,
-                sender = if (ev.mine) "You" else ev.name,
-                mine = ev.mine,
-                xFraction = 0.14f + Random.nextFloat() * 0.72f,
-                swaySign = if (Random.nextBoolean()) 1f else -1f,
-            )
-            if (floatingReactions.size >= 18) floatingReactions.removeAt(0)
-            floatingReactions.add(item)
-            launch {
-                delay(2_200L)
-                floatingReactions.removeAll { it.id == item.id }
-            }
-        }
-    }
-
-    LaunchedEffect(messages.size, tab) {
-        if (tab == 1) {
-            unreadChatCount = 0
-            seenMessageCount = messages.size
-            if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
-        } else if (messages.size > seenMessageCount) {
-            val addedFriendMsgs = messages.drop(seenMessageCount).count { !it.mine && it.name != "System" }
-            if (addedFriendMsgs > 0) unreadChatCount += addedFriendMsgs
-            seenMessageCount = messages.size
-        }
-    }
-
-    // Picture-in-Picture mode: show only the clean edge-to-edge video player!
-    if (inPipMode && currentVideoId.isNotBlank()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
-            AndroidView(
-                factory = {
-                    val v = player.view
-                    (v.parent as? ViewGroup)?.removeView(v)
-                    v
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        return
     }
 
     // Fullscreen landscape mode
-    if (isFullscreen && currentVideoId.isNotBlank()) {
+    if (controller.isFullscreen && currentVideoId.isNotBlank()) {
+        val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: roomTitle
         FullscreenPlayerScreen(
             player = player,
             videoId = currentVideoId,
+            songTitle = currentSongTitle,
             canPrev = videoHistory.isNotEmpty(),
             canNext = videoQueue.isNotEmpty(),
-            paused = paused,
-            muted = muted,
-            position = position,
-            duration = duration,
-            userSeeking = userSeeking,
-            seekValue = seekValue,
-            showReplay = showReplay,
-            availableQualities = availableQualities,
-            selectedQuality = selectedQuality,
-            floatingReactions = floatingReactions,
-            onPrev = { handlePrev() },
-            onNext = { handleNext() },
-            onTogglePlay = { togglePlay() },
-            onSkipBack10 = { skipBy(-10.0) },
-            onSkipForward10 = { skipBy(10.0) },
-            onToggleMute = { toggleMute() },
-            onSelectQuality = { handleSelectQuality(it) },
-            onSeekChange = { userSeeking = true; seekValue = it },
+            paused = controller.paused,
+            buffering = controller.buffering,
+            muted = controller.muted,
+            progress = progress,
+            showReplay = controller.showReplay,
+            availableQualities = controller.availableQualities,
+            selectedQuality = controller.selectedQuality,
+            activeQuality = controller.activeQuality,
+            zoomFill = controller.zoomFill,
+            captionsAvailable = controller.captionsAvailable,
+            captionsEnabled = controller.captionsEnabled,
+            playbackSpeed = controller.playbackSpeed,
+            tempBoost2x = controller.tempBoost2x,
+            floatingReactions = controller.floatingReactions,
+            onPrev = { controller.handlePrev() },
+            onNext = { controller.handleNext() },
+            onTogglePlay = { controller.togglePlay() },
+            onSkipBack10 = { controller.skipBy(-10.0) },
+            onSkipForward10 = { controller.skipBy(10.0) },
+            onToggleMute = { controller.toggleMute() },
+            onToggleCaptions = { controller.toggleCaptions() },
+            onToggleScaleMode = { controller.toggleScaleMode() },
+            onSelectQuality = { controller.handleSelectQuality(it) },
+            onSelectSpeed = { controller.setSpeed(it) },
+            onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
+            onSeekChange = { progress.userSeeking = true; progress.seekValue = it },
             onSeekFinished = {
-                val t = seekValue.toDouble()
-                userSeeking = false
-                leaderId = vm.clientId
-                doSeek(t, vm.clientId)
-                vm.sendSeek(t)
+                val t = progress.seekValue.toDouble()
+                progress.userSeeking = false
+                controller.seekTo(t)
             },
-            onReplay = {
-                showReplay = false
-                doPlay(0.0, vm.clientId)
-                vm.sendPlay(0.0)
-            },
+            onReplay = { controller.replay() },
             onReact = { vm.sendReaction(it) },
-            onExitFullscreen = { isFullscreen = false },
+            onExitFullscreen = { controller.isFullscreen = false },
         )
         return
     }
 
-    BackHandler { vm.leaveRoom() }
+    BackHandler {
+        if (controller.tab == 0) {
+            if (browseHolder.canGoBack) browseHolder.goBack() else controller.tab = 1
+        } else {
+            handleMinimizeOrLeave()
+        }
+    }
 
     SystemBars(light = false, color = Wa.DarkHeader)
 
@@ -621,84 +246,97 @@ fun RoomScreen(
             showRetry = showRetryConnect,
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
             canClearChat = messages.isNotEmpty(),
-            onBack = { vm.leaveRoom() },
+            onBack = { handleMinimizeOrLeave() },
             onRetryConnect = { vm.retryConnection() },
             onEnterPip = { onEnterPip() },
             onClearChat = { showClearChatDialog = true },
         )
 
         RoomTabs(
-            tab = tab,
-            unreadCount = unreadChatCount,
+            tab = controller.tab,
+            unreadCount = controller.unreadChatCount,
             onSelect = {
-                tab = it
-                if (it == 1) unreadChatCount = 0
+                controller.tab = it
+                if (it == 1) controller.unreadChatCount = 0
             },
         )
 
-        if (tab == 0) {
+        if (controller.tab == 0) {
             BrowseScreen(
                 holder = browseHolder,
                 onLoadVideo = { id ->
                     vm.loadVideo(id)
-                    startLocalPlayback(id)
-                    vm.addSystemMessage("You loaded: ${vm.displayTitle(id)}")
-                    tab = 1
+                    controller.startLocalPlayback(id)
+                    vm.addVideoSystemMessage(id, "You loaded")
+                    controller.tab = 1
                 },
                 onAddToQueue = { id ->
                     vm.addToQueue(id)
-                    vm.addSystemMessage("Added to queue: ${vm.displayTitle(id)}")
+                    vm.addVideoSystemMessage(id, "Added to queue")
+                },
+                onLoadPlaylist = { playlistId, seedId ->
+                    vm.loadPlaylist(playlistId, seedId) { vid ->
+                        controller.startLocalPlayback(vid)
+                    }
+                    controller.tab = 1
+                },
+                onAddPlaylistToQueue = { playlistId, seedId ->
+                    vm.addPlaylistToQueue(playlistId, seedId)
                 },
             )
         } else {
+            val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: headerTitle
             PartyVideoCard(
                 player = player,
                 currentVideoId = currentVideoId,
+                songTitle = currentSongTitle,
                 connected = connected,
                 peerCount = peers.size,
                 canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty(),
                 canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty(),
-                paused = paused,
-                muted = muted,
-                position = position,
-                duration = duration,
-                userSeeking = userSeeking,
-                seekValue = seekValue,
-                showReplay = showReplay,
-                availableQualities = availableQualities,
-                selectedQuality = selectedQuality,
+                paused = controller.paused,
+                buffering = controller.buffering,
+                muted = controller.muted,
+                progress = progress,
+                showReplay = controller.showReplay,
+                availableQualities = controller.availableQualities,
+                selectedQuality = controller.selectedQuality,
+                activeQuality = controller.activeQuality,
+                zoomFill = controller.zoomFill,
+                captionsAvailable = controller.captionsAvailable,
+                captionsEnabled = controller.captionsEnabled,
+                playbackSpeed = controller.playbackSpeed,
+                tempBoost2x = controller.tempBoost2x,
                 videoQueue = videoQueue,
                 videoTitles = videoTitles,
-                floatingReactions = floatingReactions,
-                onPrev = { handlePrev() },
-                onNext = { handleNext() },
-                onTogglePlay = { togglePlay() },
-                onSkipBack10 = { skipBy(-10.0) },
-                onSkipForward10 = { skipBy(10.0) },
-                onToggleMute = { toggleMute() },
-                onEnterFullscreen = { isFullscreen = true },
-                onSelectQuality = { handleSelectQuality(it) },
+                floatingReactions = controller.floatingReactions,
+                onPrev = { controller.handlePrev() },
+                onNext = { controller.handleNext() },
+                onTogglePlay = { controller.togglePlay() },
+                onSkipBack10 = { controller.skipBy(-10.0) },
+                onSkipForward10 = { controller.skipBy(10.0) },
+                onToggleMute = { controller.toggleMute() },
+                onToggleCaptions = { controller.toggleCaptions() },
+                onToggleScaleMode = { controller.toggleScaleMode() },
+                onEnterFullscreen = { controller.isFullscreen = true },
+                onSelectQuality = { controller.handleSelectQuality(it) },
+                onSelectSpeed = { controller.setSpeed(it) },
+                onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
                 onSeekChange = {
-                    userSeeking = true
-                    seekValue = it
+                    progress.userSeeking = true
+                    progress.seekValue = it
                 },
                 onSeekFinished = {
-                    val t = seekValue.toDouble()
-                    userSeeking = false
-                    leaderId = vm.clientId
-                    doSeek(t, vm.clientId)
-                    vm.sendSeek(t)
+                    val t = progress.seekValue.toDouble()
+                    progress.userSeeking = false
+                    controller.seekTo(t)
                 },
-                onReplay = {
-                    showReplay = false
-                    doPlay(0.0, vm.clientId)
-                    vm.sendPlay(0.0)
-                },
+                onReplay = { controller.replay() },
                 onPlayFromQueue = { vid ->
                     vm.removeFromQueue(vid)
                     vm.loadVideo(vid)
-                    startLocalPlayback(vid)
-                    vm.addSystemMessage("Playing from queue: ${vm.displayTitle(vid)}")
+                    controller.startLocalPlayback(vid)
+                    vm.addVideoSystemMessage(vid, "Playing from queue")
                 },
                 onRemoveFromQueue = { vid ->
                     vm.removeFromQueue(vid)
@@ -706,14 +344,13 @@ fun RoomScreen(
             )
 
             PlayerStatusBanner(
-                visible = currentVideoId.isNotBlank() && duration <= 0.0 && playerStatus.isNotBlank(),
-                playerStatus = playerStatus,
+                hasVideo = currentVideoId.isNotBlank(),
+                progress = progress,
+                playerStatus = controller.playerStatus,
                 onRetry = { player.retry() },
             )
 
             ReactionsBar(onReact = { vm.sendReaction(it) })
-
-            PeersStrip(peers = peers, clientId = vm.clientId)
 
             Spacer(Modifier.height(4.dp))
 
@@ -729,12 +366,12 @@ fun RoomScreen(
                         if (yt != null) {
                             if (yt.playlistId != null) {
                                 vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
-                                    startLocalPlayback(vid)
+                                    controller.startLocalPlayback(vid)
                                 }
                             } else if (yt.videoId != null) {
                                 vm.loadVideo(yt.videoId)
-                                startLocalPlayback(yt.videoId)
-                                vm.addSystemMessage("You loaded: ${vm.displayTitle(yt.videoId)}")
+                                controller.startLocalPlayback(yt.videoId)
+                                vm.addVideoSystemMessage(yt.videoId, "You loaded")
                             }
                             val extraMsg = text.replace(yt.matchedUrl, "").trim()
                             if (extraMsg.isNotBlank()) {
@@ -901,19 +538,24 @@ private fun RoomTabs(tab: Int, unreadCount: Int, onSelect: (Int) -> Unit) {
 private fun PartyVideoCard(
     player: ExoYoutubePlayer,
     currentVideoId: String,
+    songTitle: String,
     connected: Boolean,
     peerCount: Int,
     canPrev: Boolean,
     canNext: Boolean,
     paused: Boolean,
+    buffering: Boolean,
     muted: Boolean,
-    position: Double,
-    duration: Double,
-    userSeeking: Boolean,
-    seekValue: Float,
+    progress: PlayerProgressState,
     showReplay: Boolean,
     availableQualities: List<Int>,
     selectedQuality: Int,
+    activeQuality: Int,
+    zoomFill: Boolean,
+    captionsAvailable: Boolean,
+    captionsEnabled: Boolean,
+    playbackSpeed: Float,
+    tempBoost2x: Boolean,
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     floatingReactions: List<FloatingReaction>,
@@ -923,8 +565,12 @@ private fun PartyVideoCard(
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleCaptions: () -> Unit,
+    onToggleScaleMode: () -> Unit,
     onEnterFullscreen: () -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onSetTempBoost2x: (Boolean) -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     onReplay: () -> Unit,
@@ -934,11 +580,7 @@ private fun PartyVideoCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-            .shadow(8.dp, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF111111))
-            .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp)),
+            .background(Color.Black),
     ) {
         if (currentVideoId.isBlank()) {
             Box(
@@ -983,12 +625,8 @@ private fun PartyVideoCard(
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f),
                 ) {
-                    AndroidView(
-                        factory = {
-                            val v = player.view
-                            (v.parent as? ViewGroup)?.removeView(v)
-                            v
-                        },
+                    PlayerSurfaceHost(
+                        player = player,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (showReplay) {
@@ -996,38 +634,53 @@ private fun PartyVideoCard(
                     } else {
                         VideoPlayerOverlay(
                             videoId = currentVideoId,
+                            songTitle = songTitle,
                             canPrev = canPrev,
                             canNext = canNext,
                             paused = paused,
+                            buffering = buffering,
                             muted = muted,
                             isFullscreen = false,
-                            position = position,
-                            duration = duration,
-                            userSeeking = userSeeking,
-                            seekValue = seekValue,
+                            progress = progress,
                             availableQualities = availableQualities,
                             selectedQuality = selectedQuality,
+                            activeQuality = activeQuality,
+                            zoomFill = zoomFill,
+                            captionsAvailable = captionsAvailable,
+                            captionsEnabled = captionsEnabled,
+                            playbackSpeed = playbackSpeed,
+                            tempBoost2x = tempBoost2x,
                             onPrev = onPrev,
                             onNext = onNext,
                             onTogglePlay = onTogglePlay,
                             onSkipBack10 = onSkipBack10,
                             onSkipForward10 = onSkipForward10,
                             onToggleMute = onToggleMute,
+                            onToggleCaptions = onToggleCaptions,
+                            onToggleScaleMode = onToggleScaleMode,
                             onToggleFullscreen = onEnterFullscreen,
                             onSelectQuality = onSelectQuality,
+                            onSelectSpeed = onSelectSpeed,
+                            onSetTempBoost2x = onSetTempBoost2x,
                             onSeekChange = onSeekChange,
                             onSeekFinished = onSeekFinished,
                             modifier = Modifier.matchParentSize(),
                         )
                     }
                 }
-                if (videoQueue.isNotEmpty()) {
-                    QueueStrip(
-                        videoQueue = videoQueue,
-                        videoTitles = videoTitles,
-                        onPlayFromQueue = onPlayFromQueue,
-                        onRemoveFromQueue = onRemoveFromQueue,
-                    )
+                AnimatedVisibility(
+                    visible = videoQueue.isNotEmpty(),
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().background(Wa.DarkBg)) {
+                        QueueStrip(
+                            videoQueue = videoQueue,
+                            videoTitles = videoTitles,
+                            onPlayFromQueue = onPlayFromQueue,
+                            onRemoveFromQueue = onRemoveFromQueue,
+                        )
+                    }
                 }
             }
         }
@@ -1043,11 +696,12 @@ private fun PartyVideoCard(
 
 @Composable
 private fun PlayerStatusBanner(
-    visible: Boolean,
+    hasVideo: Boolean,
+    progress: PlayerProgressState,
     playerStatus: String,
     onRetry: () -> Unit,
 ) {
-    if (!visible) return
+    if (!hasVideo || progress.duration > 0.0 || playerStatus.isBlank()) return
     val infoOnly = playerStatus.contains("load ho rahi", ignoreCase = true) ||
         playerStatus.contains("reconnect ho rahi", ignoreCase = true) ||
         playerStatus.contains("retry ho rahi", ignoreCase = true)
@@ -1082,6 +736,7 @@ private fun PlayerStatusBanner(
 
 @Composable
 private fun ReactionsBar(onReact: (String) -> Unit) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1097,43 +752,13 @@ private fun ReactionsBar(onReact: (String) -> Unit) {
                     .clip(RoundedCornerShape(17.dp))
                     .background(Wa.DarkCard)
                     .border(1.dp, Wa.DarkLine, RoundedCornerShape(17.dp))
-                    .clickable { onReact(emoji) },
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onReact(emoji)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(text = emoji, fontSize = 17.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PeersStrip(peers: List<Peer>, clientId: String) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(peers, key = { it.id }) { peer ->
-            val isYou = peer.id == clientId
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(if (isYou) Wa.Green.copy(alpha = 0.10f) else Wa.DarkCard)
-                    .border(1.dp, if (isYou) Wa.Green.copy(alpha = 0.22f) else Wa.DarkLine, RoundedCornerShape(20.dp))
-                    .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                InitialsAvatar(name = peer.name, size = 22.dp, fontSize = 9f)
-                Spacer(Modifier.width(6.dp))
-                StatusDot(online = true, size = 6.dp)
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = if (isYou) "${peer.name} (you)" else peer.name,
-                    color = if (isYou) Wa.Green else Wa.DarkText,
-                    fontSize = 12.sp,
-                    fontWeight = if (isYou) FontWeight.SemiBold else FontWeight.Normal,
-                    fontFamily = FontFamily.SansSerif,
-                )
             }
         }
     }
@@ -1159,7 +784,7 @@ private fun RoomChatSection(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (messages.isEmpty()) {
-                item {
+                item(key = "empty-chat", contentType = "empty") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                         Text(
                             "Say hi — messages are synced in real time",
@@ -1171,7 +796,11 @@ private fun RoomChatSection(
                     }
                 }
             }
-            items(messages, key = { it.id }) { msg ->
+            items(
+                items = messages,
+                key = { it.id },
+                contentType = { if (it.name == "System") "system" else "chat" },
+            ) { msg ->
                 ChatMessageRow(msg = msg)
             }
         }

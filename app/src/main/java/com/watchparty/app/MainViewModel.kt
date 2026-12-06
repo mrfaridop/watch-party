@@ -28,6 +28,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _screen = MutableStateFlow<Screen>(Screen.Home)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
+    private val _activeRoom = MutableStateFlow<Screen.Room?>(null)
+    val activeRoom: StateFlow<Screen.Room?> = _activeRoom.asStateFlow()
+
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers.asStateFlow()
 
@@ -70,11 +73,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val msgSeen = HashSet<String>()
 
     private fun addMessage(msg: ChatMsg) {
+        addMessages(listOf(msg))
+    }
+
+    private fun addMessages(batch: List<ChatMsg>) {
+        if (batch.isEmpty()) return
+        val fresh = ArrayList<ChatMsg>(batch.size)
         synchronized(msgSeen) {
             if (msgSeen.size > 1000) msgSeen.clear()
-            if (!msgSeen.add(msg.id)) return
+            for (msg in batch) {
+                if (msgSeen.add(msg.id)) fresh.add(msg)
+            }
         }
-        _messages.value = (_messages.value + msg).takeLast(300)
+        if (fresh.isEmpty()) return
+        _messages.value = (_messages.value + fresh).takeLast(300)
     }
 
     var savedName: String
@@ -142,6 +154,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         savedName = cleanName
         googleSync.updateProfileDisplayName(cleanName)
 
+        val existing = _activeRoom.value
+        if (existing != null && existing.code == cleanCode && client != null) {
+            val reopened = existing.copy(name = cleanName, title = title.ifBlank { existing.title })
+            _activeRoom.value = reopened
+            _screen.value = reopened
+            return
+        }
+
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
@@ -160,7 +180,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             clientId = clientId,
             displayName = cleanName,
             onPeers = { _peers.value = it },
-            onChat = { msg -> addMessage(msg) },
+            onChat = { batch -> addMessages(batch) },
             onPlayer = { cmd ->
                 var out = cmd
                 when (cmd) {
@@ -194,7 +214,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client = c
         c.start()
 
-        _screen.value = Screen.Room(cleanCode, cleanName, title.ifBlank { "Watch Party" })
+        val room = Screen.Room(cleanCode, cleanName, title.ifBlank { "Watch Party" })
+        _activeRoom.value = room
+        _screen.value = room
     }
 
     fun signInWithGoogle(activity: Activity, onSignedInName: (String) -> Unit = {}) {
@@ -249,10 +271,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** Minimizes the room back to Home while keeping ExoPlayer & Firestore sync alive. */
+    fun minimizeRoom() {
+        if (_activeRoom.value != null) {
+            _screen.value = Screen.Home
+        }
+    }
+
+    /** Returns immediately to the minimized active room without interrupting playback. */
+    fun reopenRoom() {
+        _activeRoom.value?.let { _screen.value = it }
+    }
+
     fun leaveRoom() {
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
+        _activeRoom.value = null
         _screen.value = Screen.Home
         _peers.value = emptyList()
         _messages.value = emptyList()
@@ -294,6 +329,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             mine = false,
         )
         addMessage(msg)
+    }
+
+    /** Posts a system message with the real human-readable song title instead of raw 11-char IDs. */
+    fun addVideoSystemMessage(videoId: String, prefix: String) {
+        if (videoId.isBlank()) return
+        val cached = _videoTitles.value[videoId]?.takeIf { it.isNotBlank() }
+            ?: YoutubeResolver.getCachedTitle(videoId)?.takeIf { it.isNotBlank() }?.also {
+                cacheVideoTitle(videoId, it)
+            }
+        if (cached != null) {
+            addSystemMessage("$prefix: $cached")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val fetched = YoutubeResolver.fetchVideoTitle(videoId)?.takeIf { it.isNotBlank() }
+            withContext(Dispatchers.Main) {
+                if (fetched != null) {
+                    cacheVideoTitle(videoId, fetched)
+                    addSystemMessage("$prefix: $fetched")
+                } else {
+                    addSystemMessage(prefix)
+                }
+            }
+        }
     }
 
     private fun switchCurrentVideo(videoId: String, recordHistory: Boolean = true) {
@@ -378,6 +437,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val label = result.title?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
                 val count = result.items.size
                 addSystemMessage("Playlist loaded: $label ($count songs)")
+            }
+        }
+    }
+
+    /** Resolves a YouTube playlist/Mix and appends its songs to the shared room queue. */
+    fun addPlaylistToQueue(playlistId: String, seedVideoId: String?) {
+        addSystemMessage("Playlist queue me add ho rahi hai…")
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = YoutubeResolver.fetchPlaylist(
+                playlistId = playlistId,
+                seedVideoId = seedVideoId,
+                maxVideos = 30,
+            )
+            withContext(Dispatchers.Main) {
+                if (result.items.isEmpty()) {
+                    addSystemMessage("Playlist queue me add nahi ho payi")
+                    return@withContext
+                }
+                result.items.forEach { item ->
+                    if (!item.title.isNullOrBlank()) {
+                        cacheVideoTitle(item.videoId, item.title)
+                    }
+                }
+                val ids = result.items.map { it.videoId }
+                addManyToQueue(ids, replaceExisting = false)
+                val label = result.title?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
+                addSystemMessage("Added to queue: $label (${ids.size} songs)")
             }
         }
     }

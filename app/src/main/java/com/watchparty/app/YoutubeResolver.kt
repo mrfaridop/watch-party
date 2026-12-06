@@ -8,16 +8,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Resolves a YouTube video ID into verified, direct googlevideo stream URLs
- * across all available resolutions (144p up to 2160p) for Media3 ExoPlayer.
+ * (HLS ABR, DASH, Adaptive MP4, Muxed MP4) + captions for Media3 ExoPlayer.
  *
  * Key guarantees:
- * 1. Collects every available quality bucket (144p, 240p, 360p, 480p, 720p,
- *    1080p, 1440p, 2160p) so the player auto-starts on the LOWEST quality and
- *    allows instant manual quality switching without re-resolving.
- * 2. Prioritizes PO-token-free clients (ANDROID_VR, IOS, TVHTML5_SIMPLY_EMBEDDED).
+ * 1. Prioritizes native HLS (.m3u8) / DASH (.mpd) for true Adaptive Bitrate (ABR),
+ *    falling back seamlessly to multi-quality Adaptive MP4 (144p..2160p) + AAC audio.
+ * 2. Uses fast, reliable InnerTube clients (IOS, ANDROID_VR, TVHTML5_SIMPLY_EMBEDDED_PLAYER,
+ *    IOS_PRODUCER, TVHTML5) without slow dead-client retries.
  * 3. Carries the exact matching [userAgent] and [useWebHeaders] flag for ExoPlayer.
  * 4. Runs a fast HTTP 200/206 pre-flight Range probe before accepting/caching.
  */
@@ -37,16 +40,13 @@ object YoutubeResolver {
     private const val UA_IOS_PRODUCER =
         "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
-    private const val UA_ANDROID =
-        "com.google.android.youtube/20.10.38 (Linux; U; Android 13) gzip"
-
     private const val UA_TV =
         "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
     private const val UA_MWEB =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
-    private const val CLIENT_COUNT = 7
+    private const val CLIENT_COUNT = 5
 
     /** One selectable video quality track (144p..2160p). */
     data class QualityOption(
@@ -56,6 +56,13 @@ object YoutubeResolver {
     ) {
         val label: String get() = "${height}p"
     }
+
+    /** Closed-caption / subtitle track in WebVTT format. */
+    data class CaptionTrack(
+        val url: String,
+        val languageCode: String,
+        val label: String,
+    )
 
     /** One resolved video item inside a YouTube playlist or Mix. */
     data class PlaylistItem(
@@ -73,12 +80,16 @@ object YoutubeResolver {
     data class Streams(
         /** Muxed progressive URL (video+audio in one file), if verified playable. */
         val muxedUrl: String? = null,
-        /** Adaptive video-only URL for default quality (lowest available), if verified playable. */
+        /** Adaptive video-only URL for default quality, if verified playable. */
         val videoUrl: String? = null,
         /** Adaptive audio-only URL (AAC preferred), if verified playable. */
         val audioUrl: String? = null,
-        /** Native HLS (.m3u8) manifest URL (primarily from iOS clients), if verified playable. */
+        /** Native HLS (.m3u8) manifest URL (for seamless Adaptive Bitrate playback). */
         val hlsUrl: String? = null,
+        /** Native DASH (.mpd) manifest URL (if available & verified). */
+        val dashUrl: String? = null,
+        /** Available closed caption / subtitle tracks (WebVTT). */
+        val captions: List<CaptionTrack> = emptyList(),
         /** All available video qualities sorted highest-to-lowest (2160p..144p). */
         val qualities: List<QualityOption> = emptyList(),
         /** Exact User-Agent required by googlevideo.com for these signed URLs. */
@@ -97,8 +108,10 @@ object YoutubeResolver {
 
         fun hasHls(): Boolean = !hlsUrl.isNullOrBlank()
 
+        fun hasDash(): Boolean = !dashUrl.isNullOrBlank()
+
         fun playable(): Boolean =
-            !muxedUrl.isNullOrBlank() || hasAdaptivePair() || hasHls() || qualities.isNotEmpty()
+            !muxedUrl.isNullOrBlank() || hasAdaptivePair() || hasHls() || hasDash() || qualities.isNotEmpty()
     }
 
     /** Normalizes any raw video pixel height into standard YouTube quality labels. */
@@ -118,7 +131,35 @@ object YoutubeResolver {
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
     private val cache = HashMap<String, Pair<Long, Streams>>()
     private val titleCache = HashMap<String, String>()
+    private val videoLocks = HashMap<String, Any>()
     private val cacheLock = Any()
+
+    @Volatile
+    private var lastWorkingClientIdx: Int = 0
+
+    private fun lockFor(videoId: String): Any = synchronized(cacheLock) {
+        if (videoLocks.size > 120) videoLocks.clear()
+        videoLocks.getOrPut(videoId) { Any() }
+    }
+
+    /** Background pre-warm so the next queued song resolves instantaneously when played. */
+    fun preload(videoId: String) {
+        if (videoId.length != 11) return
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val c = cache[videoId]
+            if (c != null && now - c.first < CACHE_TTL_MS) return
+        }
+        Thread(
+            {
+                try {
+                    resolveStreams(videoId)
+                } catch (_: Throwable) {
+                }
+            },
+            "yt-preload-$videoId",
+        ).apply { isDaemon = true }.start()
+    }
 
     fun getCachedTitle(videoId: String): String? = synchronized(cacheLock) { titleCache[videoId] }
 
@@ -412,20 +453,32 @@ object YoutubeResolver {
      * passed HTTP pre-flight verification.
      */
     fun resolveStreams(videoId: String): Streams {
-        val now = System.currentTimeMillis()
+        if (videoId.length != 11) return Streams(error = "Invalid video id")
+        val now0 = System.currentTimeMillis()
         synchronized(cacheLock) {
             val c = cache[videoId]
             if (c != null) {
-                if (now - c.first < CACHE_TTL_MS) return c.second
+                if (now0 - c.first < CACHE_TTL_MS) return c.second
                 cache.remove(videoId)
             }
         }
-        val s = resolveStreams(videoId, 0, emptySet())
-        rememberTitle(videoId, s.title)
-        if (s.playable() && s.error.isNullOrBlank()) {
-            synchronized(cacheLock) { cache[videoId] = now to s }
+        synchronized(lockFor(videoId)) {
+            val now = System.currentTimeMillis()
+            synchronized(cacheLock) {
+                val c = cache[videoId]
+                if (c != null && now - c.first < CACHE_TTL_MS) return c.second
+            }
+            val startIdx = lastWorkingClientIdx
+            val s = resolveStreams(videoId, startIdx, emptySet())
+            rememberTitle(videoId, s.title)
+            if (s.playable() && s.error.isNullOrBlank()) {
+                synchronized(cacheLock) {
+                    if (cache.size > 40) cache.clear()
+                    cache[videoId] = now to s
+                }
+            }
+            return s
         }
-        return s
     }
 
     fun resolveStreams(
@@ -454,6 +507,7 @@ object YoutubeResolver {
 
             val verified = verifyPlayableCandidate(raw)
             if (verified != null) {
+                lastWorkingClientIdx = idx
                 return verified
             }
             if (lastError == null) {
@@ -469,7 +523,10 @@ object YoutubeResolver {
                 val raw = tryClientIndex(videoId, idx) ?: continue
                 if (!raw.error.isNullOrBlank()) continue
                 val verified = verifyPlayableCandidate(raw)
-                if (verified != null) return verified
+                if (verified != null) {
+                    lastWorkingClientIdx = idx
+                    return verified
+                }
             }
         }
 
@@ -478,35 +535,69 @@ object YoutubeResolver {
 
     /**
      * Verifies candidate URLs with a fast HTTP 200/206 probe using the EXACT
-     * User-Agent and header profile ExoPlayer will use, defaulting to the
-     * LOWEST available quality while preserving the full list of qualities.
+     * User-Agent and header profile ExoPlayer will use:
+     * 1) HLS (.m3u8) for true live ABR + seamless quality switching
+     * 2) DASH (.mpd) if provided
+     * 3) Adaptive MP4 pair (preferring 360p/480p probe so selected start quality works)
+     * 4) Muxed progressive MP4
      */
     private fun verifyPlayableCandidate(raw: Streams): Streams? {
         val ua = raw.userAgent
         val web = raw.useWebHeaders
 
-        // 1. Prefer adaptive multi-quality tracks (144p..2160p) + AAC audio.
+        // 1. Prefer verified native HLS (.m3u8) manifest for seamless Adaptive Bitrate (ABR).
+        if (raw.hasHls()) {
+            if (probeUrl(raw.hlsUrl!!, ua, web, isManifest = true)) {
+                return raw.copy(
+                    muxedUrl = null,
+                    videoUrl = null,
+                    audioUrl = null,
+                    dashUrl = null,
+                    qualities = emptyList(),
+                    error = null,
+                )
+            }
+        }
+
+        // 2. Try verified DASH (.mpd) manifest if available.
+        if (raw.hasDash()) {
+            if (probeUrl(raw.dashUrl!!, ua, web, isManifest = true)) {
+                return raw.copy(
+                    muxedUrl = null,
+                    videoUrl = null,
+                    audioUrl = null,
+                    hlsUrl = null,
+                    qualities = emptyList(),
+                    error = null,
+                )
+            }
+        }
+
+        // 3. Adaptive multi-quality tracks (144p..2160p) + AAC audio (parallel HTTP probe).
         val adaptiveQualities = raw.qualities.filter { !it.videoUrl.isNullOrBlank() }
         if (adaptiveQualities.isNotEmpty() && !raw.audioUrl.isNullOrBlank()) {
-            val lowest = adaptiveQualities.minByOrNull { it.height }
-            if (lowest != null &&
-                probeUrl(lowest.videoUrl!!, ua, web, isManifest = false) &&
-                probeUrl(raw.audioUrl, ua, web, isManifest = false)
-            ) {
+            val target = adaptiveQualities.firstOrNull { it.height == 360 }
+                ?: adaptiveQualities.firstOrNull { it.height == 480 }
+                ?: adaptiveQualities.minByOrNull { kotlin.math.abs(it.height - 360) }
+                ?: adaptiveQualities.minByOrNull { it.height }
+            val probeTarget = target ?: adaptiveQualities.minByOrNull { it.height }
+            if (probeTarget != null && probePairParallel(probeTarget.videoUrl!!, raw.audioUrl, ua, web)) {
                 return raw.copy(
-                    videoUrl = lowest.videoUrl,
+                    videoUrl = probeTarget.videoUrl,
                     muxedUrl = null,
                     hlsUrl = null,
+                    dashUrl = null,
                     qualities = raw.qualities,
                     error = null,
                 )
             }
         }
 
-        // 2. Next try verified muxed progressive MP4 (prefer lowest available muxed height).
+        // 4. Fallback: verified muxed progressive MP4 (prefer 360p/480p).
         val muxedQualities = raw.qualities.filter { !it.muxedUrl.isNullOrBlank() }
-        val lowestMuxed = muxedQualities.minByOrNull { it.height }
-        val muxedCandidate = lowestMuxed?.muxedUrl ?: raw.muxedUrl
+        val targetMuxed = muxedQualities.firstOrNull { it.height == 360 }
+            ?: muxedQualities.minByOrNull { kotlin.math.abs(it.height - 360) }
+        val muxedCandidate = targetMuxed?.muxedUrl ?: raw.muxedUrl
         if (!muxedCandidate.isNullOrBlank()) {
             if (probeUrl(muxedCandidate, ua, web, isManifest = false)) {
                 val keptMuxed = muxedQualities.ifEmpty {
@@ -517,26 +608,45 @@ object YoutubeResolver {
                     videoUrl = null,
                     audioUrl = null,
                     hlsUrl = null,
+                    dashUrl = null,
                     qualities = keptMuxed,
                     error = null,
                 )
             }
         }
 
-        // 3. Finally try verified native HLS (.m3u8) manifest (ExoPlayer discovers all HLS heights).
-        if (raw.hasHls()) {
-            if (probeUrl(raw.hlsUrl!!, ua, web, isManifest = true)) {
-                return raw.copy(
-                    muxedUrl = null,
-                    videoUrl = null,
-                    audioUrl = null,
-                    qualities = emptyList(),
-                    error = null,
-                )
-            }
-        }
-
         return null
+    }
+
+    private fun probePairParallel(
+        url1: String,
+        url2: String,
+        userAgent: String,
+        useWebHeaders: Boolean,
+    ): Boolean {
+        val ok1 = AtomicBoolean(false)
+        val ok2 = AtomicBoolean(false)
+        val latch = CountDownLatch(2)
+        Thread({
+            try {
+                ok1.set(probeUrl(url1, userAgent, useWebHeaders, isManifest = false))
+            } finally {
+                latch.countDown()
+            }
+        }, "yt-probe-v").apply { isDaemon = true }.start()
+        Thread({
+            try {
+                ok2.set(probeUrl(url2, userAgent, useWebHeaders, isManifest = false))
+            } finally {
+                latch.countDown()
+            }
+        }, "yt-probe-a").apply { isDaemon = true }.start()
+        return try {
+            latch.await(5000, TimeUnit.MILLISECONDS)
+            ok1.get() && ok2.get()
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun probeUrl(
@@ -585,26 +695,22 @@ object YoutubeResolver {
     }
 
     private fun clientNameForIndex(idx: Int): String = when (idx) {
-        0 -> "ANDROID_VR"
-        1 -> "IOS"
+        0 -> "IOS"
+        1 -> "ANDROID_VR"
         2 -> "TVHTML5_SIMPLY_EMBEDDED_PLAYER"
         3 -> "IOS_PRODUCER"
-        4 -> "ANDROID"
-        5 -> "TVHTML5"
-        6 -> "MWEB"
+        4 -> "TVHTML5"
         else -> "UNKNOWN"
     }
 
     private fun tryClientIndex(videoId: String, idx: Int): Streams? {
         return try {
             when (idx) {
-                0 -> withSource(tryAndroidVr(videoId), "ANDROID_VR")
-                1 -> withSource(tryIos(videoId), "IOS")
+                0 -> withSource(tryIos(videoId), "IOS")
+                1 -> withSource(tryAndroidVr(videoId), "ANDROID_VR")
                 2 -> withSource(tryTvEmbedded(videoId), "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
                 3 -> withSource(tryIosProducer(videoId), "IOS_PRODUCER")
-                4 -> withSource(tryAndroid(videoId), "ANDROID")
-                5 -> withSource(tryTv(videoId), "TVHTML5")
-                6 -> withSource(tryMweb(videoId), "MWEB")
+                4 -> withSource(tryTv(videoId), "TVHTML5")
                 else -> null
             }
         } catch (_: Throwable) {
@@ -692,19 +798,6 @@ object YoutubeResolver {
         )
     }
 
-    private fun tryAndroid(videoId: String): Streams =
-        tryClient(
-            videoId = videoId,
-            name = "ANDROID",
-            version = "20.10.38",
-            sdk = 35,
-            extra = null,
-            thirdParty = null,
-            ua = UA_ANDROID,
-            clientId = 3,
-            useWebHeaders = false,
-        )
-
     private fun tryTv(videoId: String): Streams {
         return tryClient(
             videoId = videoId,
@@ -715,20 +808,6 @@ object YoutubeResolver {
             thirdParty = null,
             ua = UA_TV,
             clientId = 7,
-            useWebHeaders = true,
-        )
-    }
-
-    private fun tryMweb(videoId: String): Streams {
-        return tryClient(
-            videoId = videoId,
-            name = "MWEB",
-            version = "2.20250101.00.00",
-            sdk = 0,
-            extra = null,
-            thirdParty = null,
-            ua = UA_MWEB,
-            clientId = 2,
             useWebHeaders = true,
         )
     }
@@ -836,8 +915,10 @@ object YoutubeResolver {
             )
 
         val hlsUrl = streaming.optString("hlsManifestUrl", "").trim().ifBlank { null }
+        val dashUrl = streaming.optString("dashManifestUrl", "").trim().ifBlank { null }
         val formats = streaming.optJSONArray("formats")
         val adaptive = streaming.optJSONArray("adaptiveFormats")
+        val captions = parseCaptions(root)
 
         val audio = pickAudio(adaptive) ?: pickAudio(formats)
         val audioUrl = audio?.optString("url")?.ifBlank { null }
@@ -851,12 +932,46 @@ object YoutubeResolver {
             videoUrl = lowestAdaptive?.videoUrl,
             audioUrl = audioUrl,
             hlsUrl = hlsUrl,
+            dashUrl = dashUrl,
+            captions = captions,
             qualities = qualities,
             userAgent = ua,
             useWebHeaders = useWebHeaders,
             title = title,
             author = author,
         )
+    }
+
+    private fun parseCaptions(root: JSONObject): List<CaptionTrack> {
+        val rawTracks = root.optJSONObject("captions")
+            ?.optJSONObject("playerCaptionsTracklistRenderer")
+            ?.optJSONArray("captionTracks")
+            ?: return emptyList()
+        val seenLangs = HashSet<String>()
+        val list = ArrayList<CaptionTrack>()
+        for (i in 0 until rawTracks.length()) {
+            try {
+                val obj = rawTracks.getJSONObject(i)
+                val baseUrl = obj.optString("baseUrl", "").trim()
+                val lang = obj.optString("languageCode", "").trim().ifBlank { "und" }
+                if (baseUrl.isBlank() || !seenLangs.add(lang)) continue
+                val label = extractText(obj.optJSONObject("name"))
+                    ?: obj.optJSONObject("name")?.optString("simpleText")?.trim()
+                    ?: lang.uppercase(Locale.US)
+                val vttUrl = if (baseUrl.contains("fmt=")) baseUrl else "$baseUrl&fmt=vtt"
+                list.add(CaptionTrack(url = vttUrl, languageCode = lang, label = label.take(36)))
+            } catch (_: Throwable) {
+            }
+        }
+        return list.sortedWith(
+            compareBy<CaptionTrack> {
+                when {
+                    it.languageCode.startsWith("en") -> 0
+                    it.languageCode.startsWith("hi") -> 1
+                    else -> 2
+                }
+            },
+        ).take(8)
     }
 
     /**

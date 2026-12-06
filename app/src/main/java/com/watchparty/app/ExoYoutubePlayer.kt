@@ -1,7 +1,10 @@
 package com.watchparty.app
 
 import android.content.Context
+import android.graphics.Color
 import android.net.Uri
+import android.util.TypedValue
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -9,10 +12,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -22,10 +28,16 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +77,7 @@ private class YoutubeChunkedDataSource(
         val uriStr = dataSpec.uri.toString()
         val isGoogleVideo = uriStr.contains("googlevideo.com", ignoreCase = true)
         val isManifest = uriStr.contains(".m3u8", ignoreCase = true) ||
+            uriStr.contains(".mpd", ignoreCase = true) ||
             uriStr.contains("/playlist/index.m3u8", ignoreCase = true)
 
         if (!isGoogleVideo || isManifest || dataSpec.length != C.LENGTH_UNSET.toLong()) {
@@ -191,30 +204,39 @@ class ExoYoutubePlayer(context: Context) {
     private val appCtx = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    var onStatus: ((String) -> Unit)? = null
+    @Volatile var onStatus: ((String) -> Unit)? = null
+    @Volatile var onVideoEnded: (() -> Unit)? = null
+    @Volatile var onTitleResolved: ((videoId: String, title: String) -> Unit)? = null
+    @Volatile var onQualitiesChanged: ((qualitiesDesc: List<Int>, selectedHeight: Int, activeHeight: Int) -> Unit)? = null
+    @Volatile var onCaptionsAvailabilityChanged: ((available: Boolean, enabled: Boolean) -> Unit)? = null
+    @Volatile var onVideoAspectRatioChanged: ((width: Int, height: Int) -> Unit)? = null
 
-    @Volatile
-    var onVideoEnded: (() -> Unit)? = null
-
-    @Volatile
-    var onTitleResolved: ((videoId: String, title: String) -> Unit)? = null
-
-    @Volatile
-    var onQualitiesChanged: ((qualitiesDesc: List<Int>, selectedHeight: Int) -> Unit)? = null
-
-    @Volatile
-    private var userMuted = false
+    @Volatile private var userMuted = false
 
     private val root = FrameLayout(uiCtx)
 
     private val playerView: PlayerView? = try {
-        PlayerView(uiCtx).apply {
+        (LayoutInflater.from(uiCtx).inflate(R.layout.exo_texture_player_view, root, false) as PlayerView).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            setKeepContentOnPlayerReset(true)
+            subtitleView?.apply {
+                setStyle(
+                    CaptionStyleCompat(
+                        Color.WHITE,
+                        Color.argb(175, 0, 0, 0),
+                        Color.TRANSPARENT,
+                        CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                        Color.BLACK,
+                        null,
+                    ),
+                )
+                setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            }
             root.addView(
                 this,
                 FrameLayout.LayoutParams(
@@ -222,6 +244,16 @@ class ExoYoutubePlayer(context: Context) {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 ),
             )
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private val trackSelector: DefaultTrackSelector? = try {
+        DefaultTrackSelector(appCtx).apply {
+            parameters = buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
         }
     } catch (_: Throwable) {
         null
@@ -237,43 +269,54 @@ class ExoYoutubePlayer(context: Context) {
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(appCtx)
-            .setLoadControl(loadControl)
-            .build()
-            .apply {
-                try {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(C.USAGE_MEDIA)
-                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                            .build(),
-                        true,
-                    )
-                } catch (_: Throwable) {
-                }
-                try {
-                    setHandleAudioBecomingNoisy(true)
-                } catch (_: Throwable) {
-                }
-                try {
-                    setWakeMode(C.WAKE_MODE_NETWORK)
-                } catch (_: Throwable) {
-                }
-                repeatMode = Player.REPEAT_MODE_OFF
-                playerView?.player = this
+        val builder = ExoPlayer.Builder(appCtx).setLoadControl(loadControl)
+        if (trackSelector != null) builder.setTrackSelector(trackSelector)
+        builder.build().apply {
+            try {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    true,
+                )
+            } catch (_: Throwable) {
             }
+            try {
+                setHandleAudioBecomingNoisy(true)
+            } catch (_: Throwable) {
+            }
+            try {
+                setWakeMode(C.WAKE_MODE_NETWORK)
+            } catch (_: Throwable) {
+            }
+            repeatMode = Player.REPEAT_MODE_OFF
+            playerView?.player = this
+        }
     } catch (_: Throwable) {
         null
     }
 
+    val exoPlayer: ExoPlayer? get() = player
     val view: View get() = root
+
+    fun ensureViewAttached() {
+        val p = player ?: return
+        val pv = playerView ?: return
+        if (pv.player !== p) {
+            pv.player = p
+        }
+        pv.visibility = View.VISIBLE
+    }
+
+    private val prefs = appCtx.getSharedPreferences("watchparty", Context.MODE_PRIVATE)
 
     @Volatile private var currentVideoId = ""
     @Volatile private var mediaReady = false
     private var pendingAction: String? = null
     @Volatile private var pendingTarget = ""
     @Volatile private var resolveGen = 0L
-    @Volatile private var startNudgedGen = -1L
+    @Volatile private var appliedInitialTrackGen = -1L
 
     @Volatile private var errorRetries = 0
     @Volatile private var retrySeq = 0
@@ -283,8 +326,95 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var activeSource = ""
     @Volatile private var currentStreams: YoutubeResolver.Streams? = null
     @Volatile private var availableHeights: List<Int> = emptyList()
-    @Volatile private var selectedHeight: Int = 0
+    // 0 = Auto (ABR), > 0 = manual height lock
+    @Volatile private var preferredHeight: Int = prefs.getInt("preferred_quality", 0)
+    @Volatile private var selectedHeight: Int = preferredHeight
+    @Volatile private var activeLiveHeight: Int = 0
+    @Volatile private var zoomFillEnabled: Boolean = true
+    @Volatile private var captionsEnabled: Boolean = false
+    @Volatile private var hasCaptionsTrack: Boolean = false
+    @Volatile private var playbackSpeed: Float = 1.0f
+    @Volatile private var lastVideoWidth: Int = 0
+    @Volatile private var lastVideoHeight: Int = 0
     private val failedSources = Collections.synchronizedSet(HashSet<String>())
+
+    private fun applyResizeMode() {
+        val pv = playerView ?: return
+        val isPortraitVideo = lastVideoHeight > lastVideoWidth && lastVideoWidth > 0
+        pv.resizeMode = if (zoomFillEnabled && !isPortraitVideo) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    fun isZoomFill(): Boolean = zoomFillEnabled
+
+    fun toggleZoomFill(): Boolean {
+        zoomFillEnabled = !zoomFillEnabled
+        applyResizeMode()
+        return zoomFillEnabled
+    }
+
+    fun hasCaptions(): Boolean = hasCaptionsTrack
+    fun areCaptionsEnabled(): Boolean = captionsEnabled
+
+    fun toggleCaptions(): Boolean {
+        val p = player ?: return false
+        captionsEnabled = !captionsEnabled
+        val builder = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
+        if (captionsEnabled) {
+            builder.setPreferredTextLanguage("en")
+        }
+        p.trackSelectionParameters = builder.build()
+        onCaptionsAvailabilityChanged?.invoke(hasCaptionsTrack, captionsEnabled)
+        return captionsEnabled
+    }
+
+    fun getPlaybackSpeed(): Float = playbackSpeed
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 2.5f)
+        playbackSpeed = clamped
+        try {
+            player?.setPlaybackSpeed(clamped)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun pickSmartAutoHeight(heights: List<Int>): Int {
+        if (heights.isEmpty()) return 0
+        val bitrate = try {
+            DefaultBandwidthMeter.getSingletonInstance(appCtx).bitrateEstimate
+        } catch (_: Throwable) {
+            -1L
+        }
+        val target = when {
+            bitrate > 4_000_000L -> 720
+            bitrate > 1_200_000L -> 480
+            bitrate > 450_000L -> 360
+            bitrate > 0L -> 240
+            else -> 480
+        }
+        return heights.firstOrNull { it == target }
+            ?: heights.filter { it <= target }.maxOrNull()
+            ?: heights.firstOrNull { it == 360 }
+            ?: heights.minOrNull()
+            ?: heights.first()
+    }
+
+    private fun pickTargetMp4Height(heights: List<Int>): Int {
+        if (heights.isEmpty()) return 0
+        val pref = preferredHeight
+        if (pref > 0) {
+            return heights.minByOrNull { kotlin.math.abs(it - pref) } ?: heights.first()
+        }
+        return pickSmartAutoHeight(heights)
+    }
+
+    private fun isAdaptiveManifestStream(s: YoutubeResolver.Streams): Boolean =
+        s.hasHls() || s.hasDash()
 
     init {
         val exo = player
@@ -316,28 +446,13 @@ class ExoYoutubePlayer(context: Context) {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
                     onVideoEnded?.invoke()
-                } else if (state == Player.STATE_READY && exo.playWhenReady) {
-                    val genSnap = resolveGen
-                    if (startNudgedGen != genSnap && exo.currentPosition <= 50L) {
-                        scope.launch(Dispatchers.Main) {
-                            delay(1_800L)
-                            if (resolveGen != genSnap || startNudgedGen == genSnap) return@launch
-                            if (exo.playbackState == Player.STATE_READY &&
-                                exo.playWhenReady &&
-                                exo.currentPosition <= 50L &&
-                                exo.duration > 3_000L
-                            ) {
-                                startNudgedGen = genSnap
-                                exo.seekTo(250L)
-                            }
-                        }
-                    }
                 }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
                 val s = currentStreams ?: return
-                if (!s.hasHls()) return
+                if (!isAdaptiveManifestStream(s)) return
+
                 val heights = LinkedHashSet<Int>()
                 var currentSelectedH = 0
                 for (group in tracks.groups) {
@@ -355,19 +470,81 @@ class ExoYoutubePlayer(context: Context) {
                 }
                 if (heights.isNotEmpty()) {
                     val sortedDesc = heights.sortedDescending()
-                    val effective = if (selectedHeight in sortedDesc) {
-                        selectedHeight
+                    val genNow = resolveGen
+                    if (appliedInitialTrackGen != genNow) {
+                        appliedInitialTrackGen = genNow
+                        val pref = preferredHeight
+                        if (pref > 0) {
+                            applyAdaptiveManualHeight(exo, tracks, pref)
+                            selectedHeight = sortedDesc.minByOrNull { kotlin.math.abs(it - pref) } ?: pref
+                            activeLiveHeight = selectedHeight
+                        } else {
+                            // True Auto ABR: clear locks & size caps so ExoPlayer switches seamlessly.
+                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                .clearVideoSizeConstraints()
+                                .setForceLowestBitrate(false)
+                                .build()
+                            selectedHeight = 0
+                            activeLiveHeight = currentSelectedH
+                        }
+                    } else if (preferredHeight == 0 && currentSelectedH > 0) {
+                        // Live ABR quality changed — update active height badge in UI!
+                        activeLiveHeight = currentSelectedH
                     } else if (currentSelectedH > 0) {
-                        currentSelectedH
-                    } else {
-                        sortedDesc.last()
+                        activeLiveHeight = currentSelectedH
                     }
                     availableHeights = sortedDesc
-                    selectedHeight = effective
-                    onQualitiesChanged?.invoke(sortedDesc, effective)
+                    onQualitiesChanged?.invoke(sortedDesc, selectedHeight, activeLiveHeight)
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    lastVideoWidth = videoSize.width
+                    lastVideoHeight = videoSize.height
+                    if (preferredHeight == 0) {
+                        val norm = YoutubeResolver.normalizeHeight(videoSize.height)
+                        if (norm != activeLiveHeight) {
+                            activeLiveHeight = norm
+                            if (availableHeights.isNotEmpty()) {
+                                onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
+                            }
+                        }
+                    }
+                    applyResizeMode()
+                    onVideoAspectRatioChanged?.invoke(videoSize.width, videoSize.height)
                 }
             }
         })
+    }
+
+    private fun applyAdaptiveManualHeight(exo: ExoPlayer, tracks: Tracks, targetHeight: Int): Boolean {
+        var matchedGroup: Tracks.Group? = null
+        var matchedIdx = -1
+        var bestDiff = Int.MAX_VALUE
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                val rawH = group.getTrackFormat(i).height
+                if (rawH <= 0) continue
+                val diff = kotlin.math.abs(YoutubeResolver.normalizeHeight(rawH) - targetHeight)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    matchedGroup = group
+                    matchedIdx = i
+                }
+            }
+        }
+        if (matchedGroup == null || matchedIdx < 0) return false
+        val override = TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIdx)
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearVideoSizeConstraints()
+            .setForceLowestBitrate(false)
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .addOverride(override)
+            .build()
+        return true
     }
 
     fun load(videoId: String) {
@@ -376,12 +553,19 @@ class ExoYoutubePlayer(context: Context) {
         startLoad(videoId, fresh = true, attempt = 0, useCache = true)
     }
 
+    /** Pre-warms stream resolution for the next queued video so Next/auto-advance is instant. */
+    fun preloadNext(videoId: String?) {
+        if (videoId.isNullOrBlank() || videoId.length != 11) return
+        if (videoId == currentVideoId) return
+        YoutubeResolver.preload(videoId)
+    }
+
     fun retry() {
         val vid = currentVideoId
         if (vid.isBlank()) return
         YoutubeResolver.invalidateCache(vid)
         failedSources.clear()
-        retrySeq = (retrySeq + 1) % 7
+        retrySeq = (retrySeq + 1) % 5
         errorRetries = 0
         retrySeekMs = 0L
         resumeAfterRetry = true
@@ -389,50 +573,51 @@ class ExoYoutubePlayer(context: Context) {
         startLoad(vid, fresh = false, attempt = retrySeq, useCache = false)
     }
 
-    /** Switches video resolution seamlessly at the exact current timestamp. */
+    /**
+     * Switches video quality: `height == 0` activates true Auto (ABR) mode;
+     * `height > 0` locks to the selected resolution without losing playback position.
+     */
     fun selectQuality(height: Int) {
         val p = player ?: return
         val s = currentStreams ?: return
-        if (height <= 0 || height == selectedHeight) return
+        val targetPref = height.coerceAtLeast(0)
+        preferredHeight = targetPref
+        prefs.edit().putInt("preferred_quality", targetPref).apply()
 
-        if (s.hasHls()) {
-            val tracks = p.currentTracks
-            var matchedGroup: Tracks.Group? = null
-            var matchedTrackIdx = -1
-            var bestDiff = Int.MAX_VALUE
-            for (group in tracks.groups) {
-                if (group.type != C.TRACK_TYPE_VIDEO) continue
-                for (i in 0 until group.length) {
-                    val rawH = group.getTrackFormat(i).height
-                    if (rawH <= 0) continue
-                    val norm = YoutubeResolver.normalizeHeight(rawH)
-                    val diff = kotlin.math.abs(norm - height)
-                    if (diff < bestDiff) {
-                        bestDiff = diff
-                        matchedGroup = group
-                        matchedTrackIdx = i
-                    }
-                }
-            }
-            if (matchedGroup != null && matchedTrackIdx >= 0) {
-                val override = TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedTrackIdx)
+        if (isAdaptiveManifestStream(s)) {
+            if (targetPref == 0) {
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .setForceLowestBitrate(false)
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .addOverride(override)
+                    .clearVideoSizeConstraints()
+                    .setForceLowestBitrate(false)
                     .build()
-                selectedHeight = height
-                onQualitiesChanged?.invoke(availableHeights, selectedHeight)
+                selectedHeight = 0
+                onQualitiesChanged?.invoke(availableHeights, 0, activeLiveHeight)
+            } else if (applyAdaptiveManualHeight(p, p.currentTracks, targetPref)) {
+                selectedHeight = targetPref
+                activeLiveHeight = targetPref
+                onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
             }
             return
         }
 
-        val option = s.qualities.firstOrNull { it.height == height } ?: return
+        // MP4 fallback (Adaptive/Muxed): pick smart target if Auto (0), or exact option if manual.
+        val resolvedHeight = if (targetPref == 0) {
+            pickSmartAutoHeight(availableHeights)
+        } else {
+            s.qualities.minByOrNull { kotlin.math.abs(it.height - targetPref) }?.height ?: targetPref
+        }
+        val option = s.qualities.firstOrNull { it.height == resolvedHeight } ?: return
+
+        val newSelectedState = if (targetPref == 0) 0 else option.height
+        if (newSelectedState == selectedHeight && activeLiveHeight == option.height) return
+
         val resumeMs = p.currentPosition.coerceAtLeast(0L)
         val wasPlaying = p.playWhenReady
         try {
             val newSource = buildSourceForOption(s, option)
-            selectedHeight = height
+            selectedHeight = newSelectedState
+            activeLiveHeight = option.height
             if (resumeMs > 0L) {
                 p.setMediaSource(newSource, resumeMs)
             } else {
@@ -440,9 +625,9 @@ class ExoYoutubePlayer(context: Context) {
             }
             p.playWhenReady = wasPlaying
             p.prepare()
-            onQualitiesChanged?.invoke(availableHeights, selectedHeight)
+            onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
         } catch (_: Throwable) {
-            onStatus?.invoke("${height}p switch nahi ho paya — doosri quality try karo")
+            onStatus?.invoke("${option.height}p switch nahi ho paya — doosri quality try karo")
         }
     }
 
@@ -461,13 +646,16 @@ class ExoYoutubePlayer(context: Context) {
             activeSource = ""
             currentStreams = null
             availableHeights = emptyList()
-            selectedHeight = 0
+            selectedHeight = preferredHeight
+            activeLiveHeight = 0
+            hasCaptionsTrack = false
+            pendingAction = null
             retrySeq = 0
             retrySeekMs = 0L
             resumeAfterRetry = false
-            pendingAction = null
             failedSources.clear()
-            onQualitiesChanged?.invoke(emptyList(), 0)
+            onQualitiesChanged?.invoke(emptyList(), selectedHeight, 0)
+            onCaptionsAvailabilityChanged?.invoke(false, captionsEnabled)
         }
         val p = player
         val pv = playerView
@@ -476,7 +664,6 @@ class ExoYoutubePlayer(context: Context) {
             return
         }
         val gen = ++resolveGen
-        startNudgedGen = -1L
         resolving = true
         pendingTarget = videoId
         mediaReady = false
@@ -525,6 +712,7 @@ class ExoYoutubePlayer(context: Context) {
                     if (!resolvedTitle.isNullOrBlank()) {
                         onTitleResolved?.invoke(videoId, resolvedTitle)
                     }
+                    ActivePlayerBridge.updateMetadata(streams.title, streams.author)
                     val p = player
                     if (p == null) {
                         onStatus?.invoke("Video player ready nahi hai.")
@@ -534,32 +722,42 @@ class ExoYoutubePlayer(context: Context) {
                         currentStreams = streams
                         activeSource = resolvedSource
 
-                        // Auto-select the LOWEST available quality by default!
-                        val initialOption = streams.qualities.minByOrNull { it.height }
-                        val heightsDesc = streams.qualities.map { it.height }
-                        availableHeights = heightsDesc
-                        selectedHeight = initialOption?.height ?: 0
+                        hasCaptionsTrack = streams.captions.isNotEmpty()
+                        onCaptionsAvailabilityChanged?.invoke(hasCaptionsTrack, captionsEnabled)
 
-                        if (streams.hasHls()) {
+                        val heightsDesc = streams.qualities.map { it.height }
+                        val initialHeight = pickTargetMp4Height(heightsDesc)
+                        val initialOption = streams.qualities.firstOrNull { it.height == initialHeight }
+                            ?: streams.qualities.minByOrNull { it.height }
+
+                        if (isAdaptiveManifestStream(streams)) {
+                            availableHeights = emptyList()
+                            selectedHeight = preferredHeight
+                            activeLiveHeight = 0
                             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                .setForceLowestBitrate(true)
+                                .clearVideoSizeConstraints()
+                                .setForceLowestBitrate(false)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
                                 .build()
                         } else {
+                            availableHeights = heightsDesc
+                            selectedHeight = if (preferredHeight == 0) 0 else (initialOption?.height ?: 0)
+                            activeLiveHeight = initialOption?.height ?: 0
                             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                .clearVideoSizeConstraints()
                                 .setForceLowestBitrate(false)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
                                 .build()
                         }
 
-                        val source = if (initialOption != null && !streams.hasHls()) {
+                        val source = if (initialOption != null && !isAdaptiveManifestStream(streams)) {
                             buildSourceForOption(streams, initialOption)
                         } else {
                             buildSource(streams)
                         }
 
-                        // Consume any queued play/pause/seek BEFORE prepare() so we set
-                        // the exact start position atomically without aborting byte-0 buffering.
                         val queuedAct = pendingAction
                         pendingAction = null
                         var startPosMs = retrySeekMs.coerceAtLeast(0L)
@@ -587,6 +785,7 @@ class ExoYoutubePlayer(context: Context) {
 
                         mediaReady = true
                         p.volume = if (userMuted) 0f else 1f
+                        p.setPlaybackSpeed(playbackSpeed)
                         if (startPosMs > 0L) {
                             p.setMediaSource(source, startPosMs)
                         } else {
@@ -596,7 +795,7 @@ class ExoYoutubePlayer(context: Context) {
                         p.prepare()
                         onStatus?.invoke("")
                         if (heightsDesc.isNotEmpty()) {
-                            onQualitiesChanged?.invoke(heightsDesc, selectedHeight)
+                            onQualitiesChanged?.invoke(heightsDesc, selectedHeight, activeLiveHeight)
                         }
                     } catch (_: Throwable) {
                         if (resolvedSource.isNotBlank()) failedSources.add(resolvedSource)
@@ -679,17 +878,52 @@ class ExoYoutubePlayer(context: Context) {
         return DefaultDataSource.Factory(appCtx, buildHttpFactory(streams))
     }
 
+    private fun buildMediaItem(url: String, streams: YoutubeResolver.Streams): MediaItem {
+        val meta = MediaMetadata.Builder()
+            .setTitle(streams.title ?: "Watch Party")
+            .setArtist(streams.author ?: "YouTube Sync")
+            .build()
+        return MediaItem.Builder()
+            .setUri(url)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun attachCaptions(
+        baseSource: MediaSource,
+        streams: YoutubeResolver.Streams,
+    ): MediaSource {
+        if (streams.captions.isEmpty()) return baseSource
+        val subFactory = SingleSampleMediaSource.Factory(buildHlsDataSourceFactory(streams))
+            .setTreatLoadErrorsAsEndOfStream(true)
+        val subtitleSources = streams.captions.map { cap ->
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(cap.url))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setLanguage(cap.languageCode)
+                .setLabel(cap.label)
+                .setSelectionFlags(0)
+                .build()
+            subFactory.createMediaSource(subConfig, C.TIME_UNSET)
+        }
+        return MergingMediaSource(
+            /* adjustPeriodTimeOffsets = */ true,
+            /* clipDurations = */ true,
+            baseSource,
+            *subtitleSources.toTypedArray(),
+        )
+    }
+
     private fun buildSourceForOption(
         streams: YoutubeResolver.Streams,
         option: YoutubeResolver.QualityOption,
     ): MediaSource {
         val dsFactory = buildChunkedDataSourceFactory(streams)
-        return when {
+        val base = when {
             !option.videoUrl.isNullOrBlank() && !streams.audioUrl.isNullOrBlank() -> {
                 val video = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(MediaItem.fromUri(option.videoUrl))
+                    .createMediaSource(buildMediaItem(option.videoUrl, streams))
                 val audio = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(MediaItem.fromUri(streams.audioUrl))
+                    .createMediaSource(buildMediaItem(streams.audioUrl, streams))
                 MergingMediaSource(
                     /* adjustPeriodTimeOffsets = */ true,
                     /* clipDurations = */ true,
@@ -699,20 +933,32 @@ class ExoYoutubePlayer(context: Context) {
             }
             !option.muxedUrl.isNullOrBlank() -> {
                 ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(MediaItem.fromUri(option.muxedUrl))
+                    .createMediaSource(buildMediaItem(option.muxedUrl, streams))
             }
             else -> buildSource(streams)
         }
+        return attachCaptions(base, streams)
     }
 
     private fun buildSource(streams: YoutubeResolver.Streams): MediaSource {
-        return when {
+        val base = when {
+            streams.hasHls() -> {
+                val hlsFactory = buildHlsDataSourceFactory(streams)
+                HlsMediaSource.Factory(hlsFactory)
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(buildMediaItem(streams.hlsUrl!!, streams))
+            }
+            streams.hasDash() -> {
+                val dashFactory = buildHlsDataSourceFactory(streams)
+                DashMediaSource.Factory(dashFactory)
+                    .createMediaSource(buildMediaItem(streams.dashUrl!!, streams))
+            }
             streams.hasAdaptivePair() -> {
                 val dsFactory = buildChunkedDataSourceFactory(streams)
                 val video = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(MediaItem.fromUri(streams.videoUrl!!))
+                    .createMediaSource(buildMediaItem(streams.videoUrl!!, streams))
                 val audio = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(MediaItem.fromUri(streams.audioUrl!!))
+                    .createMediaSource(buildMediaItem(streams.audioUrl!!, streams))
                 MergingMediaSource(
                     /* adjustPeriodTimeOffsets = */ true,
                     /* clipDurations = */ true,
@@ -723,16 +969,11 @@ class ExoYoutubePlayer(context: Context) {
             !streams.muxedUrl.isNullOrBlank() -> {
                 val dsFactory = buildChunkedDataSourceFactory(streams)
                 ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(MediaItem.fromUri(streams.muxedUrl))
-            }
-            streams.hasHls() -> {
-                val hlsFactory = buildHlsDataSourceFactory(streams)
-                HlsMediaSource.Factory(hlsFactory)
-                    .setAllowChunklessPreparation(true)
-                    .createMediaSource(MediaItem.fromUri(streams.hlsUrl!!))
+                    .createMediaSource(buildMediaItem(streams.muxedUrl, streams))
             }
             else -> throw IllegalStateException("No playable stream URL")
         }
+        return attachCaptions(base, streams)
     }
 
     private fun queue(action: String) {
@@ -795,15 +1036,21 @@ class ExoYoutubePlayer(context: Context) {
 
     fun isBusy(): Boolean = resolving
 
-    fun readState(cb: (time: Double, duration: Double, paused: Boolean) -> Unit) {
+    fun readState(cb: (time: Double, duration: Double, buffered: Double, paused: Boolean) -> Unit) {
         val p = player ?: run {
-            cb(0.0, 0.0, true)
+            cb(0.0, 0.0, 0.0, true)
             return
         }
         val position = p.currentPosition.toDouble() / 1000.0
         val duration = p.duration.toDouble() / 1000.0
+        val buffered = p.bufferedPosition.toDouble() / 1000.0
         val paused = !p.playWhenReady || p.playbackState == Player.STATE_IDLE
-        cb(position, if (duration.isFinite() && duration > 0) duration else 0.0, paused)
+        cb(
+            position,
+            if (duration.isFinite() && duration > 0) duration else 0.0,
+            if (buffered.isFinite() && buffered > 0) buffered else 0.0,
+            paused,
+        )
     }
 
     fun destroy() {

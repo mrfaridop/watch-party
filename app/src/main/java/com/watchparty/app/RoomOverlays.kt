@@ -1,8 +1,11 @@
 package com.watchparty.app
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -14,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,23 +39,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,9 +67,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,14 +79,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal val REACTION_EMOJIS = listOf("❤️", "😂", "🔥", "👏", "😮")
+private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 internal data class FloatingReaction(
     val id: String,
@@ -86,6 +101,22 @@ internal data class FloatingReaction(
     val swaySign: Float,
 )
 
+internal class PlayerProgressState {
+    var position by mutableDoubleStateOf(0.0)
+    var duration by mutableDoubleStateOf(0.0)
+    var bufferedPosition by mutableDoubleStateOf(0.0)
+    var userSeeking by mutableStateOf(false)
+    var seekValue by mutableFloatStateOf(0f)
+
+    fun reset() {
+        position = 0.0
+        duration = 0.0
+        bufferedPosition = 0.0
+        userSeeking = false
+        seekValue = 0f
+    }
+}
+
 internal fun fmtDuration(seconds: Double): String {
     if (!seconds.isFinite() || seconds <= 0.0) return "0:00"
     val total = seconds.toLong()
@@ -95,46 +126,75 @@ internal fun fmtDuration(seconds: Double): String {
     return if (hrs > 0) "%d:%02d:%02d".format(hrs, mins, secs) else "%d:%02d".format(mins, secs)
 }
 
+private fun formatSpeed(speed: Float): String = when {
+    speed == 1.0f -> "1x"
+    speed == 2.0f -> "2x"
+    speed * 100f % 10f == 0f -> "%.1fx".format(speed)
+    else -> "%.2fx".format(speed)
+}
+
 @Composable
 internal fun VideoPlayerOverlay(
     videoId: String,
+    songTitle: String,
     canPrev: Boolean,
     canNext: Boolean,
     paused: Boolean,
+    buffering: Boolean,
     muted: Boolean,
     isFullscreen: Boolean,
-    position: Double,
-    duration: Double,
-    userSeeking: Boolean,
-    seekValue: Float,
+    progress: PlayerProgressState,
     availableQualities: List<Int>,
     selectedQuality: Int,
+    activeQuality: Int,
+    zoomFill: Boolean,
+    captionsAvailable: Boolean,
+    captionsEnabled: Boolean,
+    playbackSpeed: Float,
+    tempBoost2x: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onTogglePlay: () -> Unit,
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleCaptions: () -> Unit,
+    onToggleScaleMode: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onSetTempBoost2x: (Boolean) -> Unit,
+    onReact: ((String) -> Unit)? = null,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
     var controlsVisible by remember(videoId) { mutableStateOf(true) }
     var interactionTick by remember(videoId) { mutableIntStateOf(0) }
     var seekFeedback by remember(videoId) { mutableStateOf<String?>(null) }
     var seekFeedbackTick by remember(videoId) { mutableIntStateOf(0) }
     var showQualitySheet by remember(videoId) { mutableStateOf(false) }
+    var showSpeedSheet by remember(videoId) { mutableStateOf(false) }
+
+    // Gesture feedback for Fullscreen Brightness/Volume swipe and Long-Press 2x speed
+    var swipeIndicator by remember(videoId) { mutableStateOf<String?>(null) }
+    var swipeDragging by remember { mutableStateOf(false) }
+    var suppressNextTap by remember { mutableStateOf(false) }
 
     LaunchedEffect(paused) {
         if (paused) controlsVisible = true
     }
 
-    LaunchedEffect(controlsVisible, paused, userSeeking, interactionTick) {
-        if (controlsVisible && !paused && !userSeeking) {
+    LaunchedEffect(controlsVisible, paused, interactionTick) {
+        while (controlsVisible && !paused) {
             delay(3_000L)
-            controlsVisible = false
+            if (!progress.userSeeking) {
+                controlsVisible = false
+            }
         }
     }
 
@@ -145,16 +205,86 @@ internal fun VideoPlayerOverlay(
         }
     }
 
-    Box(
-        modifier = modifier.pointerInput(videoId) {
+    val gestureMod = Modifier
+        .pointerInput(videoId, isFullscreen) {
+            if (!isFullscreen) return@pointerInput
+            val activity = context as? Activity
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+            var brightnessLevel = activity?.window?.attributes?.screenBrightness
+                ?.takeIf { it in 0f..1f } ?: 0.5f
+            var volumeFloat = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7).toFloat()
+
+            detectVerticalDragGestures(
+                onDragStart = {
+                    swipeDragging = true
+                    brightnessLevel = activity?.window?.attributes?.screenBrightness
+                        ?.takeIf { it in 0f..1f } ?: brightnessLevel
+                    volumeFloat = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7).toFloat()
+                },
+                onDragEnd = {
+                    swipeDragging = false
+                    swipeIndicator = null
+                },
+                onDragCancel = {
+                    swipeDragging = false
+                    swipeIndicator = null
+                },
+                onVerticalDrag = { change, dragAmount ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val deltaRatio = -dragAmount / (h * 0.85f)
+                    if (change.position.x < w * 0.48f) {
+                        // Left side: Brightness
+                        brightnessLevel = (brightnessLevel + deltaRatio).coerceIn(0.03f, 1.0f)
+                        activity?.window?.let { win ->
+                            val lp = win.attributes
+                            lp.screenBrightness = brightnessLevel
+                            win.attributes = lp
+                        }
+                        swipeIndicator = "☀ ${(brightnessLevel * 100).roundToInt()}%"
+                    } else {
+                        // Right side: Volume
+                        volumeFloat = (volumeFloat + deltaRatio * maxVol).coerceIn(0f, maxVol.toFloat())
+                        val targetVol = volumeFloat.roundToInt().coerceIn(0, maxVol)
+                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                        val pct = ((targetVol.toFloat() / maxVol) * 100).roundToInt()
+                        swipeIndicator = if (targetVol == 0) "🔇 0%" else "🔊 $pct%"
+                    }
+                },
+            )
+        }
+        .pointerInput(videoId) {
             detectTapGestures(
+                onPress = {
+                    var boostActive = false
+                    val timerJob = scope.launch {
+                        delay(420L)
+                        if (!swipeDragging) {
+                            boostActive = true
+                            suppressNextTap = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSetTempBoost2x(true)
+                        }
+                    }
+                    tryAwaitRelease()
+                    timerJob.cancel()
+                    if (boostActive) {
+                        onSetTempBoost2x(false)
+                    }
+                },
                 onTap = {
+                    if (suppressNextTap) {
+                        suppressNextTap = false
+                        return@detectTapGestures
+                    }
                     controlsVisible = !controlsVisible
                     if (controlsVisible) interactionTick++
                 },
                 onDoubleTap = { offset ->
                     val w = size.width.toFloat().coerceAtLeast(1f)
                     val ratio = offset.x / w
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     when {
                         ratio < 0.38f -> {
                             onSkipBack10()
@@ -172,16 +302,70 @@ internal fun VideoPlayerOverlay(
                     }
                 },
             )
-        },
-    ) {
-        // Double-tap seek visual feedback pill
-        val fb = seekFeedback
-        if (fb != null) {
-            val isLeft = fb.startsWith("«")
+        }
+
+    Box(modifier = modifier.then(gestureMod)) {
+        // Temporary 2x hold pill
+        AnimatedVisibility(
+            visible = tempBoost2x,
+            enter = fadeIn(tween(100)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (isFullscreen) 18.dp else 10.dp),
+        ) {
             Box(
                 modifier = Modifier
-                    .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .border(1.dp, Wa.Green.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = "2x speed ▶▶",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+        }
+
+        // Fullscreen Brightness / Volume gesture pill
+        AnimatedVisibility(
+            visible = swipeIndicator != null,
+            enter = fadeIn(tween(80)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.Black.copy(alpha = 0.75f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = swipeIndicator ?: "",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+        }
+
+        // Double-tap seek visual feedback pill
+        AnimatedVisibility(
+            visible = seekFeedback != null,
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(if (seekFeedback?.startsWith("«") == true) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 24.dp),
+        ) {
+            val fb = seekFeedback ?: ""
+            Box(
+                modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color.Black.copy(alpha = 0.72f))
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -196,8 +380,26 @@ internal fun VideoPlayerOverlay(
             }
         }
 
+        // Centered loading/buffering spinner when player is buffering or resolving
+        if (buffering && (!controlsVisible || !paused)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = Wa.Green,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+
         AnimatedVisibility(
-            visible = controlsVisible || paused || userSeeking,
+            visible = controlsVisible || paused,
             enter = fadeIn(animationSpec = tween(180)),
             exit = fadeOut(animationSpec = tween(220)),
             modifier = Modifier.fillMaxSize(),
@@ -207,33 +409,152 @@ internal fun VideoPlayerOverlay(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.44f)),
             ) {
+                // Fullscreen top bar: Back button + Song Title + Compact Emoji Reactions
+                if (isFullscreen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopStart)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
+                                ),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleFullscreen()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Exit fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = songTitle.ifBlank { "Watch Party" },
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.SansSerif,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onReact != null) {
+                            Spacer(Modifier.width(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                REACTION_EMOJIS.forEach { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                interactionTick++
+                                                onReact(emoji)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(text = emoji, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 CenterTransportControls(
                     canPrev = canPrev,
                     canNext = canNext,
                     paused = paused,
-                    onPrev = { interactionTick++; onPrev() },
-                    onSkipBack10 = { interactionTick++; onSkipBack10() },
-                    onTogglePlay = { interactionTick++; onTogglePlay() },
-                    onSkipForward10 = { interactionTick++; onSkipForward10() },
-                    onNext = { interactionTick++; onNext() },
+                    buffering = buffering,
+                    onPrev = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onPrev()
+                    },
+                    onSkipBack10 = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onSkipBack10()
+                    },
+                    onTogglePlay = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onTogglePlay()
+                    },
+                    onSkipForward10 = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onSkipForward10()
+                    },
+                    onNext = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onNext()
+                    },
                     modifier = Modifier.align(Alignment.Center),
                 )
 
                 BottomPlayerBar(
-                    position = position,
-                    duration = duration,
-                    userSeeking = userSeeking,
-                    seekValue = seekValue,
+                    progress = progress,
                     muted = muted,
                     isFullscreen = isFullscreen,
+                    zoomFill = zoomFill,
                     selectedQuality = selectedQuality,
+                    activeQuality = activeQuality,
                     hasQualities = availableQualities.isNotEmpty(),
+                    captionsAvailable = captionsAvailable,
+                    captionsEnabled = captionsEnabled,
+                    playbackSpeed = playbackSpeed,
                     onOpenQuality = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         interactionTick++
                         showQualitySheet = true
                     },
-                    onToggleMute = { interactionTick++; onToggleMute() },
-                    onToggleFullscreen = { interactionTick++; onToggleFullscreen() },
+                    onOpenSpeed = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        showSpeedSheet = true
+                    },
+                    onToggleCaptions = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onToggleCaptions()
+                    },
+                    onToggleMute = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onToggleMute()
+                    },
+                    onToggleScaleMode = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onToggleScaleMode()
+                    },
+                    onToggleFullscreen = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        interactionTick++
+                        onToggleFullscreen()
+                    },
                     onSeekChange = { interactionTick++; onSeekChange(it) },
                     onSeekFinished = { interactionTick++; onSeekFinished() },
                     modifier = Modifier.align(Alignment.BottomStart),
@@ -246,11 +567,25 @@ internal fun VideoPlayerOverlay(
         QualityPickerDialog(
             qualities = availableQualities,
             selectedQuality = selectedQuality,
+            activeQuality = activeQuality,
             onSelect = { h ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 showQualitySheet = false
                 onSelectQuality(h)
             },
             onDismiss = { showQualitySheet = false },
+        )
+    }
+
+    if (showSpeedSheet) {
+        SpeedPickerDialog(
+            currentSpeed = playbackSpeed,
+            onSelect = { s ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                showSpeedSheet = false
+                onSelectSpeed(s)
+            },
+            onDismiss = { showSpeedSheet = false },
         )
     }
 }
@@ -260,6 +595,7 @@ private fun CenterTransportControls(
     canPrev: Boolean,
     canNext: Boolean,
     paused: Boolean,
+    buffering: Boolean,
     onPrev: () -> Unit,
     onSkipBack10: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -315,7 +651,13 @@ private fun CenterTransportControls(
                 .clickable(onClick = onTogglePlay),
             contentAlignment = Alignment.Center,
         ) {
-            if (paused) {
+            if (buffering && !paused) {
+                CircularProgressIndicator(
+                    color = Wa.Green,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(28.dp),
+                )
+            } else if (paused) {
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = "Play",
@@ -378,28 +720,38 @@ private fun CenterTransportControls(
 
 @Composable
 private fun BottomPlayerBar(
-    position: Double,
-    duration: Double,
-    userSeeking: Boolean,
-    seekValue: Float,
+    progress: PlayerProgressState,
     muted: Boolean,
     isFullscreen: Boolean,
+    zoomFill: Boolean,
     selectedQuality: Int,
+    activeQuality: Int,
     hasQualities: Boolean,
+    captionsAvailable: Boolean,
+    captionsEnabled: Boolean,
+    playbackSpeed: Float,
     onOpenQuality: () -> Unit,
+    onOpenSpeed: () -> Unit,
+    onToggleCaptions: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleScaleMode: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val position = progress.position
+    val duration = progress.duration
+    val buffered = progress.bufferedPosition
+    val userSeeking = progress.userSeeking
+    val seekValue = progress.seekValue
     val displayPos = if (userSeeking) seekValue.toDouble() else position
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
                 ),
             )
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -414,72 +766,162 @@ private fun BottomPlayerBar(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
+                maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
-            if (hasQualities && selectedQuality > 0) {
+            if (hasQualities) {
+                val qLabel = when {
+                    selectedQuality == 0 && activeQuality > 0 -> "Auto (${activeQuality}p)"
+                    selectedQuality == 0 -> "Auto"
+                    else -> "${selectedQuality}p"
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color.Black.copy(alpha = 0.55f))
                         .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenQuality)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = "${selectedQuality}p ⚙",
+                        text = "$qLabel ⚙",
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
                     )
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
             }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(
+                        1.dp,
+                        if (playbackSpeed != 1.0f) Wa.Green.copy(alpha = 0.6f) else Color.Transparent,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .clickable(onClick = onOpenSpeed)
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = formatSpeed(playbackSpeed),
+                    color = if (playbackSpeed != 1.0f) Wa.Green else Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+            if (captionsAvailable) {
+                Spacer(Modifier.width(5.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (captionsEnabled) Wa.Green.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.48f))
+                        .border(
+                            1.dp,
+                            if (captionsEnabled) Wa.Green else Color.White.copy(alpha = 0.2f),
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable(onClick = onToggleCaptions)
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "CC",
+                        color = if (captionsEnabled) Wa.Green else Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+            Spacer(Modifier.width(5.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = 0.45f))
                     .clickable(onClick = onToggleMute)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
             ) {
                 Text(
                     text = if (muted) "🔇" else "🔊",
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                 )
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(onClick = onToggleScaleMode)
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = if (zoomFill) "Fill" else "Fit",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+            Spacer(Modifier.width(5.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = 0.45f))
                     .clickable(onClick = onToggleFullscreen)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
             ) {
                 Text(
                     text = if (isFullscreen) "⤓ Exit" else "⛶ Full",
                     color = Color.White,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.SansSerif,
                 )
             }
         }
         if (duration > 0.0) {
-            Slider(
-                value = (if (userSeeking) seekValue else position.toFloat())
-                    .coerceIn(0f, duration.toFloat()),
-                onValueChange = onSeekChange,
-                onValueChangeFinished = onSeekFinished,
-                valueRange = 0f..duration.toFloat(),
+            val bufferedFraction = (buffered / duration).toFloat().coerceIn(0f, 1f)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(26.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = Wa.Green,
-                    activeTrackColor = Wa.Green,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                ),
-            )
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                // Grey buffered progress line behind active Slider track
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.22f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(bufferedFraction)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.46f)),
+                    )
+                }
+                Slider(
+                    value = (if (userSeeking) seekValue else position.toFloat())
+                        .coerceIn(0f, duration.toFloat()),
+                    onValueChange = onSeekChange,
+                    onValueChangeFinished = onSeekFinished,
+                    valueRange = 0f..duration.toFloat(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Wa.Green,
+                        activeTrackColor = Wa.Green,
+                        inactiveTrackColor = Color.Transparent,
+                    ),
+                )
+            }
         }
     }
 }
@@ -488,6 +930,7 @@ private fun BottomPlayerBar(
 internal fun QualityPickerDialog(
     qualities: List<Int>,
     selectedQuality: Int,
+    activeQuality: Int,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -507,21 +950,24 @@ internal fun QualityPickerDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Quality for current video",
+                    text = "Video quality",
                     color = Wa.DarkText,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif,
                 )
-                if (selectedQuality > 0) {
-                    Text(
-                        text = "  ·  ${selectedQuality}p",
-                        color = Wa.Green,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
+                val badge = when {
+                    selectedQuality == 0 && activeQuality > 0 -> "  ·  Auto (${activeQuality}p)"
+                    selectedQuality == 0 -> "  ·  Auto"
+                    else -> "  ·  ${selectedQuality}p"
                 }
+                Text(
+                    text = badge,
+                    color = Wa.Green,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
                 Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
@@ -545,6 +991,54 @@ internal fun QualityPickerDialog(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
+                // Auto (ABR) row
+                val autoSelected = selectedQuality == 0
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (autoSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                        .clickable { onSelect(0) }
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                        if (autoSelected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = Wa.Green,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Auto (ABR)",
+                                color = if (autoSelected) Wa.Green else Wa.DarkText,
+                                fontSize = 15.sp,
+                                fontWeight = if (autoSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (activeQuality > 0 && autoSelected) "Recommended · ${activeQuality}p" else "Recommended",
+                                color = Wa.DarkMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        }
+                        Text(
+                            text = "Net speed ke hisaab se adjust hogi",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                    }
+                }
+                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.5f))
+
                 qualities.forEach { h ->
                     val isSelected = h == selectedQuality
                     Row(
@@ -597,20 +1091,154 @@ internal fun QualityPickerDialog(
 }
 
 @Composable
+private fun SpeedPickerDialog(
+    currentSpeed: Float,
+    onSelect: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF141C22))
+                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
+                .padding(vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Playback speed",
+                    color = Wa.DarkText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close",
+                        tint = Wa.DarkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = Wa.DarkLine)
+            SPEED_OPTIONS.forEach { spd ->
+                val isSelected = kotlin.math.abs(spd - currentSpeed) < 0.01f
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                        .clickable { onSelect(spd) }
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = Wa.Green,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (spd == 1.0f) "1x (Normal)" else formatSpeed(spd),
+                        color = if (isSelected) Wa.Green else Wa.DarkText,
+                        fontSize = 15.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Hosts [ExoYoutubePlayer.view] inside an isolated container per composition slot so
+ * Compose `onRelease` of an outgoing slot (e.g. Room <-> PiP <-> Fullscreen) only
+ * clears its own container and NEVER rips the player view out of the new active slot.
+ */
+@Composable
+internal fun PlayerSurfaceHost(
+    player: ExoYoutubePlayer,
+    modifier: Modifier = Modifier,
+) {
+    AndroidView(
+        factory = { ctx ->
+            FrameLayout(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                val v = player.view
+                (v.parent as? ViewGroup)?.removeView(v)
+                addView(
+                    v,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                player.ensureViewAttached()
+            }
+        },
+        update = { container ->
+            val v = player.view
+            if (v.parent !== container) {
+                (v.parent as? ViewGroup)?.removeView(v)
+                container.addView(
+                    v,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+            player.ensureViewAttached()
+        },
+        onRelease = { container ->
+            container.removeAllViews()
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
 internal fun FullscreenPlayerScreen(
     player: ExoYoutubePlayer,
     videoId: String,
+    songTitle: String,
     canPrev: Boolean,
     canNext: Boolean,
     paused: Boolean,
+    buffering: Boolean,
     muted: Boolean,
-    position: Double,
-    duration: Double,
-    userSeeking: Boolean,
-    seekValue: Float,
+    progress: PlayerProgressState,
     showReplay: Boolean,
     availableQualities: List<Int>,
     selectedQuality: Int,
+    activeQuality: Int,
+    zoomFill: Boolean,
+    captionsAvailable: Boolean,
+    captionsEnabled: Boolean,
+    playbackSpeed: Float,
+    tempBoost2x: Boolean,
     floatingReactions: List<FloatingReaction>,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -618,7 +1246,11 @@ internal fun FullscreenPlayerScreen(
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleCaptions: () -> Unit,
+    onToggleScaleMode: () -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onSetTempBoost2x: (Boolean) -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     onReplay: () -> Unit,
@@ -644,6 +1276,9 @@ internal fun FullscreenPlayerScreen(
         onDispose {
             activity?.requestedOrientation = prevOrientation
             if (window != null) {
+                val lp = window.attributes
+                lp.screenBrightness = -1.0f // restore system auto-brightness
+                window.attributes = lp
                 WindowCompat.getInsetsController(window, view)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
@@ -655,12 +1290,8 @@ internal fun FullscreenPlayerScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        AndroidView(
-            factory = {
-                val v = player.view
-                (v.parent as? ViewGroup)?.removeView(v)
-                v
-            },
+        PlayerSurfaceHost(
+            player = player,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -669,52 +1300,39 @@ internal fun FullscreenPlayerScreen(
         } else {
             VideoPlayerOverlay(
                 videoId = videoId,
+                songTitle = songTitle,
                 canPrev = canPrev,
                 canNext = canNext,
                 paused = paused,
+                buffering = buffering,
                 muted = muted,
                 isFullscreen = true,
-                position = position,
-                duration = duration,
-                userSeeking = userSeeking,
-                seekValue = seekValue,
+                progress = progress,
                 availableQualities = availableQualities,
                 selectedQuality = selectedQuality,
+                activeQuality = activeQuality,
+                zoomFill = zoomFill,
+                captionsAvailable = captionsAvailable,
+                captionsEnabled = captionsEnabled,
+                playbackSpeed = playbackSpeed,
+                tempBoost2x = tempBoost2x,
                 onPrev = onPrev,
                 onNext = onNext,
                 onTogglePlay = onTogglePlay,
                 onSkipBack10 = onSkipBack10,
                 onSkipForward10 = onSkipForward10,
                 onToggleMute = onToggleMute,
+                onToggleCaptions = onToggleCaptions,
+                onToggleScaleMode = onToggleScaleMode,
                 onToggleFullscreen = onExitFullscreen,
                 onSelectQuality = onSelectQuality,
+                onSelectSpeed = onSelectSpeed,
+                onSetTempBoost2x = onSetTempBoost2x,
+                onReact = onReact,
                 onSeekChange = onSeekChange,
                 onSeekFinished = onSeekFinished,
                 modifier = Modifier.matchParentSize(),
             )
-        }
-
-        // Compact floating emoji bar in fullscreen top-end
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            REACTION_EMOJIS.forEach { emoji ->
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .clickable { onReact(emoji) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(text = emoji, fontSize = 15.sp)
-                }
-            }
         }
 
         if (floatingReactions.isNotEmpty()) {

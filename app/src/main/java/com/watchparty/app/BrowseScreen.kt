@@ -9,7 +9,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,9 +48,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
+private val BROWSE_PLAYLIST_REGEX = Regex("[?&]list=([A-Za-z0-9_-]{10,})")
+
+private fun extractBrowsePlaylistId(url: String): String? =
+    BROWSE_PLAYLIST_REGEX.find(url)?.groupValues?.getOrNull(1)
+
 @SuppressLint("SetJavaScriptEnabled")
 class BrowseWebHolder(context: Context) {
     var detectedVideoId by mutableStateOf<String?>(null)
+        private set
+    var detectedPlaylistId by mutableStateOf<String?>(null)
         private set
     var canGoBack by mutableStateOf(false)
         private set
@@ -111,6 +117,7 @@ class BrowseWebHolder(context: Context) {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 detectedVideoId = url?.let { extractVideoId(it) }
+                detectedPlaylistId = url?.let { extractBrowsePlaylistId(it) }
                 canGoBack = view?.canGoBack() == true
             }
 
@@ -119,6 +126,7 @@ class BrowseWebHolder(context: Context) {
                 firstVisualReady = true
                 loadProgress = 100
                 detectedVideoId = url?.let { extractVideoId(it) }
+                detectedPlaylistId = url?.let { extractBrowsePlaylistId(it) }
                 canGoBack = view?.canGoBack() == true
                 try {
                     cookieManager.flush()
@@ -208,6 +216,8 @@ fun BrowseScreen(
     holder: BrowseWebHolder,
     onLoadVideo: (String) -> Unit,
     onAddToQueue: (String) -> Unit,
+    onLoadPlaylist: (playlistId: String, seedVideoId: String?) -> Unit,
+    onAddPlaylistToQueue: (playlistId: String, seedVideoId: String?) -> Unit,
 ) {
     LaunchedEffect(holder) {
         holder.onEnterBrowse()
@@ -217,10 +227,6 @@ fun BrowseScreen(
         onDispose {
             holder.onLeaveBrowse()
         }
-    }
-
-    BackHandler(enabled = holder.canGoBack) {
-        holder.goBack()
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
@@ -273,7 +279,8 @@ fun BrowseScreen(
         }
 
         val id = holder.detectedVideoId
-        if (id != null) {
+        val playlistId = holder.detectedPlaylistId
+        if (id != null || playlistId != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -290,14 +297,18 @@ fun BrowseScreen(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Play this in Party",
+                        text = if (playlistId != null) "Play playlist in Party" else "Play this in Party",
                         color = Wa.DarkBg,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
                     )
                     Text(
-                        "Synced ExoPlayer on both phones",
+                        text = if (playlistId != null) {
+                            "Loads full playlist to shared queue"
+                        } else {
+                            "Synced ExoPlayer on both phones"
+                        },
                         color = Wa.DarkBg.copy(alpha = 0.75f),
                         fontSize = 11.sp,
                         fontFamily = FontFamily.SansSerif,
@@ -307,7 +318,13 @@ fun BrowseScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkBg)
-                        .clickable { onLoadVideo(id) }
+                        .clickable {
+                            if (playlistId != null) {
+                                onLoadPlaylist(playlistId, id)
+                            } else if (id != null) {
+                                onLoadVideo(id)
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -323,7 +340,13 @@ fun BrowseScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkBg)
-                        .clickable { onAddToQueue(id) }
+                        .clickable {
+                            if (playlistId != null) {
+                                onAddPlaylistToQueue(playlistId, id)
+                            } else if (id != null) {
+                                onAddToQueue(id)
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Icon(

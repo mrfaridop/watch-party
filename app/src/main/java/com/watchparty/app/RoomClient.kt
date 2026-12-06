@@ -80,7 +80,7 @@ class RoomClient(
     private val clientId: String,
     private val displayName: String,
     private val onPeers: (List<Peer>) -> Unit,
-    private val onChat: (ChatMsg) -> Unit,
+    private val onChat: (List<ChatMsg>) -> Unit,
     private val onPlayer: (PlayerCmd) -> Unit,
     private val onStatus: (String) -> Unit,
     private val onPeerJoined: (String) -> Unit = {},
@@ -529,8 +529,8 @@ class RoomClient(
                         mine = senderCid == clientId,
                     )
                 }
-                postMain {
-                    parsed.forEach { onChat(it) }
+                if (parsed.isNotEmpty()) {
+                    postMain { onChat(parsed) }
                 }
             }
     }
@@ -748,7 +748,7 @@ class RoomClient(
             ts = now,
             mine = true,
         )
-        postMain { onChat(local) }
+        postMain { onChat(listOf(local)) }
 
         scope.launch {
             try {

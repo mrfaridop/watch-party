@@ -68,7 +68,6 @@ class GoogleSyncManager(private val appContext: Context) {
 
     companion object {
         private const val TAG = "WatchPartyGoogleSync"
-        private const val FIREBASE_APP_NAME = "watchparty_sync"
         private const val ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
         private const val MAX_EMAIL_LEN = 160

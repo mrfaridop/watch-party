@@ -31,8 +31,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 43
-        versionName = "0.3.29"
+        versionCode = 49
+        versionName = "0.3.35"
         vectorDrawables { useSupportLibrary = true }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))
@@ -71,9 +71,14 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = when {
+                keystoreProps.isNotEmpty() -> signingConfigs.getByName("release")
+                debugKs.exists() -> signingConfigs.getByName("debugConfig")
+                else -> signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -108,8 +113,10 @@ dependencies {
     val media3Version = "1.3.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
     // Optional Google Sign-In + Firestore saved friend sync
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-auth-ktx")

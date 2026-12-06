@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,17 +27,17 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,15 +50,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,12 +74,26 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-fun HomeScreen(vm: MainViewModel) {
+fun HomeScreen(
+    vm: MainViewModel,
+    activeRoom: Screen.Room? = null,
+    activeController: RoomPlaybackController? = null,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     var name by remember { mutableStateOf(vm.savedName) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val googleAccount by vm.googleAccount.collectAsState()
     val savedFriends by vm.savedFriends.collectAsState()
+    val currentVideoId by vm.currentVideoId.collectAsState()
+    val videoQueue by vm.videoQueue.collectAsState()
+    val videoTitles by vm.videoTitles.collectAsState()
+
+    val hasActiveMedia = activeRoom != null && (currentVideoId.isNotBlank() || videoQueue.isNotEmpty())
+    BackHandler(enabled = hasActiveMedia) {
+        activity?.moveTaskToBack(true)
+    }
 
     // Lightweight local 15s tick so "In room now" badges expire automatically with zero Firestore reads.
     LaunchedEffect(Unit) {
@@ -100,31 +116,30 @@ fun HomeScreen(vm: MainViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(Wa.LightBg)
-            .verticalScroll(rememberScrollState())
-            .imePadding()
-            .padding(bottom = 26.dp),
+            .imePadding(),
     ) {
-        HomeHeader()
-        HomeHeroCard()
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 20.dp),
+        ) {
+            HomeHeader()
+            HomeHeroCard()
 
-        Spacer(Modifier.height(16.dp))
-
-        NameCard(
-            name = name,
-            onNameChange = {
-                val clean = it.take(24)
-                name = clean
-                vm.updateDisplayName(clean)
-            },
-        )
-
-        Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
         if (googleAccount.configured) {
             GoogleSyncCard(
                 account = googleAccount,
                 friends = savedFriends,
                 nowMs = nowMs,
                 displayName = name,
+                onNameChange = {
+                    val clean = it.take(24)
+                    name = clean
+                    vm.updateDisplayName(clean)
+                },
                 onSignIn = { activity ->
                     vm.signInWithGoogle(activity) { googleName ->
                         if (name.isBlank()) {
@@ -155,21 +170,162 @@ fun HomeScreen(vm: MainViewModel) {
                 )
             }
         }
+        }
 
-        Spacer(Modifier.height(16.dp))
-        HomeTrustStrip()
-        Spacer(Modifier.height(20.dp))
+        if (activeRoom != null && activeController != null) {
+            HomeMiniPlayerBar(
+                roomTitle = activeRoom.title,
+                currentVideoId = currentVideoId,
+                songTitle = videoTitles[currentVideoId],
+                hasNext = videoQueue.isNotEmpty(),
+                controller = activeController,
+                onOpenRoom = { vm.reopenRoom() },
+                onCloseRoom = { vm.leaveRoom() },
+            )
+        }
+    }
+}
 
-        Text(
-            text = "Google se login karo, dost ka Gmail jodo aur bina room code ke saath dekho.",
+@Composable
+private fun HomeMiniPlayerBar(
+    roomTitle: String,
+    currentVideoId: String,
+    songTitle: String?,
+    hasNext: Boolean,
+    controller: RoomPlaybackController,
+    onOpenRoom: () -> Unit,
+    onCloseRoom: () -> Unit,
+) {
+    val paused = controller.paused
+    val pos = controller.progress.position
+    val dur = controller.progress.duration
+    val unread = controller.unreadChatCount
+    val headline = when {
+        !songTitle.isNullOrBlank() -> songTitle
+        currentVideoId.isNotBlank() -> "Playing in $roomTitle"
+        else -> "$roomTitle · Room active"
+    }
+    val subline = buildString {
+        append(roomTitle)
+        if (dur > 0.0) {
+            append(" · ")
+            append(fmtDuration(pos))
+            append(" / ")
+            append(fmtDuration(dur))
+        }
+        if (unread > 0) {
+            append(" · $unread new msg")
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .shadow(8.dp, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(Wa.DarkHeader)
+            .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpenRoom)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 32.dp),
-            color = Wa.Hint,
-            fontSize = 10.5.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 15.sp,
-        )
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Wa.Green.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            StatusDot(online = !paused, size = 10.dp, color = if (!paused) Wa.Green else Wa.Amber)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = headline,
+                color = Wa.DarkText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subline,
+                color = if (unread > 0) Wa.Green else Wa.DarkMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (currentVideoId.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Wa.Green)
+                    .clickable { controller.togglePlay() },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (paused) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Play",
+                        tint = Wa.DarkBg,
+                        modifier = Modifier.size(20.dp),
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(
+                            Modifier
+                                .size(width = 3.5.dp, height = 13.dp)
+                                .clip(RoundedCornerShape(1.5.dp))
+                                .background(Wa.DarkBg),
+                        )
+                        Box(
+                            Modifier
+                                .size(width = 3.5.dp, height = 13.dp)
+                                .clip(RoundedCornerShape(1.5.dp))
+                                .background(Wa.DarkBg),
+                        )
+                    }
+                }
+            }
+        }
+        if (hasNext) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Wa.DarkCard)
+                    .clickable { controller.handleNext() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "⏭",
+                    color = Wa.DarkText,
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Wa.DarkCard)
+                .clickable(onClick = onCloseRoom),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Leave room",
+                tint = Wa.DarkMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -178,12 +334,12 @@ private fun HomeHeader() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(46.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .background(Brush.linearGradient(listOf(Wa.Green, Wa.GreenDark))),
             contentAlignment = Alignment.Center,
@@ -192,7 +348,7 @@ private fun HomeHeader() {
                 Icons.Filled.PlayArrow,
                 contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(25.dp),
             )
         }
         Spacer(Modifier.width(12.dp))
@@ -218,7 +374,7 @@ private fun HomeHeader() {
         }
         Box(
             Modifier
-                .size(40.dp)
+                .size(38.dp)
                 .clip(CircleShape)
                 .background(Wa.LightCard)
                 .border(1.dp, Wa.LightLine, CircleShape),
@@ -228,7 +384,7 @@ private fun HomeHeader() {
                 Icons.Filled.Lock,
                 contentDescription = "Private room",
                 tint = Wa.GreenDark,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
     }
@@ -240,7 +396,7 @@ private fun HomeHeroCard() {
         Modifier
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(
                 Brush.linearGradient(
                     listOf(Color(0xFF0E4A3F), Color(0xFF0B2B26), Color(0xFF0B141A)),
@@ -249,92 +405,44 @@ private fun HomeHeroCard() {
             .drawBehind {
                 drawCircle(
                     color = Wa.Green.copy(alpha = 0.14f),
-                    radius = size.width * 0.46f,
-                    center = Offset(size.width * 0.94f, size.height * 0.02f),
-                )
-                drawCircle(
-                    color = Wa.Green.copy(alpha = 0.08f),
-                    radius = size.width * 0.34f,
-                    center = Offset(size.width * 0.86f, size.height * 0.34f),
+                    radius = size.width * 0.42f,
+                    center = Offset(size.width * 0.94f, size.height * 0.04f),
                 )
             }
-            .padding(22.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(Wa.Green, Color(0xFF2DD4BF)))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-                Spacer(Modifier.width(13.dp))
-                Column {
-                    Text(
-                        text = "PRIVATE MOVIE NIGHT",
-                        color = Color(0xFF7FF0D1),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.3.sp,
-                    )
-                    Text(
-                        text = "Saath dekho, bilkul sync",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Wa.Green, Color(0xFF2DD4BF)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp),
+                )
             }
-
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "Ek phone par YouTube song ya video play karo — doosre phone par bhi wahi chalega. Google se login karo aur 1-tap connect karo.",
-                color = Color(0xFFD3E8E2),
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FeaturePill("Play / pause sync", Icons.Filled.PlayArrow)
-                FeaturePill("Chat", Icons.Filled.Send)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "Saath dekho, bilkul sync",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Ek phone par play karo — doosre phone par bhi wahi chalega.",
+                    color = Color(0xFFD3E8E2),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun NameCard(name: String, onNameChange: (String) -> Unit) {
-    val focusManager = LocalFocusManager.current
-    SectionCard(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        padding = 16.dp,
-    ) {
-        SectionLabel("Tumhara naam")
-        Spacer(Modifier.height(9.dp))
-        WaTextField(
-            value = name,
-            onValueChange = onNameChange,
-            placeholder = "e.g. Farid",
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-            leading = {
-                Icon(
-                    Icons.Filled.Person,
-                    contentDescription = null,
-                    tint = Wa.GreenDark,
-                    modifier = Modifier.size(19.dp),
-                )
-            },
-        )
     }
 }
 
@@ -344,6 +452,7 @@ private fun GoogleSyncCard(
     friends: List<SavedFriendPair>,
     nowMs: Long,
     displayName: String,
+    onNameChange: (String) -> Unit,
     onSignIn: (Activity) -> Unit,
     onSignOut: (Activity?) -> Unit,
     onClearError: () -> Unit,
@@ -400,6 +509,7 @@ private fun GoogleSyncCard(
                 friends = friends,
                 nowMs = nowMs,
                 displayName = displayName,
+                onNameChange = onNameChange,
                 onSignOut = { onSignOut(activity) },
                 onJoinSelfRoom = onJoinSelfRoom,
                 onAddFriend = onAddFriend,
@@ -427,6 +537,7 @@ private fun GoogleSignedInContent(
     friends: List<SavedFriendPair>,
     nowMs: Long,
     displayName: String,
+    onNameChange: (String) -> Unit,
     onSignOut: () -> Unit,
     onJoinSelfRoom: () -> Unit,
     onAddFriend: (String, (String?) -> Unit) -> Unit,
@@ -437,6 +548,8 @@ private fun GoogleSignedInContent(
     val focusManager = LocalFocusManager.current
     var friendEmail by remember { mutableStateOf("") }
     var savingFriend by remember { mutableStateOf(false) }
+    var showEditName by remember { mutableStateOf(false) }
+    var draftName by remember { mutableStateOf("") }
 
     fun submitFriend() {
         if (savingFriend || !friendEmail.contains("@")) return
@@ -453,6 +566,8 @@ private fun GoogleSignedInContent(
         }
     }
 
+    val effectiveDisplayName = displayName.ifBlank { account.displayName.ifBlank { "Signed in" } }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -465,14 +580,35 @@ private fun GoogleSignedInContent(
         StatusDot(online = true, size = 8.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = displayName.ifBlank { account.displayName.ifBlank { "Signed in" } },
-                color = Wa.Ink,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = effectiveDisplayName,
+                    color = Wa.Ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            draftName = effectiveDisplayName
+                            showEditName = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit name",
+                        tint = Wa.Muted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
             Text(
                 text = account.email,
                 color = Wa.Muted,
@@ -491,6 +627,43 @@ private fun GoogleSignedInContent(
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onSignOut)
                 .padding(horizontal = 8.dp, vertical = 5.dp),
+        )
+    }
+
+    if (showEditName) {
+        AlertDialog(
+            onDismissRequest = { showEditName = false },
+            title = { Text("Naam badlo") },
+            text = {
+                WaTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it.take(24) },
+                    placeholder = "e.g. Farid",
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val clean = draftName.trim()
+                            if (clean.isNotBlank()) onNameChange(clean)
+                            showEditName = false
+                        },
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clean = draftName.trim()
+                    if (clean.isNotBlank()) onNameChange(clean)
+                    showEditName = false
+                }) {
+                    Text("Save", color = Wa.GreenDark, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditName = false }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 
@@ -675,34 +848,5 @@ private fun FriendPairRow(
                 modifier = Modifier.size(16.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun HomeTrustStrip() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        MiniFeature(
-            title = "Google sync",
-            subtitle = "1-tap connect",
-            icon = Icons.Filled.Person,
-            modifier = Modifier.weight(1f),
-        )
-        MiniFeature(
-            title = "Free",
-            subtitle = "Card nahi",
-            icon = Icons.Filled.CheckCircle,
-            modifier = Modifier.weight(1f),
-        )
-        MiniFeature(
-            title = "Private",
-            subtitle = "Sirf 2 log",
-            icon = Icons.Filled.Lock,
-            modifier = Modifier.weight(1f),
-        )
     }
 }
