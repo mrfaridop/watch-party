@@ -1,6 +1,7 @@
 package com.watchparty.app
 
 import android.content.Context
+import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -13,8 +14,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -29,6 +35,152 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
+
+/**
+ * Wraps [HttpDataSource] for YouTube `googlevideo.com` progressive streams so
+ * open-ended GETs (especially at byte 0) are fetched as bounded 512 KB HTTP Range
+ * chunks. YouTube's CDN often throttles or stalls un-ranged byte-0 adaptive requests
+ * until a Range seek is issued; chunked Range requests stream immediately at full speed.
+ */
+@OptIn(UnstableApi::class)
+private class YoutubeChunkedDataSource(
+    private val upstream: HttpDataSource,
+    private val chunkSizeBytes: Long = 512L * 1024L,
+) : DataSource {
+
+    private var baseSpec: DataSpec? = null
+    private var currentPos: Long = 0L
+    private var bytesRemainingInChunk: Long = 0L
+    private var totalLength: Long = C.LENGTH_UNSET.toLong()
+    private var chunkedMode: Boolean = false
+    private var opened: Boolean = false
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        close()
+        baseSpec = dataSpec
+        val uriStr = dataSpec.uri.toString()
+        val isGoogleVideo = uriStr.contains("googlevideo.com", ignoreCase = true)
+        val isManifest = uriStr.contains(".m3u8", ignoreCase = true) ||
+            uriStr.contains("/playlist/index.m3u8", ignoreCase = true)
+
+        if (!isGoogleVideo || isManifest || dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            chunkedMode = false
+            val len = upstream.open(dataSpec)
+            opened = true
+            return len
+        }
+
+        chunkedMode = true
+        currentPos = dataSpec.position
+        totalLength = C.LENGTH_UNSET.toLong()
+        openNextChunk()
+        return if (totalLength != C.LENGTH_UNSET.toLong()) {
+            (totalLength - dataSpec.position).coerceAtLeast(0L)
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    private fun openNextChunk(): Boolean {
+        val spec = baseSpec ?: return false
+        if (totalLength != C.LENGTH_UNSET.toLong() && currentPos >= totalLength) {
+            return false
+        }
+        val reqLen = if (totalLength != C.LENGTH_UNSET.toLong()) {
+            minOf(chunkSizeBytes, totalLength - currentPos)
+        } else {
+            chunkSizeBytes
+        }
+        if (reqLen <= 0L) return false
+
+        val chunkSpec = spec.buildUpon()
+            .setPosition(currentPos)
+            .setLength(reqLen)
+            .build()
+
+        val respLen = upstream.open(chunkSpec)
+        opened = true
+
+        if (totalLength == C.LENGTH_UNSET.toLong()) {
+            val contentRange = upstream.responseHeaders["Content-Range"]?.firstOrNull()
+                ?: upstream.responseHeaders["content-range"]?.firstOrNull()
+            val slashIdx = contentRange?.lastIndexOf('/') ?: -1
+            if (slashIdx > 0 && slashIdx + 1 < contentRange!!.length) {
+                val parsed = contentRange.substring(slashIdx + 1).trim().toLongOrNull()
+                if (parsed != null && parsed > 0L) {
+                    totalLength = parsed
+                }
+            }
+            if (totalLength == C.LENGTH_UNSET.toLong()) {
+                val clen = spec.uri.getQueryParameter("clen")?.toLongOrNull()
+                if (clen != null && clen > 0L) {
+                    totalLength = clen
+                }
+            }
+        }
+
+        bytesRemainingInChunk = if (respLen != C.LENGTH_UNSET.toLong()) respLen else reqLen
+        if (upstream.responseCode == 200) {
+            chunkedMode = false
+        }
+        return true
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (!chunkedMode) {
+            return upstream.read(buffer, offset, length)
+        }
+        while (true) {
+            val n = upstream.read(buffer, offset, length)
+            if (n != C.RESULT_END_OF_INPUT) {
+                if (n > 0) {
+                    currentPos += n
+                    if (bytesRemainingInChunk != C.LENGTH_UNSET.toLong()) {
+                        bytesRemainingInChunk -= n
+                    }
+                }
+                return n
+            }
+            try {
+                upstream.close()
+            } catch (_: Throwable) {
+            }
+            opened = false
+            if (totalLength != C.LENGTH_UNSET.toLong() && currentPos >= totalLength) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (totalLength == C.LENGTH_UNSET.toLong() && bytesRemainingInChunk > 0L) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (!openNextChunk()) {
+                return C.RESULT_END_OF_INPUT
+            }
+        }
+    }
+
+    override fun getUri(): Uri? = upstream.uri ?: baseSpec?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    override fun close() {
+        if (opened) {
+            opened = false
+            try {
+                upstream.close()
+            } catch (_: Throwable) {
+            }
+        }
+        baseSpec = null
+        chunkedMode = false
+        bytesRemainingInChunk = 0L
+        totalLength = C.LENGTH_UNSET.toLong()
+    }
+}
 
 @OptIn(UnstableApi::class)
 class ExoYoutubePlayer(context: Context) {
@@ -76,28 +228,40 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private val player: ExoPlayer? = try {
-        ExoPlayer.Builder(appCtx).build().apply {
-            try {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                        .build(),
-                    true,
-                )
-            } catch (_: Throwable) {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 45_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        ExoPlayer.Builder(appCtx)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                try {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                            .build(),
+                        true,
+                    )
+                } catch (_: Throwable) {
+                }
+                try {
+                    setHandleAudioBecomingNoisy(true)
+                } catch (_: Throwable) {
+                }
+                try {
+                    setWakeMode(C.WAKE_MODE_NETWORK)
+                } catch (_: Throwable) {
+                }
+                repeatMode = Player.REPEAT_MODE_OFF
+                playerView?.player = this
             }
-            try {
-                setHandleAudioBecomingNoisy(true)
-            } catch (_: Throwable) {
-            }
-            try {
-                setWakeMode(C.WAKE_MODE_NETWORK)
-            } catch (_: Throwable) {
-            }
-            repeatMode = Player.REPEAT_MODE_OFF
-            playerView?.player = this
-        }
     } catch (_: Throwable) {
         null
     }
@@ -109,6 +273,7 @@ class ExoYoutubePlayer(context: Context) {
     private var pendingAction: String? = null
     @Volatile private var pendingTarget = ""
     @Volatile private var resolveGen = 0L
+    @Volatile private var startNudgedGen = -1L
 
     @Volatile private var errorRetries = 0
     @Volatile private var retrySeq = 0
@@ -151,6 +316,22 @@ class ExoYoutubePlayer(context: Context) {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
                     onVideoEnded?.invoke()
+                } else if (state == Player.STATE_READY && exo.playWhenReady) {
+                    val genSnap = resolveGen
+                    if (startNudgedGen != genSnap && exo.currentPosition <= 50L) {
+                        scope.launch(Dispatchers.Main) {
+                            delay(1_800L)
+                            if (resolveGen != genSnap || startNudgedGen == genSnap) return@launch
+                            if (exo.playbackState == Player.STATE_READY &&
+                                exo.playWhenReady &&
+                                exo.currentPosition <= 50L &&
+                                exo.duration > 3_000L
+                            ) {
+                                startNudgedGen = genSnap
+                                exo.seekTo(250L)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -215,7 +396,6 @@ class ExoYoutubePlayer(context: Context) {
         if (height <= 0 || height == selectedHeight) return
 
         if (s.hasHls()) {
-            // Find the exact matching HLS video track and apply a TrackSelectionOverride.
             val tracks = p.currentTracks
             var matchedGroup: Tracks.Group? = null
             var matchedTrackIdx = -1
@@ -253,10 +433,13 @@ class ExoYoutubePlayer(context: Context) {
         try {
             val newSource = buildSourceForOption(s, option)
             selectedHeight = height
-            p.setMediaSource(newSource)
-            p.prepare()
-            if (resumeMs > 0L) p.seekTo(resumeMs)
+            if (resumeMs > 0L) {
+                p.setMediaSource(newSource, resumeMs)
+            } else {
+                p.setMediaSource(newSource, true)
+            }
             p.playWhenReady = wasPlaying
+            p.prepare()
             onQualitiesChanged?.invoke(availableHeights, selectedHeight)
         } catch (_: Throwable) {
             onStatus?.invoke("${height}p switch nahi ho paya — doosri quality try karo")
@@ -293,6 +476,7 @@ class ExoYoutubePlayer(context: Context) {
             return
         }
         val gen = ++resolveGen
+        startNudgedGen = -1L
         resolving = true
         pendingTarget = videoId
         mediaReady = false
@@ -357,7 +541,6 @@ class ExoYoutubePlayer(context: Context) {
                         selectedHeight = initialOption?.height ?: 0
 
                         if (streams.hasHls()) {
-                            // Force ExoPlayer to start on the lowest available HLS bitrate/resolution
                             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                 .setForceLowestBitrate(true)
@@ -375,13 +558,42 @@ class ExoYoutubePlayer(context: Context) {
                             buildSource(streams)
                         }
 
+                        // Consume any queued play/pause/seek BEFORE prepare() so we set
+                        // the exact start position atomically without aborting byte-0 buffering.
+                        val queuedAct = pendingAction
+                        pendingAction = null
+                        var startPosMs = retrySeekMs.coerceAtLeast(0L)
+                        var shouldPlay = resumeAfterRetry
+                        if (queuedAct != null) {
+                            val parts = queuedAct.split(":")
+                            val kind = parts[0]
+                            val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
+                            when (kind) {
+                                "play" -> {
+                                    startPosMs = tMs
+                                    shouldPlay = true
+                                    resumeAfterRetry = true
+                                }
+                                "pause" -> {
+                                    startPosMs = tMs
+                                    shouldPlay = false
+                                    resumeAfterRetry = false
+                                }
+                                "seek" -> {
+                                    startPosMs = tMs
+                                }
+                            }
+                        }
+
                         mediaReady = true
                         p.volume = if (userMuted) 0f else 1f
-                        p.setMediaSource(source)
+                        if (startPosMs > 0L) {
+                            p.setMediaSource(source, startPosMs)
+                        } else {
+                            p.setMediaSource(source, /* resetPosition = */ true)
+                        }
+                        p.playWhenReady = shouldPlay
                         p.prepare()
-                        if (retrySeekMs > 0) p.seekTo(retrySeekMs)
-                        if (resumeAfterRetry) p.playWhenReady = true
-                        applyPending()
                         onStatus?.invoke("")
                         if (heightsDesc.isNotEmpty()) {
                             onQualitiesChanged?.invoke(heightsDesc, selectedHeight)
@@ -440,7 +652,7 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    private fun buildDataSourceFactory(streams: YoutubeResolver.Streams): DefaultDataSource.Factory {
+    private fun buildHttpFactory(streams: YoutubeResolver.Streams): DefaultHttpDataSource.Factory {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(streams.userAgent)
             .setAllowCrossProtocolRedirects(true)
@@ -455,21 +667,35 @@ class ExoYoutubePlayer(context: Context) {
                 ),
             )
         }
-        return DefaultDataSource.Factory(appCtx, httpFactory)
+        return httpFactory
+    }
+
+    private fun buildChunkedDataSourceFactory(streams: YoutubeResolver.Streams): DataSource.Factory {
+        val httpFactory = buildHttpFactory(streams)
+        return DataSource.Factory { YoutubeChunkedDataSource(httpFactory.createDataSource()) }
+    }
+
+    private fun buildHlsDataSourceFactory(streams: YoutubeResolver.Streams): DataSource.Factory {
+        return DefaultDataSource.Factory(appCtx, buildHttpFactory(streams))
     }
 
     private fun buildSourceForOption(
         streams: YoutubeResolver.Streams,
         option: YoutubeResolver.QualityOption,
     ): MediaSource {
-        val dsFactory = buildDataSourceFactory(streams)
+        val dsFactory = buildChunkedDataSourceFactory(streams)
         return when {
             !option.videoUrl.isNullOrBlank() && !streams.audioUrl.isNullOrBlank() -> {
                 val video = ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(MediaItem.fromUri(option.videoUrl))
                 val audio = ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(MediaItem.fromUri(streams.audioUrl))
-                MergingMediaSource(video, audio)
+                MergingMediaSource(
+                    /* adjustPeriodTimeOffsets = */ true,
+                    /* clipDurations = */ true,
+                    video,
+                    audio,
+                )
             }
             !option.muxedUrl.isNullOrBlank() -> {
                 ProgressiveMediaSource.Factory(dsFactory)
@@ -480,21 +706,28 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private fun buildSource(streams: YoutubeResolver.Streams): MediaSource {
-        val dsFactory = buildDataSourceFactory(streams)
         return when {
             streams.hasAdaptivePair() -> {
+                val dsFactory = buildChunkedDataSourceFactory(streams)
                 val video = ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(MediaItem.fromUri(streams.videoUrl!!))
                 val audio = ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(MediaItem.fromUri(streams.audioUrl!!))
-                MergingMediaSource(video, audio)
+                MergingMediaSource(
+                    /* adjustPeriodTimeOffsets = */ true,
+                    /* clipDurations = */ true,
+                    video,
+                    audio,
+                )
             }
             !streams.muxedUrl.isNullOrBlank() -> {
+                val dsFactory = buildChunkedDataSourceFactory(streams)
                 ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(MediaItem.fromUri(streams.muxedUrl))
             }
             streams.hasHls() -> {
-                HlsMediaSource.Factory(dsFactory)
+                val hlsFactory = buildHlsDataSourceFactory(streams)
+                HlsMediaSource.Factory(hlsFactory)
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(MediaItem.fromUri(streams.hlsUrl!!))
             }
@@ -510,12 +743,6 @@ class ExoYoutubePlayer(context: Context) {
         apply(action)
     }
 
-    private fun applyPending() {
-        val act = pendingAction
-        pendingAction = null
-        if (act != null) apply(act)
-    }
-
     private fun apply(action: String) {
         val p = player ?: return
         val parts = action.split(":")
@@ -523,12 +750,16 @@ class ExoYoutubePlayer(context: Context) {
         val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
         when (kind) {
             "play" -> {
-                p.seekTo(tMs)
+                if (tMs > 0L || p.currentPosition > 500L) {
+                    p.seekTo(tMs)
+                }
                 p.playWhenReady = true
                 resumeAfterRetry = true
             }
             "pause" -> {
-                p.seekTo(tMs)
+                if (kotlin.math.abs(p.currentPosition - tMs) > 500L) {
+                    p.seekTo(tMs)
+                }
                 p.playWhenReady = false
                 resumeAfterRetry = false
             }
@@ -554,7 +785,7 @@ class ExoYoutubePlayer(context: Context) {
 
     fun isBuffering(): Boolean {
         val p = player ?: return false
-        return resolving || p.playbackState == Player.STATE_BUFFERING
+        return resolving || !mediaReady || p.playbackState == Player.STATE_BUFFERING
     }
 
     fun isReady(): Boolean {

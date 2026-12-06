@@ -490,7 +490,7 @@ fun RoomScreen(
                 } else if (duration > 0.0 && abs(t - lastT) > 2.0) {
                     lastT = t; refT = t; refAt = n
                     if (isLeader) vm.sendSeek(t)
-                } else if (refPlaying) {
+                } else if (refPlaying && duration > 0.0 && t > 0.5) {
                     val expected = refT + (n - refAt) / 1000.0
                     if (abs(t - expected) > 2.5) {
                         suppressUntil = n + 1200; lastT = expected; player.seek(expected)
