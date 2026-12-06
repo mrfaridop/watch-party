@@ -21,3 +21,7 @@
 -dontwarn com.google.firebase.**
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+
+# WebRTC P2P Voice Chat
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -29,6 +30,18 @@ data class Peer(
     val id: String,
     val name: String,
     val lastSeen: Long,
+    val voiceActive: Boolean = false,
+)
+
+data class VoiceSignal(
+    val id: String,
+    val senderClientId: String,
+    val targetClientId: String,
+    val sessionId: String,
+    val type: String,
+    val sdp: String,
+    val candidates: List<String>,
+    val ts: Long,
 )
 
 data class ChatMsg(
@@ -87,6 +100,8 @@ class RoomClient(
     private val onQueue: (List<String>) -> Unit = {},
     private val onReaction: (ReactionEvent) -> Unit = {},
     private val onChatCleared: (Long) -> Unit = {},
+    private val onVoiceSignal: (VoiceSignal) -> Unit = {},
+    private val onMusicVolume: (Float) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "WatchPartyRoomFS"
@@ -109,6 +124,7 @@ class RoomClient(
         val id: String,
         val name: String,
         val online: Boolean,
+        val voiceActive: Boolean,
         val remoteLastSeenMs: Long,
         val localFreshUntilMs: Long,
     )
@@ -127,8 +143,15 @@ class RoomClient(
     private var roomListener: ListenerRegistration? = null
     private var peersListener: ListenerRegistration? = null
     private var messagesListener: ListenerRegistration? = null
+    private var voiceSignalsListener: ListenerRegistration? = null
     private var presenceJob: Job? = null
     private var prunePeersJob: Job? = null
+
+    @Volatile
+    private var localVoiceActive = false
+
+    private val seenSignalIds = HashSet<String>()
+    private val sentSignalDocIds = Collections.synchronizedList(ArrayList<String>())
 
     @Volatile
     private var running = false
@@ -155,6 +178,7 @@ class RoomClient(
     private var initializedRoomSnap = false
     private var lastHandledActionKey = ""
     private var lastHandledReactionId = ""
+    private var lastHandledVolumeSeq = 0L
     private var lastEmittedQueue: List<String> = emptyList()
     private val knownPeerIds = HashSet<String>()
 
@@ -164,6 +188,7 @@ class RoomClient(
     private val pendingLock = Any()
     private var pendingPlayback: PendingPlayback? = null
     private var pendingQueue: List<String>? = null
+    private var pendingVolume: Float? = null
     private val pendingChats = ArrayDeque<String>()
 
     /**
@@ -203,6 +228,7 @@ class RoomClient(
         roomListener?.remove(); roomListener = null
         peersListener?.remove(); peersListener = null
         messagesListener?.remove(); messagesListener = null
+        voiceSignalsListener?.remove(); voiceSignalsListener = null
         presenceJob?.cancel(); presenceJob = null
         prunePeersJob?.cancel(); prunePeersJob = null
         beginConnect()
@@ -211,7 +237,7 @@ class RoomClient(
     private fun beginConnect() {
         postMain {
             onStatus("Connecting…")
-            onPeers(listOf(Peer(clientId, safeDisplayName, System.currentTimeMillis())))
+            onPeers(listOf(Peer(clientId, safeDisplayName, System.currentTimeMillis(), localVoiceActive)))
         }
 
         connectJob?.cancel()
@@ -235,6 +261,7 @@ class RoomClient(
             attachRoomListener()
             attachPeersListener()
             attachMessagesListener()
+            attachVoiceSignalsListener()
             startPresenceLoop(uid)
             startPeerPruneLoop()
             flushPendingActions()
@@ -244,17 +271,21 @@ class RoomClient(
     private fun flushPendingActions() {
         val play: PendingPlayback?
         val queue: List<String>?
+        val vol: Float?
         val chats: List<String>
         synchronized(pendingLock) {
             play = pendingPlayback
             pendingPlayback = null
             queue = pendingQueue
             pendingQueue = null
+            vol = pendingVolume
+            pendingVolume = null
             chats = pendingChats.toList()
             pendingChats.clear()
         }
         play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action) }
         queue?.let { sendQueue(it) }
+        vol?.let { sendMusicVolume(it) }
         chats.forEach { sendChat(it) }
     }
 
@@ -283,6 +314,9 @@ class RoomClient(
             "lastReactionName" to "",
             "lastReactionBy" to "",
             "chatClearedAt" to 0L,
+            "musicVolume" to 1.0,
+            "volumeSeq" to 0L,
+            "volumeBy" to "",
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -348,6 +382,12 @@ class RoomClient(
         val reactionName = snap.getString("lastReactionName").orEmpty().ifBlank { "Friend" }
         val reactionBy = snap.getString("lastReactionBy").orEmpty()
 
+        val hasMusicVolume = snap.contains("musicVolume")
+        val remoteVol = (snap.getDouble("musicVolume") ?: 1.0).toFloat().coerceIn(0f, 1f)
+        val volumeSeq = snap.getLong("volumeSeq") ?: 0L
+        val volumeBy = snap.getString("volumeBy").orEmpty()
+        bumpSeqAbove(volumeSeq)
+
         if (rawQueue != lastEmittedQueue) {
             lastEmittedQueue = rawQueue
             postMain { onQueue(rawQueue) }
@@ -360,6 +400,10 @@ class RoomClient(
             initializedRoomSnap = true
             lastHandledActionKey = actionKey
             lastHandledReactionId = reactionId
+            lastHandledVolumeSeq = volumeSeq
+            if (hasMusicVolume) {
+                postMain { onMusicVolume(remoteVol) }
+            }
             if (videoId.isNotBlank() && actionBy != clientId) {
                 currentVid = videoId
                 lastPlaying = playing
@@ -370,6 +414,13 @@ class RoomClient(
                 postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
             }
             return
+        }
+
+        if (hasMusicVolume && volumeSeq > lastHandledVolumeSeq) {
+            lastHandledVolumeSeq = volumeSeq
+            if (volumeBy != clientId) {
+                postMain { onMusicVolume(remoteVol) }
+            }
         }
 
         if (reactionId.isNotBlank() && reactionId != lastHandledReactionId) {
@@ -435,6 +486,7 @@ class RoomClient(
                         seenIds.add(cid)
 
                         val online = doc.getBoolean("online") ?: false
+                        val voiceActive = doc.getBoolean("voiceActive") ?: false
                         val remoteLastSeen = doc.getLong("lastSeenMs") ?: 0L
                         val serverUpdatedMs = doc.getTimestamp("updatedAt")?.toDate()?.time
                         val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
@@ -455,6 +507,7 @@ class RoomClient(
                             id = cid,
                             name = name,
                             online = online,
+                            voiceActive = voiceActive,
                             remoteLastSeenMs = remoteLastSeen,
                             localFreshUntilMs = freshUntil,
                         )
@@ -479,13 +532,13 @@ class RoomClient(
     private fun emitActivePeers(newlyJoinedOut: MutableList<String>?) {
         val now = System.currentTimeMillis()
         val active = ArrayList<Peer>()
-        active.add(Peer(clientId, safeDisplayName, now))
+        active.add(Peer(clientId, safeDisplayName, now, localVoiceActive))
 
         synchronized(peerLock) {
             trackedPeers.values.forEach { p ->
                 val isFresh = p.online && now < p.localFreshUntilMs
                 if (isFresh) {
-                    active.add(Peer(p.id, p.name, now))
+                    active.add(Peer(p.id, p.name, now, p.voiceActive))
                     if (knownPeerIds.add(p.id)) {
                         newlyJoinedOut?.add(p.id)
                     }
@@ -549,6 +602,7 @@ class RoomClient(
                             "uid" to uid,
                             "name" to safeDisplayName,
                             "online" to true,
+                            "voiceActive" to localVoiceActive,
                             "lastSeenMs" to now,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
@@ -559,6 +613,7 @@ class RoomClient(
                             mapOf(
                                 "name" to safeDisplayName,
                                 "online" to true,
+                                "voiceActive" to localVoiceActive,
                                 "lastSeenMs" to now,
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             ),
@@ -728,6 +783,31 @@ class RoomClient(
         }
     }
 
+    fun sendMusicVolume(volume: Float) {
+        val clamped = ((volume.coerceIn(0f, 1f) * 100f).toInt() / 100.0).coerceIn(0.0, 1.0)
+        if (!running) return
+        if (!roomReady) {
+            synchronized(pendingLock) { pendingVolume = clamped.toFloat() }
+            return
+        }
+        val seq = nextSeq()
+        lastHandledVolumeSeq = seq
+        scope.launch {
+            try {
+                roomRef.update(
+                    mapOf(
+                        "musicVolume" to clamped,
+                        "volumeSeq" to seq,
+                        "volumeBy" to clientId,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            }
+        }
+    }
+
     fun sendChat(text: String) {
         val cleanText = text.trim().take(MAX_MSG_LEN)
         val uid = auth.currentUser?.uid
@@ -787,6 +867,157 @@ class RoomClient(
         }
     }
 
+    private fun attachVoiceSignalsListener() {
+        voiceSignalsListener?.remove()
+        voiceSignalsListener = roomRef.collection("voiceSignals")
+            .whereEqualTo("targetClientId", clientId)
+            .limit(80)
+            .addSnapshotListener { snapshot, error ->
+                if (!running) return@addSnapshotListener
+                if (error != null) {
+                    logFirestoreError(error, FirestoreOperationType.LIST, "rooms/$cleanRoomCode/voiceSignals")
+                    return@addSnapshotListener
+                }
+                val docs = snapshot?.documents ?: return@addSnapshotListener
+                val now = System.currentTimeMillis()
+                val parsed = docs.mapNotNull { doc ->
+                    val id = doc.getString("id") ?: doc.id
+                    val senderCid = doc.getString("senderClientId").orEmpty()
+                    val targetCid = doc.getString("targetClientId").orEmpty()
+                    val sessionId = doc.getString("sessionId").orEmpty()
+                    val type = doc.getString("type").orEmpty()
+                    val sdp = doc.getString("sdp").orEmpty()
+                    val ts = doc.getLong("ts") ?: 0L
+                    if (id.isBlank() || senderCid == clientId || targetCid != clientId) return@mapNotNull null
+                    if (sessionId.isBlank() || type.isBlank()) return@mapNotNull null
+                    if (ts > 0L && now - ts > 120_000L) return@mapNotNull null
+                    val rawCandidates = (doc.get("candidates") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        ?.take(40)
+                        ?: emptyList()
+                    val isFresh = synchronized(seenSignalIds) {
+                        if (seenSignalIds.size > 500) seenSignalIds.clear()
+                        seenSignalIds.add(id)
+                    }
+                    if (!isFresh) return@mapNotNull null
+                    VoiceSignal(
+                        id = id,
+                        senderClientId = senderCid,
+                        targetClientId = targetCid,
+                        sessionId = sessionId,
+                        type = type,
+                        sdp = sdp,
+                        candidates = rawCandidates,
+                        ts = ts,
+                    )
+                }.sortedBy { it.ts }
+
+                if (parsed.isNotEmpty()) {
+                    postMain {
+                        parsed.forEach { onVoiceSignal(it) }
+                    }
+                }
+            }
+    }
+
+    fun setVoiceActive(active: Boolean) {
+        if (localVoiceActive == active) return
+        localVoiceActive = active
+        emitActivePeers(null)
+        if (!running || !roomReady) return
+        val uid = auth.currentUser?.uid
+        val now = System.currentTimeMillis()
+        scope.launch {
+            try {
+                peerRef.update(
+                    mapOf(
+                        "voiceActive" to active,
+                        "lastSeenMs" to now,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } catch (_: Throwable) {
+                if (!uid.isNullOrBlank()) {
+                    try {
+                        peerRef.set(
+                            hashMapOf<String, Any>(
+                                "clientId" to clientId,
+                                "uid" to uid,
+                                "name" to safeDisplayName,
+                                "online" to true,
+                                "voiceActive" to active,
+                                "lastSeenMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendVoiceSignal(
+        targetClientId: String,
+        sessionId: String,
+        type: String,
+        sdp: String = "",
+        candidates: List<String> = emptyList(),
+    ) {
+        val uid = auth.currentUser?.uid
+        if (!running || !roomReady || uid.isNullOrBlank()) return
+        val cleanTarget = targetClientId.trim().take(128)
+        val cleanSession = sessionId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
+        if (cleanTarget.isBlank() || cleanSession.isBlank()) return
+        if (type !in listOf("offer", "answer", "ice_batch")) return
+        if (type == "offer") {
+            clearMyVoiceSignals()
+        }
+        val safeSdp = sdp.take(16384)
+        val safeCandidates = candidates.map { it.take(512) }.take(40)
+        val now = System.currentTimeMillis()
+        val sigId = "vs-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
+        sentSignalDocIds.add(sigId)
+
+        scope.launch {
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "id" to sigId,
+                    "senderUid" to uid,
+                    "senderClientId" to clientId,
+                    "targetClientId" to cleanTarget,
+                    "sessionId" to cleanSession,
+                    "type" to type,
+                    "sdp" to safeSdp,
+                    "candidates" to safeCandidates,
+                    "ts" to now,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                roomRef.collection("voiceSignals").document(sigId).set(payload).await()
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/voiceSignals/$sigId")
+            }
+        }
+    }
+
+    fun clearMyVoiceSignals() {
+        val toDelete = synchronized(sentSignalDocIds) {
+            val copy = sentSignalDocIds.toList()
+            sentSignalDocIds.clear()
+            copy
+        }
+        if (toDelete.isEmpty()) return
+        val col = roomRef.collection("voiceSignals")
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            toDelete.forEach { docId ->
+                try {
+                    col.document(docId).delete().await()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     fun refresh() {
         if (!running) return
         if (!roomReady) {
@@ -801,6 +1032,7 @@ class RoomClient(
                     mapOf(
                         "name" to safeDisplayName,
                         "online" to true,
+                        "voiceActive" to localVoiceActive,
                         "lastSeenMs" to now,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
@@ -813,6 +1045,7 @@ class RoomClient(
                             "uid" to uid,
                             "name" to safeDisplayName,
                             "online" to true,
+                            "voiceActive" to localVoiceActive,
                             "lastSeenMs" to now,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
@@ -828,12 +1061,16 @@ class RoomClient(
         if (!running) return
         running = false
         roomReady = false
+        localVoiceActive = false
         connectJob?.cancel(); connectJob = null
         presenceJob?.cancel(); presenceJob = null
         prunePeersJob?.cancel(); prunePeersJob = null
         roomListener?.remove(); roomListener = null
         peersListener?.remove(); peersListener = null
         messagesListener?.remove(); messagesListener = null
+        voiceSignalsListener?.remove(); voiceSignalsListener = null
+
+        clearMyVoiceSignals()
 
         val ref = peerRef
         val inviteRef = pairInviteRef

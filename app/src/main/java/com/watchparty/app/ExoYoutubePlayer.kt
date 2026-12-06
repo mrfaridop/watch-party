@@ -212,6 +212,8 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile var onVideoAspectRatioChanged: ((width: Int, height: Int) -> Unit)? = null
 
     @Volatile private var userMuted = false
+    @Volatile private var voiceCallActive = false
+    @Volatile private var musicVolume = 1.0f
 
     private val root = FrameLayout(uiCtx)
 
@@ -276,7 +278,7 @@ class ExoYoutubePlayer(context: Context) {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                         .build(),
                     true,
                 )
@@ -317,6 +319,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var pendingTarget = ""
     @Volatile private var resolveGen = 0L
     @Volatile private var appliedInitialTrackGen = -1L
+    @Volatile private var endedGen = -1L
 
     @Volatile private var errorRetries = 0
     @Volatile private var retrySeq = 0
@@ -365,7 +368,8 @@ class ExoYoutubePlayer(context: Context) {
         val builder = p.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
         if (captionsEnabled) {
-            builder.setPreferredTextLanguage("en")
+            val preferredLang = currentStreams?.captions?.firstOrNull()?.languageCode?.takeIf { it.isNotBlank() } ?: "en"
+            builder.setPreferredTextLanguage(preferredLang)
         }
         p.trackSelectionParameters = builder.build()
         onCaptionsAvailabilityChanged?.invoke(hasCaptionsTrack, captionsEnabled)
@@ -444,8 +448,14 @@ class ExoYoutubePlayer(context: Context) {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) {
-                    onVideoEnded?.invoke()
+                if (state == Player.STATE_READY) {
+                    errorRetries = 0
+                } else if (state == Player.STATE_ENDED) {
+                    val gen = resolveGen
+                    if (endedGen != gen) {
+                        endedGen = gen
+                        onVideoEnded?.invoke()
+                    }
                 }
             }
 
@@ -664,6 +674,7 @@ class ExoYoutubePlayer(context: Context) {
             return
         }
         val gen = ++resolveGen
+        endedGen = -1L
         resolving = true
         pendingTarget = videoId
         mediaReady = false
@@ -784,7 +795,7 @@ class ExoYoutubePlayer(context: Context) {
                         }
 
                         mediaReady = true
-                        p.volume = if (userMuted) 0f else 1f
+                        applyVolume()
                         p.setPlaybackSpeed(playbackSpeed)
                         if (startPosMs > 0L) {
                             p.setMediaSource(source, startPosMs)
@@ -991,7 +1002,9 @@ class ExoYoutubePlayer(context: Context) {
         val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
         when (kind) {
             "play" -> {
-                if (tMs > 0L || p.currentPosition > 500L) {
+                endedGen = -1L
+                val deltaMs = kotlin.math.abs(p.currentPosition - tMs)
+                if (deltaMs > 600L || (tMs == 0L && p.currentPosition > 500L)) {
                     p.seekTo(tMs)
                 }
                 p.playWhenReady = true
@@ -1005,6 +1018,7 @@ class ExoYoutubePlayer(context: Context) {
                 resumeAfterRetry = false
             }
             "seek" -> {
+                endedGen = -1L
                 p.seekTo(tMs)
             }
         }
@@ -1014,14 +1028,44 @@ class ExoYoutubePlayer(context: Context) {
     fun pause(t: Double) { queue("pause:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
     fun seek(t: Double) { queue("seek:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
 
-    fun isMuted(): Boolean = userMuted
+    fun isMuted(): Boolean = userMuted || musicVolume <= 0.005f
+
+    fun getMusicVolume(): Float = musicVolume
+
+    private fun applyVolume() {
+        try {
+            player?.volume = if (userMuted) 0f else musicVolume.coerceIn(0f, 1f)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun setMusicVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        musicVolume = clamped
+        userMuted = clamped <= 0.005f
+        applyVolume()
+    }
+
+    fun setVoiceCallMode(active: Boolean) {
+        if (voiceCallActive == active) return
+        voiceCallActive = active
+        val p = player ?: return
+        try {
+            p.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                !active,
+            )
+        } catch (_: Throwable) {
+        }
+        applyVolume()
+    }
 
     fun setMuted(muted: Boolean) {
         userMuted = muted
-        try {
-            player?.volume = if (muted) 0f else 1f
-        } catch (_: Throwable) {
-        }
+        applyVolume()
     }
 
     fun isBuffering(): Boolean {

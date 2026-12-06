@@ -55,9 +55,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _videoTitles = MutableStateFlow<Map<String, String>>(emptyMap())
     val videoTitles: StateFlow<Map<String, String>> = _videoTitles.asStateFlow()
 
+    /** Synced music volume (0.0..1.0) shared between both devices in the room. */
+    private val _musicVolume = MutableStateFlow(1.0f)
+    val musicVolume: StateFlow<Float> = _musicVolume.asStateFlow()
+
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
+    val voiceSignals = MutableSharedFlow<VoiceSignal>(extraBufferCapacity = 64)
 
     private val googleSync = GoogleSyncManager(app.applicationContext)
     val googleAccount: StateFlow<GoogleAccountState> = googleSync.account
@@ -170,6 +175,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _currentVideoId.value = ""
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
+        _musicVolume.value = 1.0f
         _connection.value = "Connecting…"
 
         val c = RoomClient(
@@ -210,6 +216,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 synchronized(msgSeen) { msgSeen.clear() }
                 _messages.value = _messages.value.filter { it.ts > clearedAt }
             },
+            onVoiceSignal = { sig -> voiceSignals.tryEmit(sig) },
+            onMusicVolume = { vol -> _musicVolume.value = vol.coerceIn(0f, 1f) },
         )
         client = c
         c.start()
@@ -229,6 +237,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOutGoogle(activity: Activity? = null) {
+        if (_activeRoom.value != null) {
+            leaveRoom()
+        }
         googleSync.signOut(activity)
     }
 
@@ -311,6 +322,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendReaction(emoji: String) {
         if (emoji.isNotBlank()) client?.sendReaction(emoji)
+    }
+
+    fun setVoiceActive(active: Boolean) {
+        client?.setVoiceActive(active)
+    }
+
+    fun sendVoiceSignal(
+        targetClientId: String,
+        sessionId: String,
+        type: String,
+        sdp: String = "",
+        candidates: List<String> = emptyList(),
+    ) {
+        client?.sendVoiceSignal(
+            targetClientId = targetClientId,
+            sessionId = sessionId,
+            type = type,
+            sdp = sdp,
+            candidates = candidates,
+        )
+    }
+
+    fun clearVoiceSignals() {
+        client?.clearMyVoiceSignals()
     }
 
     private val lastSysAtByText = HashMap<String, Long>()
@@ -526,6 +561,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendSync(videoId: String, t: Double, playing: Boolean) {
         client?.sendSync(videoId, t, playing)
+    }
+
+    fun sendMusicVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        _musicVolume.value = clamped
+        client?.sendMusicVolume(clamped)
     }
 
     fun refresh() {

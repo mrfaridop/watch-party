@@ -36,7 +36,18 @@ object ActivePlayerBridge {
     @Volatile var onPrevRequested: (() -> Unit)? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    @Volatile private var activeService: PlaybackMediaService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    internal fun registerService(service: PlaybackMediaService) {
+        activeService = service
+    }
+
+    internal fun unregisterService(service: PlaybackMediaService) {
+        if (activeService === service) {
+            activeService = null
+        }
+    }
 
     fun attach(
         context: Context,
@@ -57,6 +68,10 @@ object ActivePlayerBridge {
         onSeekRequested = onSeek
         onNextRequested = onNext
         onPrevRequested = onPrev
+
+        mainHandler.post {
+            activeService?.bindCurrentPlayer()
+        }
 
         val appCtx = context.applicationContext
         if (controllerFuture == null) {
@@ -92,6 +107,9 @@ object ActivePlayerBridge {
                 }
             }
         }
+        mainHandler.post {
+            activeService?.releaseSessionAndStop()
+        }
         try {
             context.applicationContext.stopService(Intent(context.applicationContext, PlaybackMediaService::class.java))
         } catch (_: Throwable) {
@@ -103,11 +121,19 @@ object ActivePlayerBridge {
 class PlaybackMediaService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var boundExoPlayer: ExoPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
+        ActivePlayerBridge.registerService(this)
+        bindCurrentPlayer()
+    }
+
+    internal fun bindCurrentPlayer() {
         val exo = ActivePlayerBridge.player ?: return
+        if (boundExoPlayer === exo && mediaSession != null) return
+        boundExoPlayer = exo
 
         val forwarding = object : ForwardingPlayer(exo) {
             override fun getAvailableCommands(): Player.Commands {
@@ -189,6 +215,20 @@ class PlaybackMediaService : MediaSessionService() {
             }
         }
 
+        val existing = mediaSession
+        if (existing != null) {
+            try {
+                existing.player = forwarding
+                return
+            } catch (_: Throwable) {
+                try {
+                    existing.release()
+                } catch (_: Throwable) {
+                }
+                mediaSession = null
+            }
+        }
+
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -204,7 +244,22 @@ class PlaybackMediaService : MediaSessionService() {
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    internal fun releaseSessionAndStop() {
+        boundExoPlayer = null
+        mediaSession?.run {
+            try {
+                release()
+            } catch (_: Throwable) {
+            }
+            mediaSession = null
+        }
+        stopSelf()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        if (mediaSession == null) bindCurrentPlayer()
+        return mediaSession
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val exo = ActivePlayerBridge.player
@@ -214,6 +269,8 @@ class PlaybackMediaService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        ActivePlayerBridge.unregisterService(this)
+        boundExoPlayer = null
         mediaSession?.run {
             release()
             mediaSession = null

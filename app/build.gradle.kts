@@ -31,9 +31,12 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 49
-        versionName = "0.3.35"
+        versionCode = 53
+        versionName = "0.3.39"
         vectorDrawables { useSupportLibrary = true }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))
         resValue("string", "wp_firebase_app_id", "1:342144960790:android:39b1776b339e67ea4ce837")
@@ -93,6 +96,7 @@ android {
 
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        jniLibs { useLegacyPackaging = true }
     }
 }
 
@@ -124,5 +128,7 @@ dependencies {
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    // WebRTC peer-to-peer full-duplex voice chat with hardware AEC/NS
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

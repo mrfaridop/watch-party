@@ -175,6 +175,19 @@
           "type": "integer",
           "description": "Optional epoch milliseconds before which room messages are hidden."
         },
+        "musicVolume": {
+          "type": "number",
+          "description": "Optional synced room music playback volume between 0.0 and 1.0."
+        },
+        "volumeSeq": {
+          "type": "integer",
+          "description": "Optional monotonic sequence number for synced music volume updates."
+        },
+        "volumeBy": {
+          "type": "string",
+          "description": "Optional clientId of the member who last updated musicVolume.",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -210,6 +223,10 @@
         },
         "online": {
           "type": "boolean"
+        },
+        "voiceActive": {
+          "type": "boolean",
+          "description": "Optional indicator showing whether this peer has continuous voice chat active."
         },
         "lastSeenMs": {
           "type": "integer"
@@ -263,6 +280,63 @@
         }
       },
       "required": ["id", "senderUid", "senderClientId", "name", "text", "ts", "createdAt"]
+    },
+    "RoomVoiceSignal": {
+      "title": "RoomVoiceSignal",
+      "description": "Ephemeral WebRTC SDP offer/answer/ICE signaling message for 2-person continuous voice chat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderClientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetClientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["offer", "answer", "ice_batch"]
+        },
+        "sdp": {
+          "type": "string",
+          "maxLength": 16384
+        },
+        "candidates": {
+          "type": "array",
+          "description": "Bounded list (max 40) of serialized WebRTC ICE candidate strings."
+        },
+        "ts": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "senderUid", "senderClientId", "targetClientId", "sessionId", "type", "sdp", "candidates", "ts", "createdAt"]
     }
   },
   "firestore": {
@@ -295,6 +369,12 @@
         "$ref": "#/entities/RoomMessage"
       },
       "description": "Real-time chat messages inside a private Watch Party room."
+    },
+    "/rooms/{roomId}/voiceSignals/{signalId}": {
+      "schema": {
+        "$ref": "#/entities/RoomVoiceSignal"
+      },
+      "description": "WebRTC SDP and ICE signaling documents for continuous 2-person voice chat."
     }
   }
 }

@@ -13,11 +13,15 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,8 +68,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -142,6 +149,7 @@ internal fun VideoPlayerOverlay(
     paused: Boolean,
     buffering: Boolean,
     muted: Boolean,
+    musicVolume: Float,
     isFullscreen: Boolean,
     progress: PlayerProgressState,
     availableQualities: List<Int>,
@@ -158,6 +166,8 @@ internal fun VideoPlayerOverlay(
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeFinished: () -> Unit,
     onToggleCaptions: () -> Unit,
     onToggleScaleMode: () -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -183,16 +193,17 @@ internal fun VideoPlayerOverlay(
     // Gesture feedback for Fullscreen Brightness/Volume swipe and Long-Press 2x speed
     var swipeIndicator by remember(videoId) { mutableStateOf<String?>(null) }
     var swipeDragging by remember { mutableStateOf(false) }
+    var volumeDragging by remember(videoId) { mutableStateOf(false) }
     var suppressNextTap by remember { mutableStateOf(false) }
 
     LaunchedEffect(paused) {
         if (paused) controlsVisible = true
     }
 
-    LaunchedEffect(controlsVisible, paused, interactionTick) {
+    LaunchedEffect(controlsVisible, paused, interactionTick, volumeDragging) {
         while (controlsVisible && !paused) {
             delay(3_000L)
-            if (!progress.userSeeking) {
+            if (!progress.userSeeking && !volumeDragging) {
                 controlsVisible = false
             }
         }
@@ -205,10 +216,14 @@ internal fun VideoPlayerOverlay(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose { onSetTempBoost2x(false) }
+    }
+
     val gestureMod = Modifier
         .pointerInput(videoId, isFullscreen) {
             if (!isFullscreen) return@pointerInput
-            val activity = context as? Activity
+            val activity = context.findActivity()
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
             var brightnessLevel = activity?.window?.attributes?.screenBrightness
@@ -331,23 +346,26 @@ internal fun VideoPlayerOverlay(
             }
         }
 
-        // Fullscreen Brightness / Volume gesture pill
+        // Music volume & fullscreen brightness/volume feedback pill (above play/pause)
         AnimatedVisibility(
             visible = swipeIndicator != null,
             enter = fadeIn(tween(80)),
             exit = fadeOut(tween(160)),
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (isFullscreen) 56.dp else 10.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.Black.copy(alpha = 0.75f))
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .border(1.dp, Wa.Green.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = swipeIndicator ?: "",
                     color = Color.White,
-                    fontSize = 15.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif,
                 )
@@ -514,6 +532,34 @@ internal fun VideoPlayerOverlay(
                     modifier = Modifier.align(Alignment.Center),
                 )
 
+                VerticalMusicVolumeSlider(
+                    volume = if (muted) 0f else musicVolume,
+                    dragging = volumeDragging,
+                    onDragStart = {
+                        volumeDragging = true
+                        interactionTick++
+                    },
+                    onVolumeChange = { newVol ->
+                        interactionTick++
+                        onVolumeChange(newVol)
+                        val pct = (newVol * 100f).roundToInt().coerceIn(0, 100)
+                        swipeIndicator = if (pct == 0) "🔇 Music 0% · Sync" else "🎵 Music $pct% · Sync"
+                    },
+                    onDragEnd = {
+                        volumeDragging = false
+                        swipeIndicator = null
+                        interactionTick++
+                        onVolumeFinished()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(
+                            end = if (isFullscreen) 14.dp else 6.dp,
+                            top = if (isFullscreen) 56.dp else 8.dp,
+                            bottom = if (isFullscreen) 70.dp else 56.dp,
+                        ),
+                )
+
                 BottomPlayerBar(
                     progress = progress,
                     muted = muted,
@@ -586,6 +632,124 @@ internal fun VideoPlayerOverlay(
                 onSelectSpeed(s)
             },
             onDismiss = { showSpeedSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun VerticalMusicVolumeSlider(
+    volume: Float,
+    dragging: Boolean,
+    onDragStart: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = volume.coerceIn(0f, 1f)
+    val pct = (clamped * 100f).roundToInt().coerceIn(0, 100)
+    val iconGlyph = when {
+        pct == 0 -> "🔇"
+        pct < 50 -> "🔉"
+        else -> "🔊"
+    }
+
+    Column(
+        modifier = modifier
+            .width(30.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(15.dp))
+            .background(Color.Black.copy(alpha = if (dragging) 0.66f else 0.42f))
+            .border(
+                width = 0.75.dp,
+                color = if (dragging) Wa.Green.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(15.dp),
+            )
+            .padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = iconGlyph,
+            fontSize = 10.sp,
+            color = Color.White,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        onDragStart()
+                        try {
+                            fun updateFromY(y: Float) {
+                                val pad = 8.dp.toPx()
+                                val usable = (size.height - pad * 2f).coerceAtLeast(1f)
+                                val frac = 1f - ((y - pad) / usable)
+                                onVolumeChange(frac.coerceIn(0f, 1f))
+                            }
+
+                            updateFromY(down.position.y)
+                            drag(down.id) { change ->
+                                change.consume()
+                                updateFromY(change.position.y)
+                            }
+                        } finally {
+                            onDragEnd()
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pad = 8.dp.toPx()
+                val cx = size.width / 2f
+                val topY = pad
+                val bottomY = (size.height - pad).coerceAtLeast(topY + 1f)
+                val trackH = bottomY - topY
+                val thumbY = bottomY - trackH * clamped
+                val strokeW = 3.5.dp.toPx()
+
+                // Inactive vertical track
+                drawLine(
+                    color = Color.White.copy(alpha = 0.25f),
+                    start = Offset(cx, topY),
+                    end = Offset(cx, bottomY),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                // Active green filled track (bottom -> thumb)
+                if (clamped > 0.005f) {
+                    drawLine(
+                        color = Wa.Green,
+                        start = Offset(cx, bottomY),
+                        end = Offset(cx, thumbY),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                // Draggable thumb matching the bottom seek bar
+                val thumbR = (if (dragging) 7.5.dp else 6.dp).toPx()
+                drawCircle(
+                    color = Wa.Green,
+                    radius = thumbR,
+                    center = Offset(cx, thumbY),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.9f),
+                    radius = thumbR,
+                    center = Offset(cx, thumbY),
+                    style = Stroke(width = 1.2.dp.toPx()),
+                )
+            }
+        }
+        Text(
+            text = "$pct%",
+            fontSize = 8.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            color = if (dragging) Wa.Green else Color.White.copy(alpha = 0.85f),
+            maxLines = 1,
         )
     }
 }
@@ -1229,6 +1393,7 @@ internal fun FullscreenPlayerScreen(
     paused: Boolean,
     buffering: Boolean,
     muted: Boolean,
+    musicVolume: Float,
     progress: PlayerProgressState,
     showReplay: Boolean,
     availableQualities: List<Int>,
@@ -1246,6 +1411,8 @@ internal fun FullscreenPlayerScreen(
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeFinished: () -> Unit,
     onToggleCaptions: () -> Unit,
     onToggleScaleMode: () -> Unit,
     onSelectQuality: (Int) -> Unit,
@@ -1263,7 +1430,7 @@ internal fun FullscreenPlayerScreen(
     BackHandler(onBack = onExitFullscreen)
 
     DisposableEffect(Unit) {
-        val activity = context as? Activity
+        val activity = context.findActivity()
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val window = activity?.window
@@ -1306,6 +1473,7 @@ internal fun FullscreenPlayerScreen(
                 paused = paused,
                 buffering = buffering,
                 muted = muted,
+                musicVolume = musicVolume,
                 isFullscreen = true,
                 progress = progress,
                 availableQualities = availableQualities,
@@ -1322,6 +1490,8 @@ internal fun FullscreenPlayerScreen(
                 onSkipBack10 = onSkipBack10,
                 onSkipForward10 = onSkipForward10,
                 onToggleMute = onToggleMute,
+                onVolumeChange = onVolumeChange,
+                onVolumeFinished = onVolumeFinished,
                 onToggleCaptions = onToggleCaptions,
                 onToggleScaleMode = onToggleScaleMode,
                 onToggleFullscreen = onExitFullscreen,

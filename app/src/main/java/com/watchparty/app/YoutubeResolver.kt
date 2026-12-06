@@ -958,7 +958,12 @@ object YoutubeResolver {
                 val label = extractText(obj.optJSONObject("name"))
                     ?: obj.optJSONObject("name")?.optString("simpleText")?.trim()
                     ?: lang.uppercase(Locale.US)
-                val vttUrl = if (baseUrl.contains("fmt=")) baseUrl else "$baseUrl&fmt=vtt"
+                val vttUrl = when {
+                    Regex("([?&])fmt=[^&]*").containsMatchIn(baseUrl) ->
+                        baseUrl.replace(Regex("([?&])fmt=[^&]*"), "$1fmt=vtt")
+                    baseUrl.contains("?") -> "$baseUrl&fmt=vtt"
+                    else -> "$baseUrl?fmt=vtt"
+                }
                 list.add(CaptionTrack(url = vttUrl, languageCode = lang, label = label.take(36)))
             } catch (_: Throwable) {
             }

@@ -105,6 +105,8 @@ class GoogleSyncManager(private val appContext: Context) {
     private var webClientId: String = ""
     private var friendsListener: ListenerRegistration? = null
     private var authListener: FirebaseAuth.AuthStateListener? = null
+    private var lastBoundUid: String? = null
+    private var lastBoundEmail: String? = null
 
     private val _account = MutableStateFlow(GoogleAccountState())
     val account: StateFlow<GoogleAccountState> = _account.asStateFlow()
@@ -190,8 +192,10 @@ class GoogleSyncManager(private val appContext: Context) {
     }
 
     private fun onAuthChanged(user: FirebaseUser?) {
-        detachFriendsListener()
         if (user == null) {
+            lastBoundUid = null
+            lastBoundEmail = null
+            detachFriendsListener()
             _friends.value = emptyList()
             _account.value = GoogleAccountState(configured = true, signedIn = false)
             return
@@ -202,6 +206,7 @@ class GoogleSyncManager(private val appContext: Context) {
             .ifBlank { email.substringBefore("@").take(MAX_LABEL_LEN).ifBlank { "User" } }
         val selfRoom = if (email.isNotBlank()) selfRoomCodeForEmail(email) else ""
 
+        val sameUser = lastBoundUid == user.uid && lastBoundEmail == email && friendsListener != null
         _account.value = GoogleAccountState(
             configured = true,
             signedIn = true,
@@ -212,6 +217,11 @@ class GoogleSyncManager(private val appContext: Context) {
             selfRoomCode = selfRoom,
             error = null,
         )
+        if (sameUser) return
+
+        detachFriendsListener()
+        lastBoundUid = user.uid
+        lastBoundEmail = email
 
         if (email.isNotBlank()) {
             scope.launch {

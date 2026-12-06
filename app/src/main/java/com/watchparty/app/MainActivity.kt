@@ -144,8 +144,9 @@ class MainActivity : ComponentActivity() {
 
             val aspectW = controller?.videoAspectNum ?: 16
             val aspectH = controller?.videoAspectDen ?: 9
-            LaunchedEffect(activeRoom, currentVideoId, aspectW, aspectH) {
-                updateAutoPipParam(activeRoom != null && currentVideoId.isNotBlank(), aspectW, aspectH)
+            val onVideoScreen = screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1
+            LaunchedEffect(activeRoom, onVideoScreen, currentVideoId, aspectW, aspectH) {
+                updateAutoPipParam(onVideoScreen, aspectW, aspectH)
                 if (activeRoom != null && currentVideoId.isNotBlank()) {
                     ensureNotificationPermissionIfNeeded()
                 }

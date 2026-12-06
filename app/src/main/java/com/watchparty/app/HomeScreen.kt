@@ -67,7 +67,7 @@ import kotlinx.coroutines.delay
 
 private const val HOME_LIVE_TTL_MS = 90_000L
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -90,7 +90,11 @@ fun HomeScreen(
     val videoQueue by vm.videoQueue.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
 
-    val hasActiveMedia = activeRoom != null && (currentVideoId.isNotBlank() || videoQueue.isNotEmpty())
+    val hasActiveMedia = activeRoom != null && (
+        currentVideoId.isNotBlank() ||
+            videoQueue.isNotEmpty() ||
+            activeController?.voiceManager?.voiceEnabled == true
+        )
     BackHandler(enabled = hasActiveMedia) {
         activity?.moveTaskToBack(true)
     }
@@ -207,6 +211,12 @@ private fun HomeMiniPlayerBar(
     }
     val subline = buildString {
         append(roomTitle)
+        if (controller.voiceManager.voiceEnabled) {
+            append(
+                if (controller.voiceManager.voiceStatus == VoiceStatus.CONNECTED) " · Mic Live"
+                else " · Mic ON",
+            )
+        }
         if (dur > 0.0) {
             append(" · ")
             append(fmtDuration(pos))

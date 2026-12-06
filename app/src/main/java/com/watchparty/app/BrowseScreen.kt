@@ -85,10 +85,10 @@ class BrowseWebHolder(context: Context) {
             mediaPlaybackRequiresUserGesture = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
-            allowContentAccess = true
+            allowContentAccess = false
             javaScriptCanOpenWindowsAutomatically = false
             userAgentString =
                 "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
@@ -144,7 +144,10 @@ class BrowseWebHolder(context: Context) {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?,
-            ): Boolean = false
+            ): Boolean {
+                val scheme = request?.url?.scheme?.lowercase() ?: return true
+                return scheme != "https" && scheme != "http"
+            }
         }
     }
 

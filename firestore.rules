@@ -121,7 +121,7 @@ service cloud.firestore {
           'roomCode', 'memberEmails', 'videoId', 'playing', 'position',
           'action', 'actionSeq', 'actionBy', 'actionAt', 'queue',
           'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy',
-          'chatClearedAt', 'createdAt', 'updatedAt'
+          'chatClearedAt', 'musicVolume', 'volumeSeq', 'volumeBy', 'createdAt', 'updatedAt'
         ])
         && data.roomCode is string
         && data.roomCode.size() == 12
@@ -149,13 +149,16 @@ service cloud.firestore {
         && data.lastReactionBy is string
         && data.lastReactionBy.size() <= 128
         && (!('chatClearedAt' in data) || (data.chatClearedAt is int && data.chatClearedAt >= 0))
+        && (!('musicVolume' in data) || ((data.musicVolume is int || data.musicVolume is float) && data.musicVolume >= 0 && data.musicVolume <= 1))
+        && (!('volumeSeq' in data) || (data.volumeSeq is int && data.volumeSeq >= 0))
+        && (!('volumeBy' in data) || (data.volumeBy is string && data.volumeBy.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidRoomPeer(data) {
       return data.keys().hasAll(['clientId', 'uid', 'name', 'online', 'lastSeenMs', 'updatedAt'])
-        && data.keys().hasOnly(['clientId', 'uid', 'name', 'online', 'lastSeenMs', 'updatedAt'])
+        && data.keys().hasOnly(['clientId', 'uid', 'name', 'online', 'lastSeenMs', 'voiceActive', 'updatedAt'])
         && isValidId(data.clientId)
         && isValidId(data.uid)
         && data.uid == request.auth.uid
@@ -163,6 +166,7 @@ service cloud.firestore {
         && data.name.size() >= 1
         && data.name.size() <= 48
         && data.online is bool
+        && (!('voiceActive' in data) || data.voiceActive is bool)
         && data.lastSeenMs is int
         && data.updatedAt is timestamp;
     }
@@ -180,6 +184,39 @@ service cloud.firestore {
         && data.text is string
         && data.text.size() >= 1
         && data.text.size() <= 500
+        && data.ts is int
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVoiceCandidates(listVal) {
+      return listVal is list
+        && listVal.size() <= 40
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 512));
+    }
+
+    function isValidRoomVoiceSignal(data) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'senderClientId', 'targetClientId', 'sessionId',
+          'type', 'sdp', 'candidates', 'ts', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'senderUid', 'senderClientId', 'targetClientId', 'sessionId',
+          'type', 'sdp', 'candidates', 'ts', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && isValidId(data.senderClientId)
+        && isValidId(data.targetClientId)
+        && data.sessionId is string
+        && data.sessionId.size() >= 1
+        && data.sessionId.size() <= 64
+        && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type is string
+        && data.type in ['offer', 'answer', 'ice_batch']
+        && data.sdp is string
+        && data.sdp.size() <= 16384
+        && isValidVoiceCandidates(data.candidates)
         && data.ts is int
         && data.createdAt is timestamp;
     }
@@ -305,7 +342,9 @@ service cloud.firestore {
             'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy', 'updatedAt'
           ]) ||
           // Action: Clear chat marker
-          incoming().diff(existing()).affectedKeys().hasOnly(['chatClearedAt', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['chatClearedAt', 'updatedAt']) ||
+          // Action: Synced music volume
+          incoming().diff(existing()).affectedKeys().hasOnly(['musicVolume', 'volumeSeq', 'volumeBy', 'updatedAt'])
         );
 
       allow delete: if false;
@@ -340,7 +379,7 @@ service cloud.firestore {
           && incoming().clientId == existing().clientId
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'online', 'lastSeenMs', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'online', 'lastSeenMs', 'voiceActive', 'updatedAt'])
           && isRoomMember(roomId);
 
         allow delete: if isSignedIn()
@@ -374,6 +413,37 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if false;
+      }
+
+      // ---- Room Voice Signaling (/rooms/{roomId}/voiceSignals/{signalId}) -
+      match /voiceSignals/{signalId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && isVerifiedUser()
+          && isRoomMember(roomId);
+
+        allow list: if isSignedIn()
+          && isVerifiedUser()
+          && isRoomMember(roomId);
+
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && isVerifiedUser()
+          && isValidRoomVoiceSignal(incoming())
+          && incoming().id == signalId
+          && incoming().createdAt == request.time
+          && isRoomMember(roomId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && isVerifiedUser()
+          && existing().senderUid == request.auth.uid
+          && isRoomMember(roomId);
       }
     }
   }

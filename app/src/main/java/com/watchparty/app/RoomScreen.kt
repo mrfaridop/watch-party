@@ -1,14 +1,24 @@
 package com.watchparty.app
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,11 +73,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -136,7 +152,7 @@ fun RoomScreen(
     val progress = controller.progress
 
     DisposableEffect(Unit) {
-        val window = (context as? Activity)?.window
+        val window = context.findActivity()?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -145,6 +161,36 @@ fun RoomScreen(
 
     var showClearChatDialog by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
+    var micPermError by remember { mutableStateOf("") }
+
+    val voiceManager = controller.voiceManager
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            micPermError = ""
+            voiceManager.setVoiceCallEnabled(true)
+        } else {
+            micPermError = "Mic permission allow karo voice chat ke liye"
+        }
+    }
+
+    fun toggleVoiceMic() {
+        micPermError = ""
+        if (voiceManager.voiceEnabled) {
+            voiceManager.setVoiceCallEnabled(false)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            voiceManager.setVoiceCallEnabled(true)
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     val lifecycleOwner = (context as? LifecycleOwner) ?: LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -162,7 +208,7 @@ fun RoomScreen(
     }
 
     fun handleMinimizeOrLeave() {
-        if (currentVideoId.isNotBlank() || videoQueue.isNotEmpty()) {
+        if (currentVideoId.isNotBlank() || videoQueue.isNotEmpty() || voiceManager.voiceEnabled) {
             vm.minimizeRoom()
         } else {
             vm.leaveRoom()
@@ -181,6 +227,7 @@ fun RoomScreen(
             paused = controller.paused,
             buffering = controller.buffering,
             muted = controller.muted,
+            musicVolume = controller.musicVolume,
             progress = progress,
             showReplay = controller.showReplay,
             availableQualities = controller.availableQualities,
@@ -198,6 +245,11 @@ fun RoomScreen(
             onSkipBack10 = { controller.skipBy(-10.0) },
             onSkipForward10 = { controller.skipBy(10.0) },
             onToggleMute = { controller.toggleMute() },
+            onVolumeChange = {
+                controller.userAdjustingVolume = true
+                controller.setLocalMusicVolume(it)
+            },
+            onVolumeFinished = { controller.commitMusicVolume() },
             onToggleCaptions = { controller.toggleCaptions() },
             onToggleScaleMode = { controller.toggleScaleMode() },
             onSelectQuality = { controller.handleSelectQuality(it) },
@@ -243,6 +295,7 @@ fun RoomScreen(
             connected = connected,
             connection = connection,
             peerCount = peers.size,
+            voiceStatus = voiceManager.voiceStatus,
             showRetry = showRetryConnect,
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
             canClearChat = messages.isNotEmpty(),
@@ -297,6 +350,7 @@ fun RoomScreen(
                 paused = controller.paused,
                 buffering = controller.buffering,
                 muted = controller.muted,
+                musicVolume = controller.musicVolume,
                 progress = progress,
                 showReplay = controller.showReplay,
                 availableQualities = controller.availableQualities,
@@ -316,6 +370,11 @@ fun RoomScreen(
                 onSkipBack10 = { controller.skipBy(-10.0) },
                 onSkipForward10 = { controller.skipBy(10.0) },
                 onToggleMute = { controller.toggleMute() },
+                onVolumeChange = {
+                    controller.userAdjustingVolume = true
+                    controller.setLocalMusicVolume(it)
+                },
+                onVolumeFinished = { controller.commitMusicVolume() },
                 onToggleCaptions = { controller.toggleCaptions() },
                 onToggleScaleMode = { controller.toggleScaleMode() },
                 onEnterFullscreen = { controller.isFullscreen = true },
@@ -358,6 +417,17 @@ fun RoomScreen(
                 messages = messages,
                 listState = listState,
                 chatInput = chatInput,
+                voiceEnabled = voiceManager.voiceEnabled,
+                voiceStatus = voiceManager.voiceStatus,
+                voiceMuted = voiceManager.selfMuted,
+                remoteFriendWaiting = voiceManager.remoteFriendWaiting,
+                remoteVoiceName = voiceManager.remoteVoiceName,
+                voiceStatusText = voiceManager.statusMessage,
+                micPermissionError = micPermError,
+                onDismissMicError = { micPermError = "" },
+                onToggleVoiceMic = { toggleVoiceMic() },
+                onToggleVoiceMute = { voiceManager.toggleMute() },
+                onEndVoice = { voiceManager.setVoiceCallEnabled(false) },
                 onChatInputChange = { chatInput = it },
                 onSendChat = {
                     val text = chatInput.trim()
@@ -416,6 +486,7 @@ private fun RoomHeader(
     connected: Boolean,
     connection: String,
     peerCount: Int,
+    voiceStatus: VoiceStatus,
     showRetry: Boolean,
     canPip: Boolean,
     canClearChat: Boolean,
@@ -450,19 +521,28 @@ private fun RoomHeader(
                 Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(11.dp))
                 Spacer(Modifier.width(4.dp))
                 val friendHere = connected && peerCount > 1
+                val voiceTag = when (voiceStatus) {
+                    VoiceStatus.CONNECTED -> " · Voice Live"
+                    VoiceStatus.CONNECTING -> " · Voice connecting…"
+                    VoiceStatus.WAITING_FRIEND -> " · Mic ON"
+                    else -> ""
+                }
                 Text(
                     text = when {
-                        friendHere -> "$peerCount people in room · Google Sync"
-                        connected -> "Waiting for friend… · Google Sync"
+                        friendHere -> "$peerCount people in room$voiceTag"
+                        connected -> "Waiting for friend…$voiceTag"
                         else -> connection
                     },
                     color = when {
+                        voiceStatus == VoiceStatus.CONNECTED -> Wa.Green
                         friendHere -> Wa.Green
                         connected -> Wa.DarkMuted
                         else -> Wa.Red
                     },
                     fontSize = 12.sp,
                     fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -546,6 +626,7 @@ private fun PartyVideoCard(
     paused: Boolean,
     buffering: Boolean,
     muted: Boolean,
+    musicVolume: Float,
     progress: PlayerProgressState,
     showReplay: Boolean,
     availableQualities: List<Int>,
@@ -565,6 +646,8 @@ private fun PartyVideoCard(
     onSkipBack10: () -> Unit,
     onSkipForward10: () -> Unit,
     onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeFinished: () -> Unit,
     onToggleCaptions: () -> Unit,
     onToggleScaleMode: () -> Unit,
     onEnterFullscreen: () -> Unit,
@@ -640,6 +723,7 @@ private fun PartyVideoCard(
                             paused = paused,
                             buffering = buffering,
                             muted = muted,
+                            musicVolume = musicVolume,
                             isFullscreen = false,
                             progress = progress,
                             availableQualities = availableQualities,
@@ -656,6 +740,8 @@ private fun PartyVideoCard(
                             onSkipBack10 = onSkipBack10,
                             onSkipForward10 = onSkipForward10,
                             onToggleMute = onToggleMute,
+                            onVolumeChange = onVolumeChange,
+                            onVolumeFinished = onVolumeFinished,
                             onToggleCaptions = onToggleCaptions,
                             onToggleScaleMode = onToggleScaleMode,
                             onToggleFullscreen = onEnterFullscreen,
@@ -769,10 +855,22 @@ private fun RoomChatSection(
     messages: List<ChatMsg>,
     listState: LazyListState,
     chatInput: String,
+    voiceEnabled: Boolean,
+    voiceStatus: VoiceStatus,
+    voiceMuted: Boolean,
+    remoteFriendWaiting: Boolean,
+    remoteVoiceName: String,
+    voiceStatusText: String,
+    micPermissionError: String,
+    onDismissMicError: () -> Unit,
+    onToggleVoiceMic: () -> Unit,
+    onToggleVoiceMute: () -> Unit,
+    onEndVoice: () -> Unit,
     onChatInputChange: (String) -> Unit,
     onSendChat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
             state = listState,
@@ -805,6 +903,20 @@ private fun RoomChatSection(
             }
         }
 
+        VoiceStatusStrip(
+            voiceEnabled = voiceEnabled,
+            voiceStatus = voiceStatus,
+            voiceMuted = voiceMuted,
+            remoteFriendWaiting = remoteFriendWaiting,
+            remoteVoiceName = remoteVoiceName,
+            voiceStatusText = voiceStatusText,
+            micPermissionError = micPermissionError,
+            onDismissError = onDismissMicError,
+            onJoinVoice = onToggleVoiceMic,
+            onToggleMute = onToggleVoiceMute,
+            onEndVoice = onEndVoice,
+        )
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -812,13 +924,25 @@ private fun RoomChatSection(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            VoiceMicButton(
+                voiceEnabled = voiceEnabled,
+                voiceStatus = voiceStatus,
+                voiceMuted = voiceMuted,
+                remoteFriendWaiting = remoteFriendWaiting,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleVoiceMic()
+                },
+            )
+            Spacer(Modifier.width(8.dp))
             Box(modifier = Modifier.weight(1f)) {
                 WaTextField(
                     value = chatInput,
                     onValueChange = onChatInputChange,
                     placeholder = "Message or YouTube link",
                     dark = true,
-                    cornerRadius = 23.dp,
+                    height = 48.dp,
+                    cornerRadius = 24.dp,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { onSendChat() }),
                 )
@@ -839,6 +963,287 @@ private fun RoomChatSection(
                     modifier = Modifier.size(20.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceMicButton(
+    voiceEnabled: Boolean,
+    voiceStatus: VoiceStatus,
+    voiceMuted: Boolean,
+    remoteFriendWaiting: Boolean,
+    onClick: () -> Unit,
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(780),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "micPulseAlpha",
+    )
+
+    val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
+    val isConnectingOrWaiting = voiceEnabled && !isLive
+    val bgColor = when {
+        isLive && voiceMuted -> Color(0xFF3E1822)
+        isLive -> Wa.Green
+        isConnectingOrWaiting -> Wa.Green.copy(alpha = 0.20f)
+        else -> Wa.DarkCard
+    }
+    val borderColor = when {
+        isLive && voiceMuted -> Wa.Red
+        isLive -> Wa.Green
+        isConnectingOrWaiting -> Wa.Green.copy(alpha = pulseAlpha)
+        remoteFriendWaiting -> Wa.Green.copy(alpha = pulseAlpha)
+        else -> Wa.DarkLine
+    }
+    val iconColor = when {
+        isLive && voiceMuted -> Color(0xFFFF8AA1)
+        isLive -> Color.White
+        isConnectingOrWaiting || remoteFriendWaiting -> Wa.Green
+        else -> Wa.DarkText
+    }
+
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .shadow(if (isLive || remoteFriendWaiting) 6.dp else 2.dp, CircleShape)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(1.5.dp, borderColor, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        MicVectorIcon(
+            color = iconColor,
+            muted = voiceEnabled && voiceMuted,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun VoiceStatusStrip(
+    voiceEnabled: Boolean,
+    voiceStatus: VoiceStatus,
+    voiceMuted: Boolean,
+    remoteFriendWaiting: Boolean,
+    remoteVoiceName: String,
+    voiceStatusText: String,
+    micPermissionError: String,
+    onDismissError: () -> Unit,
+    onJoinVoice: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEndVoice: () -> Unit,
+) {
+    val visible = micPermissionError.isNotBlank() || voiceEnabled || remoteFriendWaiting
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
+        if (micPermissionError.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF281219))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = micPermissionError,
+                    color = Color(0xFFFF9DB0),
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Wa.DarkCard)
+                        .clickable(onClick = onDismissError)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("OK", color = Wa.DarkText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else if (voiceEnabled) {
+            val isLive = voiceStatus == VoiceStatus.CONNECTED
+            val dotColor = when (voiceStatus) {
+                VoiceStatus.CONNECTED -> Wa.Green
+                VoiceStatus.ERROR -> Wa.Red
+                else -> Wa.Amber
+            }
+            val label = when {
+                isLive && voiceMuted -> "Voice Live (${remoteVoiceName.ifBlank { "Friend" }}) · Muted"
+                voiceStatusText.isNotBlank() -> voiceStatusText
+                isLive -> "Voice Live · ${remoteVoiceName.ifBlank { "Friend" }}"
+                else -> "Mic ON"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E221D))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(online = isLive, size = 8.dp, color = dotColor)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    color = Wa.DarkText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (voiceMuted) Wa.Red.copy(alpha = 0.24f) else Wa.DarkCard)
+                        .border(1.dp, if (voiceMuted) Wa.Red else Wa.DarkLine, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleMute)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (voiceMuted) "Unmute" else "Mute",
+                        color = if (voiceMuted) Color(0xFFFF8AA1) else Wa.DarkText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Wa.Red.copy(alpha = 0.22f))
+                        .border(1.dp, Wa.Red.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onEndVoice)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Off",
+                        color = Color(0xFFFF8AA1),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+        } else if (remoteFriendWaiting) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E221D))
+                    .clickable(onClick = onJoinVoice)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(online = true, size = 8.dp, color = Wa.Green)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${remoteVoiceName.ifBlank { "Friend" }} voice par hai — baat karne ke liye Join dabao",
+                    color = Wa.DarkText,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Wa.Green)
+                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Join",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MicVectorIcon(
+    color: Color,
+    muted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.105f).coerceAtLeast(1.8f)
+
+        // Capsule mic head
+        val headW = w * 0.34f
+        val headH = h * 0.48f
+        val headLeft = (w - headW) / 2f
+        val headTop = h * 0.11f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(headLeft, headTop),
+            size = Size(headW, headH),
+            cornerRadius = CornerRadius(headW / 2f, headW / 2f),
+        )
+
+        // Cradle arc around mic head
+        val arcW = w * 0.56f
+        val arcH = h * 0.42f
+        val arcLeft = (w - arcW) / 2f
+        val arcTop = h * 0.27f
+        drawArc(
+            color = color,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(arcLeft, arcTop),
+            size = Size(arcW, arcH),
+            style = Stroke(width = strokeW, cap = StrokeCap.Round),
+        )
+
+        // Vertical stem & base foot
+        val cx = w / 2f
+        val stemTop = arcTop + arcH
+        val baseY = h * 0.87f
+        drawLine(
+            color = color,
+            start = Offset(cx, stemTop),
+            end = Offset(cx, baseY),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.34f, baseY),
+            end = Offset(w * 0.66f, baseY),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+
+        if (muted) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.18f, h * 0.16f),
+                end = Offset(w * 0.82f, h * 0.84f),
+                strokeWidth = strokeW * 1.15f,
+                cap = StrokeCap.Round,
+            )
         }
     }
 }

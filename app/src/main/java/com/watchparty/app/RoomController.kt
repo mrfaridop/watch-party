@@ -29,9 +29,19 @@ class RoomPlaybackController(
     val roomCode: String,
     val myDisplayName: String,
 ) {
-    private val appCtx = context.applicationContext
+    internal val appContext: Context = context.applicationContext
     val player = ExoYoutubePlayer(context)
     val browseHolder = BrowseWebHolder(context)
+    val voiceManager = VoiceCallManager(
+        context = appContext,
+        myClientId = vm.clientId,
+        onSendVoiceActive = { active -> vm.setVoiceActive(active) },
+        onSendSignal = { target, session, type, sdp, candidates ->
+            vm.sendVoiceSignal(target, session, type, sdp, candidates)
+        },
+        onClearSignals = { vm.clearVoiceSignals() },
+        onVoiceCallModeChanged = { active -> player.setVoiceCallMode(active) },
+    )
     internal val progress = PlayerProgressState()
 
     var loadAt by mutableLongStateOf(0L)
@@ -41,6 +51,9 @@ class RoomPlaybackController(
     var paused by mutableStateOf(true)
     var buffering by mutableStateOf(false)
     var muted by mutableStateOf(false)
+    var musicVolume by mutableFloatStateOf(1.0f)
+    var userAdjustingVolume by mutableStateOf(false)
+    private var lastNonZeroVolume = 1.0f
     var isFullscreen by mutableStateOf(false)
 
     internal val floatingReactions = mutableStateListOf<FloatingReaction>()
@@ -87,6 +100,10 @@ class RoomPlaybackController(
         refPlaying = false
         playerStatus = ""
         showReplay = false
+        if (tempBoost2x) {
+            tempBoost2x = false
+            player.setPlaybackSpeed(playbackSpeed)
+        }
         suppressUntil = nowMs() + 1500
         loadAt = nowMs()
     }
@@ -168,9 +185,42 @@ class RoomPlaybackController(
         }
     }
 
+    fun setLocalMusicVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        val snapped = when {
+            clamped <= 0.02f -> 0f
+            clamped >= 0.98f -> 1f
+            else -> clamped
+        }
+        musicVolume = snapped
+        if (snapped > 0.02f) lastNonZeroVolume = snapped
+        muted = snapped <= 0.005f
+        player.setMusicVolume(snapped)
+    }
+
+    fun commitMusicVolume() {
+        userAdjustingVolume = false
+        vm.sendMusicVolume(musicVolume)
+    }
+
+    fun applySyncedMusicVolume(volume: Float) {
+        if (userAdjustingVolume) return
+        val clamped = volume.coerceIn(0f, 1f)
+        musicVolume = clamped
+        if (clamped > 0.02f) lastNonZeroVolume = clamped
+        muted = clamped <= 0.005f
+        player.setMusicVolume(clamped)
+    }
+
     fun toggleMute() {
-        muted = !muted
-        player.setMuted(muted)
+        val target = if (muted || musicVolume <= 0.005f) {
+            lastNonZeroVolume.coerceIn(0.2f, 1.0f)
+        } else {
+            lastNonZeroVolume = musicVolume
+            0f
+        }
+        setLocalMusicVolume(target)
+        vm.sendMusicVolume(target)
     }
 
     fun toggleCaptions() {
@@ -222,7 +272,8 @@ class RoomPlaybackController(
     }
 
     fun destroy() {
-        ActivePlayerBridge.detach(appCtx)
+        voiceManager.destroy()
+        ActivePlayerBridge.detach(appContext)
         player.destroy()
         browseHolder.destroy()
     }
@@ -237,8 +288,24 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     val videoQueue by vm.videoQueue.collectAsState()
     val connection by vm.connection.collectAsState()
     val messages by vm.messages.collectAsState()
+    val peers by vm.peers.collectAsState()
     val screen by vm.screen.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
+    val syncedMusicVolume by vm.musicVolume.collectAsState()
+
+    LaunchedEffect(syncedMusicVolume) {
+        controller.applySyncedMusicVolume(syncedMusicVolume)
+    }
+
+    LaunchedEffect(peers) {
+        controller.voiceManager.onPeersUpdated(peers)
+    }
+
+    LaunchedEffect(controller) {
+        vm.voiceSignals.collect { sig ->
+            controller.voiceManager.onIncomingSignal(sig)
+        }
+    }
 
     LaunchedEffect(browseHolder) {
         delay(250L)
@@ -255,7 +322,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     LaunchedEffect(player) {
         player.exoPlayer?.let { exo ->
             ActivePlayerBridge.attach(
-                context = browseHolder.webView.context,
+                context = controller.appContext,
                 exoPlayer = exo,
                 canNext = { vm.videoQueue.value.isNotEmpty() },
                 canPrev = { vm.videoHistory.value.isNotEmpty() },
@@ -447,10 +514,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     // Buffering-safe local playback monitor & drift correction
     LaunchedEffect(player, currentVideoId) {
+        var lastTickMs = controller.nowMs()
         while (true) {
             delay(500)
             if (currentVideoId.isBlank()) {
                 controller.buffering = false
+                lastTickMs = controller.nowMs()
                 continue
             }
             val isBuf = player.isBuffering()
@@ -462,6 +531,8 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 controller.paused = p
                 val dur = controller.progress.duration
                 val n = controller.nowMs()
+                val dtSec = ((n - lastTickMs).coerceIn(0L, 4_000L)) / 1000.0
+                lastTickMs = n
                 if (n <= controller.suppressUntil || isBuf) {
                     controller.lastT = t
                     if (isBuf && controller.refPlaying) {
@@ -471,6 +542,8 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     return@readState
                 }
                 val isLeader = controller.leaderId == vm.clientId
+                val rate = if (controller.tempBoost2x) 2.0 else controller.playbackSpeed.toDouble()
+                val expectedStep = if (!p) dtSec * rate else 0.0
                 if (p != controller.lastPaused) {
                     val wantedPaused = !controller.intendedPlaying
                     val waiting = p != wantedPaused && (
@@ -502,13 +575,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                             controller.refAt = n
                         }
                     }
-                } else if (dur > 0.0 && abs(t - controller.lastT) > 2.0) {
+                } else if (dur > 0.0 && abs((t - controller.lastT) - expectedStep) > 2.2) {
                     controller.lastT = t
                     controller.refT = t
                     controller.refAt = n
                     if (isLeader) vm.sendSeek(t)
                 } else if (controller.refPlaying && dur > 0.0 && t > 0.5) {
-                    val rate = if (controller.tempBoost2x) 2.0 else controller.playbackSpeed.toDouble()
                     val expected = controller.refT + ((n - controller.refAt) / 1000.0) * rate
                     if (abs(t - expected) > 2.5) {
                         controller.suppressUntil = n + 1200
