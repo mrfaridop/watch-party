@@ -31,8 +31,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 53
-        versionName = "0.3.39"
+        versionCode = 54
+        versionName = "0.3.40"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

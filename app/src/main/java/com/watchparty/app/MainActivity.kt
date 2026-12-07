@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
             }
 
             WatchPartyTheme(darkTheme = screen is Screen.Room) {
-                if (inPipMode && controller != null && currentVideoId.isNotBlank()) {
+                if (inPipMode && screen !is Screen.Room && controller != null && currentVideoId.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
                                         vm = vm,
                                         controller = c,
                                         roomTitle = s.title,
+                                        inPipMode = inPipMode,
                                         onEnterPip = { tryEnterPipMode() },
                                     )
                                 } else {

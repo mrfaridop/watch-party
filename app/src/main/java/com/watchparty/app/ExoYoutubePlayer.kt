@@ -115,8 +115,42 @@ private class YoutubeChunkedDataSource(
             .setLength(reqLen)
             .build()
 
-        val respLen = upstream.open(chunkSpec)
+        val respLen = try {
+            upstream.open(chunkSpec)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode == 416 && currentPos > spec.position) {
+                try {
+                    upstream.close()
+                } catch (_: Throwable) {
+                }
+                opened = false
+                return false
+            }
+            throw e
+        }
         opened = true
+
+        if (upstream.responseCode == 200) {
+            // Server ignored Range or returned full response; reopen unbounded so
+            // DefaultHttpDataSource does not truncate playback at chunkSizeBytes.
+            try {
+                upstream.close()
+            } catch (_: Throwable) {
+            }
+            opened = false
+            chunkedMode = false
+            val unboundedSpec = spec.buildUpon()
+                .setPosition(currentPos)
+                .setLength(C.LENGTH_UNSET.toLong())
+                .build()
+            val fullLen = upstream.open(unboundedSpec)
+            opened = true
+            if (totalLength == C.LENGTH_UNSET.toLong() && fullLen != C.LENGTH_UNSET.toLong()) {
+                totalLength = currentPos + fullLen
+            }
+            bytesRemainingInChunk = fullLen
+            return true
+        }
 
         if (totalLength == C.LENGTH_UNSET.toLong()) {
             val contentRange = upstream.responseHeaders["Content-Range"]?.firstOrNull()
@@ -137,9 +171,6 @@ private class YoutubeChunkedDataSource(
         }
 
         bytesRemainingInChunk = if (respLen != C.LENGTH_UNSET.toLong()) respLen else reqLen
-        if (upstream.responseCode == 200) {
-            chunkedMode = false
-        }
         return true
     }
 
@@ -315,7 +346,8 @@ class ExoYoutubePlayer(context: Context) {
 
     @Volatile private var currentVideoId = ""
     @Volatile private var mediaReady = false
-    private var pendingAction: String? = null
+    private var pendingPlayState: Boolean? = null
+    private var pendingSeekMs: Long? = null
     @Volatile private var pendingTarget = ""
     @Volatile private var resolveGen = 0L
     @Volatile private var appliedInitialTrackGen = -1L
@@ -434,10 +466,11 @@ class ExoYoutubePlayer(context: Context) {
                 if (errorRetries < 6) {
                     errorRetries++
                     val nextAttempt = errorRetries
+                    val errGen = resolveGen
                     onStatus?.invoke("Stream reconnect ho rahi hai… ($nextAttempt/6)")
                     scope.launch(Dispatchers.Main) {
                         delay(450L * nextAttempt.coerceAtMost(3))
-                        if (pendingTarget != vid) return@launch
+                        if (pendingTarget != vid || resolveGen != errGen) return@launch
                         resolving = false
                         startLoad(vid, fresh = false, attempt = nextAttempt, useCache = false)
                     }
@@ -659,7 +692,8 @@ class ExoYoutubePlayer(context: Context) {
             selectedHeight = preferredHeight
             activeLiveHeight = 0
             hasCaptionsTrack = false
-            pendingAction = null
+            pendingPlayState = null
+            pendingSeekMs = null
             retrySeq = 0
             retrySeekMs = 0L
             resumeAfterRetry = false
@@ -769,29 +803,14 @@ class ExoYoutubePlayer(context: Context) {
                             buildSource(streams)
                         }
 
-                        val queuedAct = pendingAction
-                        pendingAction = null
-                        var startPosMs = retrySeekMs.coerceAtLeast(0L)
-                        var shouldPlay = resumeAfterRetry
-                        if (queuedAct != null) {
-                            val parts = queuedAct.split(":")
-                            val kind = parts[0]
-                            val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
-                            when (kind) {
-                                "play" -> {
-                                    startPosMs = tMs
-                                    shouldPlay = true
-                                    resumeAfterRetry = true
-                                }
-                                "pause" -> {
-                                    startPosMs = tMs
-                                    shouldPlay = false
-                                    resumeAfterRetry = false
-                                }
-                                "seek" -> {
-                                    startPosMs = tMs
-                                }
-                            }
+                        val queuedPlay = pendingPlayState
+                        val queuedSeek = pendingSeekMs
+                        pendingPlayState = null
+                        pendingSeekMs = null
+                        var startPosMs = (queuedSeek ?: retrySeekMs).coerceAtLeast(0L)
+                        var shouldPlay = queuedPlay ?: resumeAfterRetry
+                        if (queuedPlay != null) {
+                            resumeAfterRetry = queuedPlay
                         }
 
                         mediaReady = true
@@ -987,46 +1006,59 @@ class ExoYoutubePlayer(context: Context) {
         return attachCaptions(base, streams)
     }
 
-    private fun queue(action: String) {
-        if (!mediaReady || pendingTarget != currentVideoId) {
-            pendingAction = action
+    private fun isReadyForControl(): Boolean = mediaReady && pendingTarget == currentVideoId
+
+    fun play(t: Double) {
+        val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
+        if (!isReadyForControl()) {
+            pendingPlayState = true
+            pendingSeekMs = tMs
             return
         }
-        apply(action)
+        val p = player ?: return
+        endedGen = -1L
+        val deltaMs = kotlin.math.abs(p.currentPosition - tMs)
+        if (deltaMs > 600L || (tMs == 0L && p.currentPosition > 500L)) {
+            p.seekTo(tMs)
+        }
+        p.playWhenReady = true
+        resumeAfterRetry = true
     }
 
-    private fun apply(action: String) {
+    fun pause(t: Double) {
+        val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
+        if (!isReadyForControl()) {
+            pendingPlayState = false
+            pendingSeekMs = tMs
+            return
+        }
         val p = player ?: return
-        val parts = action.split(":")
-        val kind = parts[0]
-        val tMs = if (parts.size > 1) parts[1].toLongOrNull() ?: 0L else 0L
-        when (kind) {
-            "play" -> {
-                endedGen = -1L
-                val deltaMs = kotlin.math.abs(p.currentPosition - tMs)
-                if (deltaMs > 600L || (tMs == 0L && p.currentPosition > 500L)) {
-                    p.seekTo(tMs)
-                }
-                p.playWhenReady = true
-                resumeAfterRetry = true
-            }
-            "pause" -> {
-                if (kotlin.math.abs(p.currentPosition - tMs) > 500L) {
-                    p.seekTo(tMs)
-                }
-                p.playWhenReady = false
-                resumeAfterRetry = false
-            }
-            "seek" -> {
-                endedGen = -1L
-                p.seekTo(tMs)
-            }
+        if (kotlin.math.abs(p.currentPosition - tMs) > 500L) {
+            p.seekTo(tMs)
+        }
+        p.playWhenReady = false
+        resumeAfterRetry = false
+    }
+
+    fun pauseAtEnd() {
+        pendingPlayState = false
+        resumeAfterRetry = false
+        try {
+            player?.playWhenReady = false
+        } catch (_: Throwable) {
         }
     }
 
-    fun play(t: Double) { queue("play:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
-    fun pause(t: Double) { queue("pause:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
-    fun seek(t: Double) { queue("seek:${(t * 1000.0).toLong().coerceAtLeast(0L)}") }
+    fun seek(t: Double) {
+        val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
+        if (!isReadyForControl()) {
+            pendingSeekMs = tMs
+            return
+        }
+        val p = player ?: return
+        endedGen = -1L
+        p.seekTo(tMs)
+    }
 
     fun isMuted(): Boolean = userMuted || musicVolume <= 0.005f
 

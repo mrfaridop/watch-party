@@ -187,6 +187,7 @@ internal fun VideoPlayerOverlay(
     var interactionTick by remember(videoId) { mutableIntStateOf(0) }
     var seekFeedback by remember(videoId) { mutableStateOf<String?>(null) }
     var seekFeedbackTick by remember(videoId) { mutableIntStateOf(0) }
+    var lastSeekWasLeft by remember(videoId) { mutableStateOf(false) }
     var showQualitySheet by remember(videoId) { mutableStateOf(false) }
     var showSpeedSheet by remember(videoId) { mutableStateOf(false) }
 
@@ -216,7 +217,7 @@ internal fun VideoPlayerOverlay(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(videoId) {
         onDispose { onSetTempBoost2x(false) }
     }
 
@@ -272,6 +273,7 @@ internal fun VideoPlayerOverlay(
         .pointerInput(videoId) {
             detectTapGestures(
                 onPress = {
+                    suppressNextTap = false
                     var boostActive = false
                     val timerJob = scope.launch {
                         delay(420L)
@@ -282,10 +284,13 @@ internal fun VideoPlayerOverlay(
                             onSetTempBoost2x(true)
                         }
                     }
-                    tryAwaitRelease()
-                    timerJob.cancel()
-                    if (boostActive) {
-                        onSetTempBoost2x(false)
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        timerJob.cancel()
+                        if (boostActive) {
+                            onSetTempBoost2x(false)
+                        }
                     }
                 },
                 onTap = {
@@ -303,11 +308,13 @@ internal fun VideoPlayerOverlay(
                     when {
                         ratio < 0.38f -> {
                             onSkipBack10()
+                            lastSeekWasLeft = true
                             seekFeedback = "« 10s"
                             seekFeedbackTick++
                         }
                         ratio > 0.62f -> {
                             onSkipForward10()
+                            lastSeekWasLeft = false
                             seekFeedback = "10s »"
                             seekFeedbackTick++
                         }
@@ -378,7 +385,7 @@ internal fun VideoPlayerOverlay(
             enter = fadeIn(tween(110)),
             exit = fadeOut(tween(180)),
             modifier = Modifier
-                .align(if (seekFeedback?.startsWith("«") == true) Alignment.CenterStart else Alignment.CenterEnd)
+                .align(if (lastSeekWasLeft) Alignment.CenterStart else Alignment.CenterEnd)
                 .padding(horizontal = 24.dp),
         ) {
             val fb = seekFeedback ?: ""
@@ -1463,7 +1470,11 @@ internal fun FullscreenPlayerScreen(
         )
 
         if (showReplay) {
-            ReplayOverlay(onReplay = onReplay, modifier = Modifier.matchParentSize())
+            ReplayOverlay(
+                onReplay = onReplay,
+                onExitFullscreen = onExitFullscreen,
+                modifier = Modifier.matchParentSize(),
+            )
         } else {
             VideoPlayerOverlay(
                 videoId = videoId,
@@ -1515,11 +1526,35 @@ internal fun FullscreenPlayerScreen(
 }
 
 @Composable
-internal fun ReplayOverlay(onReplay: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ReplayOverlay(
+    onReplay: () -> Unit,
+    onExitFullscreen: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     Box(
         modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center,
     ) {
+        if (onExitFullscreen != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onExitFullscreen)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = "Exit Fullscreen",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+        }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(text = "🔄", color = Wa.Green, fontSize = 40.sp)
             Spacer(Modifier.height(8.dp))

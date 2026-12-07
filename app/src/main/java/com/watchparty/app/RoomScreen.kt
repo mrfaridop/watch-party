@@ -135,6 +135,7 @@ fun RoomScreen(
     vm: MainViewModel,
     controller: RoomPlaybackController,
     roomTitle: String,
+    inPipMode: Boolean = false,
     onEnterPip: () -> Boolean = { false },
 ) {
     val peers by vm.peers.collectAsState()
@@ -213,6 +214,21 @@ fun RoomScreen(
         } else {
             vm.leaveRoom()
         }
+    }
+
+    // Picture-in-Picture mode: keep RoomScreen composed so chat draft & scroll position survive PiP
+    if (inPipMode && currentVideoId.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            PlayerSurfaceHost(
+                player = player,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
     }
 
     // Fullscreen landscape mode
@@ -392,8 +408,7 @@ fun RoomScreen(
                 },
                 onReplay = { controller.replay() },
                 onPlayFromQueue = { vid ->
-                    vm.removeFromQueue(vid)
-                    vm.loadVideo(vid)
+                    vm.playFromQueue(vid)
                     controller.startLocalPlayback(vid)
                     vm.addVideoSystemMessage(vid, "Playing from queue")
                 },
@@ -424,7 +439,10 @@ fun RoomScreen(
                 remoteVoiceName = voiceManager.remoteVoiceName,
                 voiceStatusText = voiceManager.statusMessage,
                 micPermissionError = micPermError,
-                onDismissMicError = { micPermError = "" },
+                onDismissMicError = {
+                    micPermError = ""
+                    voiceManager.clearError()
+                },
                 onToggleVoiceMic = { toggleVoiceMic() },
                 onToggleVoiceMute = { voiceManager.toggleMute() },
                 onEndVoice = { voiceManager.setVoiceCallEnabled(false) },
@@ -787,10 +805,11 @@ private fun PlayerStatusBanner(
     playerStatus: String,
     onRetry: () -> Unit,
 ) {
-    if (!hasVideo || progress.duration > 0.0 || playerStatus.isBlank()) return
+    if (!hasVideo || playerStatus.isBlank()) return
     val infoOnly = playerStatus.contains("load ho rahi", ignoreCase = true) ||
         playerStatus.contains("reconnect ho rahi", ignoreCase = true) ||
         playerStatus.contains("retry ho rahi", ignoreCase = true)
+    if (infoOnly && progress.duration > 0.0) return
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1040,13 +1059,18 @@ private fun VoiceStatusStrip(
     onToggleMute: () -> Unit,
     onEndVoice: () -> Unit,
 ) {
-    val visible = micPermissionError.isNotBlank() || voiceEnabled || remoteFriendWaiting
+    val errorText = when {
+        micPermissionError.isNotBlank() -> micPermissionError
+        !voiceEnabled && voiceStatus == VoiceStatus.ERROR && voiceStatusText.isNotBlank() -> voiceStatusText
+        else -> ""
+    }
+    val visible = errorText.isNotBlank() || voiceEnabled || remoteFriendWaiting
     AnimatedVisibility(
         visible = visible,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
     ) {
-        if (micPermissionError.isNotBlank()) {
+        if (errorText.isNotBlank()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1055,7 +1079,7 @@ private fun VoiceStatusStrip(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = micPermissionError,
+                    text = errorText,
                     color = Color(0xFFFF9DB0),
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.SansSerif,

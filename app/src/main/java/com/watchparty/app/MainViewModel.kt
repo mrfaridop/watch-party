@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
@@ -70,6 +71,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var client: RoomClient? = null
     private var nameSyncJob: Job? = null
+    private var playlistLoadJob: Job? = null
+    private var playlistQueueJob: Job? = null
     private val titleInFlight = Collections.synchronizedSet(HashSet<String>())
 
     // Per-launch identity so dual-app / cloned installs never collide.
@@ -83,15 +86,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun addMessages(batch: List<ChatMsg>) {
         if (batch.isEmpty()) return
-        val fresh = ArrayList<ChatMsg>(batch.size)
         synchronized(msgSeen) {
-            if (msgSeen.size > 1000) msgSeen.clear()
+            val fresh = ArrayList<ChatMsg>(batch.size)
             for (msg in batch) {
                 if (msgSeen.add(msg.id)) fresh.add(msg)
             }
+            if (fresh.isEmpty()) return
+            val updated = (_messages.value + fresh).distinctBy { it.id }.takeLast(300)
+            _messages.value = updated
+            if (msgSeen.size > 1000) {
+                msgSeen.clear()
+                updated.forEach { msgSeen.add(it.id) }
+            }
         }
-        if (fresh.isEmpty()) return
-        _messages.value = (_messages.value + fresh).takeLast(300)
     }
 
     var savedName: String
@@ -117,8 +124,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cacheVideoTitle(videoId: String, title: String) {
         val clean = title.trim().take(120)
         if (videoId.isBlank() || clean.isBlank()) return
-        if (_videoTitles.value[videoId] == clean) return
-        _videoTitles.value = _videoTitles.value + (videoId to clean)
+        _videoTitles.update { current ->
+            if (current[videoId] == clean) current else current + (videoId to clean)
+        }
     }
 
     fun displayTitle(videoId: String): String =
@@ -167,6 +175,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        playlistLoadJob?.cancel(); playlistLoadJob = null
+        playlistQueueJob?.cancel(); playlistQueueJob = null
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
@@ -213,8 +223,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onReaction = { reactions.tryEmit(it) },
             onChatCleared = { clearedAt ->
-                synchronized(msgSeen) { msgSeen.clear() }
-                _messages.value = _messages.value.filter { it.ts > clearedAt }
+                synchronized(msgSeen) {
+                    val kept = _messages.value.filter { it.ts > clearedAt }
+                    _messages.value = kept
+                    msgSeen.clear()
+                    kept.forEach { msgSeen.add(it.id) }
+                }
             },
             onVoiceSignal = { sig -> voiceSignals.tryEmit(sig) },
             onMusicVolume = { vol -> _musicVolume.value = vol.coerceIn(0f, 1f) },
@@ -237,10 +251,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOutGoogle(activity: Activity? = null) {
-        if (_activeRoom.value != null) {
-            leaveRoom()
+        if (_activeRoom.value != null || client != null) {
+            leaveRoom(onCleanupDone = { googleSync.signOut(activity) })
+        } else {
+            googleSync.signOut(activity)
         }
-        googleSync.signOut(activity)
     }
 
     fun addGoogleFriend(email: String, label: String = "", onDone: (String?) -> Unit = {}) {
@@ -294,8 +309,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _activeRoom.value?.let { _screen.value = it }
     }
 
-    fun leaveRoom() {
-        stopClient()
+    fun leaveRoom(onCleanupDone: (() -> Unit)? = null) {
+        playlistLoadJob?.cancel(); playlistLoadJob = null
+        playlistQueueJob?.cancel(); playlistQueueJob = null
+        stopClient(onCleanupDone)
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
         _activeRoom.value = null
@@ -305,6 +322,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _currentVideoId.value = ""
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
+        _musicVolume.value = 1.0f
         _connection.value = "Offline"
     }
 
@@ -434,6 +452,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         seedVideoId: String?,
         onPlayVideo: (String) -> Unit,
     ) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
         if (!seedVideoId.isNullOrBlank() && seedVideoId.length == 11) {
             loadVideo(seedVideoId)
             onPlayVideo(seedVideoId)
@@ -442,13 +461,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             addSystemMessage("Playlist load ho rahi hai…")
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        playlistLoadJob?.cancel()
+        playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
             val result = YoutubeResolver.fetchPlaylist(
                 playlistId = playlistId,
                 seedVideoId = seedVideoId,
                 maxVideos = 30,
             )
             withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (result.items.isEmpty()) {
                     if (seedVideoId.isNullOrBlank()) {
                         addSystemMessage("Playlist load nahi ho payi (private ya invalid link)")
@@ -478,14 +499,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Resolves a YouTube playlist/Mix and appends its songs to the shared room queue. */
     fun addPlaylistToQueue(playlistId: String, seedVideoId: String?) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
         addSystemMessage("Playlist queue me add ho rahi hai…")
-        viewModelScope.launch(Dispatchers.IO) {
+        playlistQueueJob?.cancel()
+        playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
             val result = YoutubeResolver.fetchPlaylist(
                 playlistId = playlistId,
                 seedVideoId = seedVideoId,
                 maxVideos = 30,
             )
             withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (result.items.isEmpty()) {
                     addSystemMessage("Playlist queue me add nahi ho payi")
                     return@withContext
@@ -509,20 +533,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendQueue(updated)
     }
 
-    fun pollNextVideo(): String? {
+    /** Atomically removes a chosen video from the queue and loads it for both phones. */
+    fun playFromQueue(videoId: String) {
+        if (videoId.isBlank()) return
+        val updatedQueue = _videoQueue.value.filterNot { it == videoId }
+        _videoQueue.value = updatedQueue
+        switchCurrentVideo(videoId)
+        client?.sendLoadWithQueue(videoId, updatedQueue)
+    }
+
+    fun playNextFromQueue(): String? {
         val current = _videoQueue.value
         if (current.isEmpty()) return null
         val next = current.first()
         val remaining = current.drop(1)
         _videoQueue.value = remaining
-        client?.sendQueue(remaining)
-        return next
-    }
-
-    fun playNextFromQueue(): String? {
-        val next = pollNextVideo() ?: return null
         switchCurrentVideo(next)
-        client?.sendNext(next)
+        client?.sendNextWithQueue(next, remaining)
         return next
     }
 
@@ -532,14 +559,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val prev = hist.last()
         val cur = _currentVideoId.value
         _videoHistory.value = hist.dropLast(1)
-        if (cur.isNotBlank() && cur != prev) {
-            val updatedQueue = (listOf(cur) + _videoQueue.value).distinct()
-            _videoQueue.value = updatedQueue
-            client?.sendQueue(updatedQueue)
+        val updatedQueue = if (cur.isNotBlank() && cur != prev) {
+            (listOf(cur) + _videoQueue.value).distinct().take(50).also { _videoQueue.value = it }
+        } else {
+            _videoQueue.value
         }
         _currentVideoId.value = prev
         resolveVideoTitle(prev)
-        client?.sendPrevious(prev)
+        client?.sendPreviousWithQueue(prev, updatedQueue)
         return prev
     }
 
@@ -573,13 +600,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.refresh()
     }
 
-    private fun stopClient() {
-        client?.stop()
+    private fun stopClient(onCleanupDone: (() -> Unit)? = null) {
+        val existing = client
         client = null
+        if (existing != null) {
+            existing.stop(onCleanupDone)
+        } else {
+            onCleanupDone?.invoke()
+        }
     }
 
     override fun onCleared() {
         nameSyncJob?.cancel()
+        playlistLoadJob?.cancel()
+        playlistQueueJob?.cancel()
         stopClient()
         googleSync.close()
         super.onCleared()

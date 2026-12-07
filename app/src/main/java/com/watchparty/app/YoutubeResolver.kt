@@ -131,15 +131,21 @@ object YoutubeResolver {
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
     private val cache = HashMap<String, Pair<Long, Streams>>()
     private val titleCache = HashMap<String, String>()
-    private val videoLocks = HashMap<String, Any>()
+    private val videoLocks = HashMap<String, java.lang.ref.WeakReference<Any>>()
     private val cacheLock = Any()
 
     @Volatile
     private var lastWorkingClientIdx: Int = 0
 
     private fun lockFor(videoId: String): Any = synchronized(cacheLock) {
-        if (videoLocks.size > 120) videoLocks.clear()
-        videoLocks.getOrPut(videoId) { Any() }
+        val existing = videoLocks[videoId]?.get()
+        if (existing != null) return existing
+        if (videoLocks.size > 120) {
+            videoLocks.entries.removeAll { it.value.get() == null }
+        }
+        val fresh = Any()
+        videoLocks[videoId] = java.lang.ref.WeakReference(fresh)
+        fresh
     }
 
     /** Background pre-warm so the next queued song resolves instantaneously when played. */

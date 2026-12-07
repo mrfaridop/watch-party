@@ -103,10 +103,12 @@ class VoiceCallManager(
     private var activeTargetClientId: String = ""
     private var activeSessionId: String = ""
     private var hasRemoteDescription = false
+    private var localSdpSent = false
     private var iceReconnectJob: Job? = null
     private var iceFlushJob: Job? = null
     private var offerTimeoutJob: Job? = null
     private var offerRetryCount = 0
+    private var iceReconnectCount = 0
 
     private val outgoingIceBuffer = ArrayList<String>()
     private val pendingRemoteIce = HashMap<String, MutableList<IceCandidate>>()
@@ -137,6 +139,13 @@ class VoiceCallManager(
         return selfMuted
     }
 
+    fun clearError() {
+        if (!voiceEnabled && voiceStatus == VoiceStatus.ERROR) {
+            voiceStatus = VoiceStatus.OFF
+            statusMessage = ""
+        }
+    }
+
     fun onPeersUpdated(peers: List<Peer>) {
         latestPeers = peers
         val remotePeer = peers.firstOrNull { it.id != myClientId }
@@ -147,6 +156,8 @@ class VoiceCallManager(
         if (!voiceEnabled) return
 
         if (remoteOnVoice == null) {
+            offerRetryCount = 0
+            iceReconnectCount = 0
             if (peerConnection != null) {
                 closePeerConnectionOnly()
             }
@@ -159,6 +170,10 @@ class VoiceCallManager(
             return
         }
 
+        if (activeTargetClientId != remoteOnVoice.id) {
+            offerRetryCount = 0
+            iceReconnectCount = 0
+        }
         startNegotiationWith(remoteOnVoice)
     }
 
@@ -199,10 +214,12 @@ class VoiceCallManager(
         voiceEnabled = true
         selfMuted = false
         offerRetryCount = 0
+        iceReconnectCount = 0
         try {
             localAudioTrack?.setEnabled(true)
         } catch (_: Throwable) {
         }
+        VoiceForegroundService.start(appCtx)
         onVoiceCallModeChanged(true)
         configureAudioForVoiceCall(true)
         onSendVoiceActive(true)
@@ -229,6 +246,7 @@ class VoiceCallManager(
         voiceEnabled = false
         selfMuted = false
         offerRetryCount = 0
+        iceReconnectCount = 0
         voiceStatus = VoiceStatus.OFF
         statusMessage = ""
         iceReconnectJob?.cancel(); iceReconnectJob = null
@@ -236,6 +254,7 @@ class VoiceCallManager(
         bufferedPreEnableSignals.clear()
         closePeerConnectionOnly()
         releaseLocalAudioOnly()
+        VoiceForegroundService.stop(appCtx)
         onSendVoiceActive(false)
         onClearSignals()
         configureAudioForVoiceCall(false)
@@ -325,7 +344,18 @@ class VoiceCallManager(
                                             offerDesc.description,
                                             emptyList(),
                                         )
+                                        localSdpSent = true
+                                        flushOutgoingIce(remotePeer.id, sessionId)
                                         scheduleOfferRetryWatchdog(remotePeer.id, sessionId)
+                                    }
+                                }
+                            }
+
+                            override fun onSetFailure(error: String?) {
+                                mainHandler.post {
+                                    if (activeSessionId == sessionId && voiceEnabled) {
+                                        voiceStatus = VoiceStatus.ERROR
+                                        statusMessage = "Voice offer setup fail hua"
                                     }
                                 }
                             }
@@ -382,6 +412,17 @@ class VoiceCallManager(
                                                             answerDesc.description,
                                                             emptyList(),
                                                         )
+                                                        localSdpSent = true
+                                                        flushOutgoingIce(signal.senderClientId, expectedSession)
+                                                    }
+                                                }
+                                            }
+
+                                            override fun onSetFailure(error: String?) {
+                                                mainHandler.post {
+                                                    if (activeSessionId == expectedSession && voiceEnabled) {
+                                                        voiceStatus = VoiceStatus.ERROR
+                                                        statusMessage = "Voice answer setup fail hua"
                                                     }
                                                 }
                                             }
@@ -389,7 +430,25 @@ class VoiceCallManager(
                                     }
                                 }
                             }
+
+                            override fun onCreateFailure(error: String?) {
+                                mainHandler.post {
+                                    if (activeSessionId == expectedSession && voiceEnabled) {
+                                        voiceStatus = VoiceStatus.ERROR
+                                        statusMessage = "Voice answer create fail hua"
+                                    }
+                                }
+                            }
                         }, answerConstraints)
+                    }
+                }
+            }
+
+            override fun onSetFailure(error: String?) {
+                mainHandler.post {
+                    if (activeSessionId == expectedSession && voiceEnabled) {
+                        voiceStatus = VoiceStatus.ERROR
+                        statusMessage = "Voice offer apply nahi ho paya"
                     }
                 }
             }
@@ -408,6 +467,15 @@ class VoiceCallManager(
                     if (activeSessionId != expectedSession || !voiceEnabled || peerConnection !== pc) return@post
                     hasRemoteDescription = true
                     flushPendingRemoteIce(expectedSession)
+                }
+            }
+
+            override fun onSetFailure(error: String?) {
+                mainHandler.post {
+                    if (activeSessionId == expectedSession && voiceEnabled) {
+                        voiceStatus = VoiceStatus.ERROR
+                        statusMessage = "Voice answer apply nahi ho paya"
+                    }
                 }
             }
         }, remoteAnswer)
@@ -454,12 +522,13 @@ class VoiceCallManager(
     }
 
     private fun createPeerConnection(targetClientId: String, sessionId: String): Boolean {
-        closePeerConnectionOnly()
+        closePeerConnectionOnly(preserveRemoteIceForSession = sessionId)
         val pcf = factory ?: return false
 
         activeTargetClientId = targetClientId
         activeSessionId = sessionId
         hasRemoteDescription = false
+        localSdpSent = false
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -481,6 +550,7 @@ class VoiceCallManager(
                             iceReconnectJob?.cancel(); iceReconnectJob = null
                             offerTimeoutJob?.cancel(); offerTimeoutJob = null
                             offerRetryCount = 0
+                            iceReconnectCount = 0
                             voiceStatus = VoiceStatus.CONNECTED
                             statusMessage = "Voice Live · $remoteVoiceName"
                         }
@@ -518,10 +588,12 @@ class VoiceCallManager(
 
             override fun onIceCandidate(candidate: IceCandidate?) {
                 if (candidate == null) return
-                val wire = "${candidate.sdpMid ?: "0"}::${candidate.sdpMLineIndex}::${candidate.sdp}".take(512)
+                val wire = "${candidate.sdpMid ?: "0"}::${candidate.sdpMLineIndex}::${candidate.sdp}"
+                if (wire.length > 512) return
                 mainHandler.post {
                     if (!voiceEnabled || activeSessionId != sessionId) return@post
                     outgoingIceBuffer.add(wire)
+                    if (!localSdpSent) return@post
                     if (outgoingIceBuffer.size >= 12) {
                         flushOutgoingIce(targetClientId, sessionId)
                     } else if (iceFlushJob?.isActive != true) {
@@ -570,7 +642,11 @@ class VoiceCallManager(
         offerTimeoutJob = scope.launch {
             delay(7_000L)
             if (!voiceEnabled || activeSessionId != sessionId || hasRemoteDescription) return@launch
-            if (offerRetryCount >= 2) return@launch
+            if (offerRetryCount >= 2) {
+                voiceStatus = VoiceStatus.ERROR
+                statusMessage = "Voice connect nahi ho paya — Mic off karke dobara on karo"
+                return@launch
+            }
             val remote = latestPeers.firstOrNull { it.id == targetClientId && it.voiceActive } ?: return@launch
             offerRetryCount++
             closePeerConnectionOnly()
@@ -585,8 +661,20 @@ class VoiceCallManager(
     ) {
         if (myClientId >= targetClientId) return
         if (iceReconnectJob?.isActive == true) return
+        if (iceReconnectCount >= 3) {
+            voiceStatus = VoiceStatus.ERROR
+            statusMessage = "Voice network drop hua — Mic off karke dobara on karo"
+            return
+        }
+        val attempt = ++iceReconnectCount
+        val backoffMs = when {
+            immediate && attempt == 1 -> 1_200L
+            attempt == 1 -> 3_000L
+            attempt == 2 -> 5_000L
+            else -> 8_000L
+        }
         iceReconnectJob = scope.launch {
-            delay(if (immediate) 800L else 3_500L)
+            delay(backoffMs)
             if (!voiceEnabled || activeSessionId != sessionId) return@launch
             val remote = latestPeers.firstOrNull { it.id == targetClientId && it.voiceActive }
             if (remote != null) {
@@ -598,10 +686,16 @@ class VoiceCallManager(
 
     private fun flushOutgoingIce(targetClientId: String, sessionId: String) {
         iceFlushJob?.cancel(); iceFlushJob = null
-        if (outgoingIceBuffer.isEmpty() || !voiceEnabled || activeSessionId != sessionId) return
-        val batch = outgoingIceBuffer.take(40)
-        outgoingIceBuffer.clear()
-        onSendSignal(targetClientId, sessionId, "ice_batch", "", batch)
+        if (!localSdpSent || outgoingIceBuffer.isEmpty() || !voiceEnabled || activeSessionId != sessionId) return
+        while (outgoingIceBuffer.isNotEmpty()) {
+            val count = minOf(40, outgoingIceBuffer.size)
+            val batch = ArrayList<String>(count)
+            for (i in 0 until count) {
+                batch.add(outgoingIceBuffer[i])
+            }
+            outgoingIceBuffer.subList(0, count).clear()
+            onSendSignal(targetClientId, sessionId, "ice_batch", "", batch)
+        }
     }
 
     private fun configureAudioForVoiceCall(active: Boolean) {
@@ -625,12 +719,22 @@ class VoiceCallManager(
         }
     }
 
-    private fun closePeerConnectionOnly() {
+    private fun closePeerConnectionOnly(preserveRemoteIceForSession: String? = null) {
+        iceReconnectJob?.cancel(); iceReconnectJob = null
         iceFlushJob?.cancel(); iceFlushJob = null
         offerTimeoutJob?.cancel(); offerTimeoutJob = null
         outgoingIceBuffer.clear()
-        pendingRemoteIce.clear()
+        if (preserveRemoteIceForSession != null) {
+            val keep = pendingRemoteIce[preserveRemoteIceForSession]
+            pendingRemoteIce.clear()
+            if (keep != null) {
+                pendingRemoteIce[preserveRemoteIceForSession] = keep
+            }
+        } else {
+            pendingRemoteIce.clear()
+        }
         hasRemoteDescription = false
+        localSdpSent = false
         activeTargetClientId = ""
         activeSessionId = ""
         try {

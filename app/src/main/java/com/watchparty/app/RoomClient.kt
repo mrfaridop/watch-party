@@ -10,6 +10,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
@@ -118,6 +120,7 @@ class RoomClient(
         val playing: Boolean,
         val position: Double,
         val action: String,
+        val queue: List<String>? = null,
     )
 
     private data class TrackedPeer(
@@ -151,7 +154,7 @@ class RoomClient(
     private var localVoiceActive = false
 
     private val seenSignalIds = HashSet<String>()
-    private val sentSignalDocIds = Collections.synchronizedList(ArrayList<String>())
+    private val sentSignalDocs = Collections.synchronizedList(ArrayList<Pair<String, String>>())
 
     @Volatile
     private var running = false
@@ -283,7 +286,7 @@ class RoomClient(
             chats = pendingChats.toList()
             pendingChats.clear()
         }
-        play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action) }
+        play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action, it.queue) }
         queue?.let { sendQueue(it) }
         vol?.let { sendMusicVolume(it) }
         chats.forEach { sendChat(it) }
@@ -324,11 +327,15 @@ class RoomClient(
         try {
             roomRef.set(initialPayload).await()
             return true
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             // Expected if the room document already exists (update rule forbids overwriting createdAt).
             return try {
                 val snap = roomRef.get().await()
                 snap.exists()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (err: Throwable) {
                 logFirestoreError(err, FirestoreOperationType.GET, "rooms/$cleanRoomCode")
                 false
@@ -513,6 +520,7 @@ class RoomClient(
                         )
                     }
                     trackedPeers.keys.retainAll(seenIds)
+                    knownPeerIds.retainAll(seenIds)
                 }
 
                 emitActivePeers(newlyJoined)
@@ -619,6 +627,8 @@ class RoomClient(
                             ),
                         ).await()
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (t: Throwable) {
                     created = false
                     logFirestoreError(t, FirestoreOperationType.WRITE, "rooms/$cleanRoomCode/peers/$clientId")
@@ -647,6 +657,8 @@ class RoomClient(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             ).await()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             // Pair invite might not exist or might have been removed; safe to ignore.
         }
@@ -657,6 +669,7 @@ class RoomClient(
         playing: Boolean,
         position: Double,
         action: String,
+        queue: List<String>? = null,
     ) {
         if (!running) return
         val safePos = if (position.isFinite() && position >= 0.0) position else 0.0
@@ -664,10 +677,17 @@ class RoomClient(
         if (cleanVid.isNotBlank()) currentVid = cleanVid
         lastT = safePos
         lastPlaying = playing
+        val cleanQueue = queue?.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
+            ?.distinct()
+            ?.take(MAX_QUEUE_SIZE)
+        if (cleanQueue != null) {
+            lastEmittedQueue = cleanQueue
+        }
 
         if (!roomReady) {
             synchronized(pendingLock) {
-                pendingPlayback = PendingPlayback(currentVid, playing, safePos, action)
+                pendingPlayback = PendingPlayback(currentVid, playing, safePos, action, cleanQueue)
+                if (cleanQueue != null) pendingQueue = null
             }
             return
         }
@@ -677,18 +697,22 @@ class RoomClient(
 
         scope.launch {
             try {
-                roomRef.update(
-                    mapOf(
-                        "videoId" to currentVid,
-                        "playing" to playing,
-                        "position" to safePos,
-                        "action" to action,
-                        "actionSeq" to seq,
-                        "actionBy" to clientId,
-                        "actionAt" to System.currentTimeMillis(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                val payload = hashMapOf<String, Any>(
+                    "videoId" to currentVid,
+                    "playing" to playing,
+                    "position" to safePos,
+                    "action" to action,
+                    "actionSeq" to seq,
+                    "actionBy" to clientId,
+                    "actionAt" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (cleanQueue != null) {
+                    payload["queue"] = cleanQueue
+                }
+                roomRef.update(payload).await()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
             }
@@ -697,6 +721,10 @@ class RoomClient(
 
     fun sendLoad(videoId: String) {
         updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "load")
+    }
+
+    fun sendLoadWithQueue(videoId: String, queue: List<String>) {
+        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "load", queue = queue)
     }
 
     fun sendPlay(t: Double) {
@@ -715,8 +743,16 @@ class RoomClient(
         updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "prev")
     }
 
+    fun sendPreviousWithQueue(videoId: String, queue: List<String>) {
+        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "prev", queue = queue)
+    }
+
     fun sendNext(videoId: String) {
         updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "next")
+    }
+
+    fun sendNextWithQueue(videoId: String, queue: List<String>) {
+        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "next", queue = queue)
     }
 
     fun sendState(videoId: String, t: Double, playing: Boolean) {
@@ -888,9 +924,16 @@ class RoomClient(
                     val type = doc.getString("type").orEmpty()
                     val sdp = doc.getString("sdp").orEmpty()
                     val ts = doc.getLong("ts") ?: 0L
+                    val serverCreatedMs = doc.getTimestamp("createdAt")?.toDate()?.time
                     if (id.isBlank() || senderCid == clientId || targetCid != clientId) return@mapNotNull null
                     if (sessionId.isBlank() || type.isBlank()) return@mapNotNull null
-                    if (ts > 0L && now - ts > 120_000L) return@mapNotNull null
+                    // Clock-skew-resilient staleness check: prefer Firestore server timestamp.
+                    val isExpired = when {
+                        serverCreatedMs != null -> now - serverCreatedMs > 120_000L
+                        ts > 0L -> now - ts > 300_000L
+                        else -> false
+                    }
+                    if (isExpired) return@mapNotNull null
                     val rawCandidates = (doc.get("candidates") as? List<*>)
                         ?.mapNotNull { it as? String }
                         ?.take(40)
@@ -908,7 +951,7 @@ class RoomClient(
                         type = type,
                         sdp = sdp,
                         candidates = rawCandidates,
-                        ts = ts,
+                        ts = serverCreatedMs ?: ts,
                     )
                 }.sortedBy { it.ts }
 
@@ -971,13 +1014,13 @@ class RoomClient(
         if (cleanTarget.isBlank() || cleanSession.isBlank()) return
         if (type !in listOf("offer", "answer", "ice_batch")) return
         if (type == "offer") {
-            clearMyVoiceSignals()
+            clearMyVoiceSignals(excludeSessionId = cleanSession)
         }
         val safeSdp = sdp.take(16384)
-        val safeCandidates = candidates.map { it.take(512) }.take(40)
+        val safeCandidates = candidates.filter { it.length <= 512 }.take(40)
         val now = System.currentTimeMillis()
         val sigId = "vs-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
-        sentSignalDocIds.add(sigId)
+        sentSignalDocs.add(cleanSession to sigId)
 
         scope.launch {
             try {
@@ -994,17 +1037,25 @@ class RoomClient(
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
                 roomRef.collection("voiceSignals").document(sigId).set(payload).await()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/voiceSignals/$sigId")
             }
         }
     }
 
-    fun clearMyVoiceSignals() {
-        val toDelete = synchronized(sentSignalDocIds) {
-            val copy = sentSignalDocIds.toList()
-            sentSignalDocIds.clear()
-            copy
+    fun clearMyVoiceSignals(excludeSessionId: String? = null) {
+        val toDelete = synchronized(sentSignalDocs) {
+            if (excludeSessionId == null) {
+                val copy = sentSignalDocs.map { it.second }
+                sentSignalDocs.clear()
+                copy
+            } else {
+                val removing = sentSignalDocs.filter { it.first != excludeSessionId }.map { it.second }
+                sentSignalDocs.removeAll { it.first != excludeSessionId }
+                removing
+            }
         }
         if (toDelete.isEmpty()) return
         val col = roomRef.collection("voiceSignals")
@@ -1057,8 +1108,11 @@ class RoomClient(
         }
     }
 
-    fun stop() {
-        if (!running) return
+    fun stop(onCleanupDone: (() -> Unit)? = null) {
+        if (!running) {
+            onCleanupDone?.invoke()
+            return
+        }
         running = false
         roomReady = false
         localVoiceActive = false
@@ -1069,29 +1123,46 @@ class RoomClient(
         peersListener?.remove(); peersListener = null
         messagesListener?.remove(); messagesListener = null
         voiceSignalsListener?.remove(); voiceSignalsListener = null
+        main.removeCallbacksAndMessages(null)
 
-        clearMyVoiceSignals()
+        val signalIdsToDelete = synchronized(sentSignalDocs) {
+            val copy = sentSignalDocs.map { it.second }
+            sentSignalDocs.clear()
+            copy
+        }
 
         val ref = peerRef
         val inviteRef = pairInviteRef
+        val signalsCol = roomRef.collection("voiceSignals")
         val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                ref.delete().await()
-            } catch (_: Throwable) {
-            }
-            if (inviteRef != null && myEmail.isNotBlank()) {
+            withTimeoutOrNull(1_500L) {
+                signalIdsToDelete.forEach { docId ->
+                    try {
+                        signalsCol.document(docId).delete().await()
+                    } catch (_: Throwable) {
+                    }
+                }
                 try {
-                    inviteRef.update(
-                        mapOf(
-                            "activeByEmail" to "",
-                            "activeByName" to "",
-                            "activeAtMs" to 0L,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    ).await()
+                    ref.delete().await()
                 } catch (_: Throwable) {
                 }
+                if (inviteRef != null && myEmail.isNotBlank()) {
+                    try {
+                        inviteRef.update(
+                            mapOf(
+                                "activeByEmail" to "",
+                                "activeByName" to "",
+                                "activeAtMs" to 0L,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            if (onCleanupDone != null) {
+                Handler(Looper.getMainLooper()).post(onCleanupDone)
             }
         }
         scope.cancel()

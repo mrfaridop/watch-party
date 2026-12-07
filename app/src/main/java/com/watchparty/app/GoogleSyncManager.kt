@@ -22,6 +22,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 
 data class GoogleAccountState(
     val configured: Boolean = false,
@@ -107,6 +109,7 @@ class GoogleSyncManager(private val appContext: Context) {
     private var authListener: FirebaseAuth.AuthStateListener? = null
     private var lastBoundUid: String? = null
     private var lastBoundEmail: String? = null
+    private val authGeneration = AtomicLong(0L)
 
     private val _account = MutableStateFlow(GoogleAccountState())
     val account: StateFlow<GoogleAccountState> = _account.asStateFlow()
@@ -193,6 +196,7 @@ class GoogleSyncManager(private val appContext: Context) {
 
     private fun onAuthChanged(user: FirebaseUser?) {
         if (user == null) {
+            authGeneration.incrementAndGet()
             lastBoundUid = null
             lastBoundEmail = null
             detachFriendsListener()
@@ -219,6 +223,7 @@ class GoogleSyncManager(private val appContext: Context) {
         )
         if (sameUser) return
 
+        val gen = authGeneration.incrementAndGet()
         detachFriendsListener()
         lastBoundUid = user.uid
         lastBoundEmail = email
@@ -226,7 +231,9 @@ class GoogleSyncManager(private val appContext: Context) {
         if (email.isNotBlank()) {
             scope.launch {
                 ensureUserProfile(user.uid, email, display)
-                attachFriendsListener(email)
+                if (authGeneration.get() == gen && auth?.currentUser?.uid == user.uid) {
+                    attachFriendsListener(email)
+                }
             }
         }
     }
@@ -263,6 +270,8 @@ class GoogleSyncManager(private val appContext: Context) {
                     ).await()
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             logFirestoreError(t, FirestoreOperationType.WRITE, path)
         }
@@ -429,6 +438,9 @@ class GoogleSyncManager(private val appContext: Context) {
     }
 
     fun signOut(activity: Activity? = null) {
+        authGeneration.incrementAndGet()
+        lastBoundUid = null
+        lastBoundEmail = null
         detachFriendsListener()
         auth?.signOut()
         _friends.value = emptyList()
@@ -491,8 +503,15 @@ class GoogleSyncManager(private val appContext: Context) {
                 )
                 docRef.set(payload).await()
                 withContext(Dispatchers.Main) { onDone(null) }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                if (_friends.value.any { it.roomCode == roomCode }) {
+                val alreadyExists = _friends.value.any { it.roomCode == roomCode } || try {
+                    firestore.collection("pairInvites").document(roomCode).get().await().exists()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (alreadyExists) {
                     withContext(Dispatchers.Main) { onDone(null) }
                 } else {
                     logFirestoreError(t, FirestoreOperationType.CREATE, path)

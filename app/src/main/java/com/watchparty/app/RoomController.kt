@@ -70,7 +70,7 @@ class RoomPlaybackController(
 
     var tab by mutableIntStateOf(1) // 0 = Browse, 1 = Party
     var unreadChatCount by mutableIntStateOf(0)
-    var seenMessageCount by mutableIntStateOf(0)
+    internal val seenChatMessageIds = HashSet<String>()
     var availableQualities by mutableStateOf<List<Int>>(emptyList())
     var selectedQuality by mutableIntStateOf(0) // 0 = Auto (ABR)
     var activeQuality by mutableIntStateOf(0)   // Actual live height playing (e.g. 480, 720)
@@ -141,6 +141,17 @@ class RoomPlaybackController(
         refAt = nowMs()
         showReplay = false
         player.seek(t)
+    }
+
+    fun markVideoEnded() {
+        suppressUntil = nowMs() + 1500
+        pendingSince = 0L
+        intendedPlaying = false
+        paused = true
+        lastPaused = true
+        refPlaying = false
+        showReplay = true
+        player.pauseAtEnd()
     }
 
     fun startLocalPlayback(videoId: String) {
@@ -273,7 +284,7 @@ class RoomPlaybackController(
 
     fun destroy() {
         voiceManager.destroy()
-        ActivePlayerBridge.detach(appContext)
+        ActivePlayerBridge.detach(appContext, player.exoPlayer)
         player.destroy()
         browseHolder.destroy()
     }
@@ -361,10 +372,10 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.startLocalPlayback(next)
                     vm.addVideoSystemMessage(next, "Next from queue")
                 } else {
-                    controller.showReplay = true
+                    controller.markVideoEnded()
                 }
             } else if (vm.videoQueue.value.isEmpty()) {
-                controller.showReplay = true
+                controller.markVideoEnded()
             }
         }
     }
@@ -383,6 +394,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         if (cmd.by != vm.clientId) {
                             vm.addVideoSystemMessage(cmd.videoId, "${controller.peerName(cmd.by)} loaded")
                         }
+                    } else {
+                        controller.showReplay = false
+                        controller.doPlay(0.0)
                     }
                 }
                 is PlayerCmd.Play -> {
@@ -505,8 +519,14 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         while (true) {
             delay(5_000L)
             if (currentVideoId.isBlank() || connection != "Connected") continue
-            if (controller.leaderId.isBlank() || controller.leaderId == vm.clientId) continue
-            if (controller.nowMs() - controller.lastLeaderSeenAt > 35_000L) {
+            val leader = controller.leaderId
+            if (leader.isBlank() || leader == vm.clientId) continue
+            val leaderStillInRoom = vm.peers.value.any { it.id == leader }
+            val playingTimedOut = !controller.paused &&
+                controller.intendedPlaying &&
+                !controller.showReplay &&
+                controller.nowMs() - controller.lastLeaderSeenAt > 35_000L
+            if (!leaderStillInRoom || playingTimedOut) {
                 controller.leaderId = vm.clientId
             }
         }
@@ -580,9 +600,10 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.refT = t
                     controller.refAt = n
                     if (isLeader) vm.sendSeek(t)
-                } else if (controller.refPlaying && dur > 0.0 && t > 0.5) {
-                    val expected = controller.refT + ((n - controller.refAt) / 1000.0) * rate
-                    if (abs(t - expected) > 2.5) {
+                } else if (controller.refPlaying && !controller.showReplay && !p && dur > 0.0 && t > 0.5) {
+                    val expected = (controller.refT + ((n - controller.refAt) / 1000.0) * rate)
+                        .coerceIn(0.0, dur)
+                    if (abs(t - expected) > 2.5 && expected < dur - 0.5) {
                         controller.suppressUntil = n + 1200
                         controller.lastT = expected
                         player.seek(expected)
@@ -616,15 +637,26 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     }
 
     val viewingPartyChat = screen is Screen.Room && controller.tab == 1
-    LaunchedEffect(messages.size, viewingPartyChat) {
+    LaunchedEffect(messages, viewingPartyChat) {
         if (viewingPartyChat) {
             controller.unreadChatCount = 0
-            controller.seenMessageCount = messages.size
-        } else if (messages.size > controller.seenMessageCount) {
-            val addedFriendMsgs = messages.drop(controller.seenMessageCount)
-                .count { !it.mine && it.name != "System" }
-            if (addedFriendMsgs > 0) controller.unreadChatCount += addedFriendMsgs
-            controller.seenMessageCount = messages.size
+            messages.forEach { controller.seenChatMessageIds.add(it.id) }
+        } else {
+            var addedFriendMsgs = 0
+            for (msg in messages) {
+                if (controller.seenChatMessageIds.add(msg.id)) {
+                    if (!msg.mine && msg.name != "System") {
+                        addedFriendMsgs++
+                    }
+                }
+            }
+            if (addedFriendMsgs > 0) {
+                controller.unreadChatCount += addedFriendMsgs
+            }
+        }
+        if (controller.seenChatMessageIds.size > 600) {
+            val currentIds = messages.mapTo(HashSet(messages.size)) { it.id }
+            controller.seenChatMessageIds.retainAll(currentIds)
         }
     }
 }

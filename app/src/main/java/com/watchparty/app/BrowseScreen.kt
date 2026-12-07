@@ -2,15 +2,19 @@ package com.watchparty.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +69,8 @@ class BrowseWebHolder(context: Context) {
     var firstVisualReady by mutableStateOf(false)
         private set
     var loadProgress by mutableIntStateOf(0)
+        private set
+    var loadError by mutableStateOf<String?>(null)
         private set
 
     private var isActive = false
@@ -109,6 +116,11 @@ class BrowseWebHolder(context: Context) {
         }
 
         webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                loadError = null
+            }
+
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
                 firstVisualReady = true
@@ -141,12 +153,42 @@ class BrowseWebHolder(context: Context) {
                 }
             }
 
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    firstVisualReady = true
+                    loadError = "YouTube load nahi ho paya. Internet check karke Retry dabao."
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                    firstVisualReady = true
+                    loadError = "YouTube page error (${errorResponse?.statusCode}). Retry dabao."
+                }
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?,
             ): Boolean {
-                val scheme = request?.url?.scheme?.lowercase() ?: return true
-                return scheme != "https" && scheme != "http"
+                val uri = request?.url ?: return true
+                val scheme = uri.scheme?.lowercase() ?: return true
+                if (scheme == "http") {
+                    val upgraded = uri.toString().replaceFirst("http://", "https://", ignoreCase = true)
+                    view?.loadUrl(upgraded)
+                    return true
+                }
+                return scheme != "https"
             }
         }
     }
@@ -190,6 +232,20 @@ class BrowseWebHolder(context: Context) {
                 "document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});",
                 null,
             )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun reload() {
+        if (destroyed) return
+        loadError = null
+        try {
+            val cur = webView.url
+            if (cur.isNullOrBlank() || cur == "about:blank") {
+                webView.loadUrl("https://m.youtube.com")
+            } else {
+                webView.reload()
+            }
         } catch (_: Throwable) {
         }
     }
@@ -249,7 +305,12 @@ fun BrowseScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Wa.DarkBg),
+                    .background(Wa.DarkBg)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -269,6 +330,41 @@ fun BrowseScreen(
             }
         }
 
+        val errMsg = holder.loadError
+        if (errMsg != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Wa.DarkBg)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Text(
+                        text = errMsg,
+                        color = Wa.DarkText,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    GradientButton(
+                        text = "Retry",
+                        enabled = true,
+                        onClick = { holder.reload() },
+                        modifier = Modifier.width(120.dp),
+                        height = 40.dp,
+                    )
+                }
+            }
+        }
+
         if (holder.loadProgress in 1..99) {
             LinearProgressIndicator(
                 progress = { holder.loadProgress / 100f },
@@ -283,7 +379,7 @@ fun BrowseScreen(
 
         val id = holder.detectedVideoId
         val playlistId = holder.detectedPlaylistId
-        if (id != null || playlistId != null) {
+        if ((id != null || playlistId != null) && errMsg == null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -292,6 +388,11 @@ fun BrowseScreen(
                     .shadow(10.dp, RoundedCornerShape(16.dp))
                     .clip(RoundedCornerShape(16.dp))
                     .background(Wa.Green)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Start,

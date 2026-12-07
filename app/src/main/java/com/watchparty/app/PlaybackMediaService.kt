@@ -69,8 +69,10 @@ object ActivePlayerBridge {
         onNextRequested = onNext
         onPrevRequested = onPrev
 
-        mainHandler.post {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             activeService?.bindCurrentPlayer()
+        } else {
+            mainHandler.post { activeService?.bindCurrentPlayer() }
         }
 
         val appCtx = context.applicationContext
@@ -86,9 +88,15 @@ object ActivePlayerBridge {
     fun updateMetadata(title: String?, artist: String?) {
         currentTitle = title?.trim()?.takeIf { it.isNotBlank() } ?: "Watch Party"
         currentArtist = artist?.trim()?.takeIf { it.isNotBlank() } ?: "YouTube Sync"
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            activeService?.notifyMetadataChanged()
+        } else {
+            mainHandler.post { activeService?.notifyMetadataChanged() }
+        }
     }
 
-    fun detach(context: Context) {
+    fun detach(context: Context, expectedPlayer: ExoPlayer? = null) {
+        if (expectedPlayer != null && player !== expectedPlayer) return
         player = null
         canNext = { false }
         canPrev = { false }
@@ -99,20 +107,25 @@ object ActivePlayerBridge {
         onPrevRequested = null
         val f = controllerFuture
         controllerFuture = null
-        if (f != null) {
-            mainHandler.post {
+        val releaseWork: () -> Unit = {
+            if (f != null) {
                 try {
                     MediaController.releaseFuture(f)
                 } catch (_: Throwable) {
                 }
             }
+            activeService?.releaseSessionAndStop(expectedPlayer)
         }
-        mainHandler.post {
-            activeService?.releaseSessionAndStop()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            releaseWork()
+        } else {
+            mainHandler.post { releaseWork() }
         }
-        try {
-            context.applicationContext.stopService(Intent(context.applicationContext, PlaybackMediaService::class.java))
-        } catch (_: Throwable) {
+        if (player == null) {
+            try {
+                context.applicationContext.stopService(Intent(context.applicationContext, PlaybackMediaService::class.java))
+            } catch (_: Throwable) {
+            }
         }
     }
 }
@@ -120,8 +133,144 @@ object ActivePlayerBridge {
 @OptIn(UnstableApi::class)
 class PlaybackMediaService : MediaSessionService() {
 
+    private class SyncForwardingPlayer(
+        exo: ExoPlayer,
+        private val mainHandler: Handler,
+    ) : ForwardingPlayer(exo) {
+        private val listeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+
+        override fun addListener(listener: Player.Listener) {
+            listeners.add(listener)
+            super.addListener(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            listeners.remove(listener)
+            super.removeListener(listener)
+        }
+
+        fun notifyMetadataChanged() {
+            val meta = mediaMetadata
+            listeners.forEach { listener ->
+                try {
+                    listener.onMediaMetadataChanged(meta)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        override fun getAvailableCommands(): Player.Commands {
+            val builder = super.getAvailableCommands().buildUpon()
+            if (ActivePlayerBridge.canNext()) {
+                builder.add(COMMAND_SEEK_TO_NEXT)
+                builder.add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+            if (ActivePlayerBridge.canPrev()) {
+                builder.add(COMMAND_SEEK_TO_PREVIOUS)
+                builder.add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            }
+            return builder.build()
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean {
+            return when (command) {
+                COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> ActivePlayerBridge.canNext()
+                COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> ActivePlayerBridge.canPrev()
+                else -> super.isCommandAvailable(command)
+            }
+        }
+
+        override fun getMediaMetadata(): MediaMetadata {
+            val base = super.getMediaMetadata()
+            return base.buildUpon()
+                .setTitle(ActivePlayerBridge.currentTitle)
+                .setArtist(ActivePlayerBridge.currentArtist)
+                .build()
+        }
+
+        override fun play() {
+            val cb = ActivePlayerBridge.onPlayRequested
+            if (cb != null) {
+                mainHandler.post(cb)
+            } else {
+                super.play()
+            }
+        }
+
+        override fun pause() {
+            val cb = ActivePlayerBridge.onPauseRequested
+            if (cb != null) {
+                mainHandler.post(cb)
+            } else {
+                super.pause()
+            }
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (playWhenReady) play() else pause()
+        }
+
+        override fun seekTo(positionMs: Long) {
+            val cb = ActivePlayerBridge.onSeekRequested
+            if (cb != null) {
+                mainHandler.post { cb(positionMs.coerceAtLeast(0L)) }
+            } else {
+                super.seekTo(positionMs)
+            }
+        }
+
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            val cb = ActivePlayerBridge.onSeekRequested
+            if (cb != null) {
+                mainHandler.post { cb(positionMs.coerceAtLeast(0L)) }
+            } else {
+                super.seekTo(mediaItemIndex, positionMs)
+            }
+        }
+
+        override fun seekForward() {
+            val cb = ActivePlayerBridge.onSeekRequested
+            if (cb != null) {
+                val dur = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val target = (currentPosition + seekForwardIncrement).coerceIn(0L, dur)
+                mainHandler.post { cb(target) }
+            } else {
+                super.seekForward()
+            }
+        }
+
+        override fun seekBack() {
+            val cb = ActivePlayerBridge.onSeekRequested
+            if (cb != null) {
+                val target = (currentPosition - seekBackIncrement).coerceAtLeast(0L)
+                mainHandler.post { cb(target) }
+            } else {
+                super.seekBack()
+            }
+        }
+
+        override fun seekToNext() {
+            val cb = ActivePlayerBridge.onNextRequested
+            if (cb != null) mainHandler.post(cb)
+        }
+
+        override fun seekToNextMediaItem() {
+            seekToNext()
+        }
+
+        override fun seekToPrevious() {
+            val cb = ActivePlayerBridge.onPrevRequested
+            if (cb != null) mainHandler.post(cb)
+        }
+
+        override fun seekToPreviousMediaItem() {
+            seekToPrevious()
+        }
+    }
+
     private var mediaSession: MediaSession? = null
     private var boundExoPlayer: ExoPlayer? = null
+    private var activeForwarding: SyncForwardingPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
@@ -130,95 +279,23 @@ class PlaybackMediaService : MediaSessionService() {
         bindCurrentPlayer()
     }
 
+    internal fun notifyMetadataChanged() {
+        activeForwarding?.notifyMetadataChanged()
+    }
+
     internal fun bindCurrentPlayer() {
         val exo = ActivePlayerBridge.player ?: return
         if (boundExoPlayer === exo && mediaSession != null) return
         boundExoPlayer = exo
 
-        val forwarding = object : ForwardingPlayer(exo) {
-            override fun getAvailableCommands(): Player.Commands {
-                val builder = super.getAvailableCommands().buildUpon()
-                if (ActivePlayerBridge.canNext()) {
-                    builder.add(COMMAND_SEEK_TO_NEXT)
-                    builder.add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                }
-                if (ActivePlayerBridge.canPrev()) {
-                    builder.add(COMMAND_SEEK_TO_PREVIOUS)
-                    builder.add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                }
-                return builder.build()
-            }
-
-            override fun isCommandAvailable(command: Int): Boolean {
-                return when (command) {
-                    COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> ActivePlayerBridge.canNext()
-                    COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> ActivePlayerBridge.canPrev()
-                    else -> super.isCommandAvailable(command)
-                }
-            }
-
-            override fun getMediaMetadata(): MediaMetadata {
-                val base = super.getMediaMetadata()
-                return base.buildUpon()
-                    .setTitle(ActivePlayerBridge.currentTitle)
-                    .setArtist(ActivePlayerBridge.currentArtist)
-                    .build()
-            }
-
-            override fun play() {
-                val cb = ActivePlayerBridge.onPlayRequested
-                if (cb != null) {
-                    mainHandler.post(cb)
-                } else {
-                    super.play()
-                }
-            }
-
-            override fun pause() {
-                val cb = ActivePlayerBridge.onPauseRequested
-                if (cb != null) {
-                    mainHandler.post(cb)
-                } else {
-                    super.pause()
-                }
-            }
-
-            override fun setPlayWhenReady(playWhenReady: Boolean) {
-                if (playWhenReady) play() else pause()
-            }
-
-            override fun seekTo(positionMs: Long) {
-                val cb = ActivePlayerBridge.onSeekRequested
-                if (cb != null) {
-                    mainHandler.post { cb(positionMs) }
-                } else {
-                    super.seekTo(positionMs)
-                }
-            }
-
-            override fun seekToNext() {
-                val cb = ActivePlayerBridge.onNextRequested
-                if (cb != null) mainHandler.post(cb)
-            }
-
-            override fun seekToNextMediaItem() {
-                seekToNext()
-            }
-
-            override fun seekToPrevious() {
-                val cb = ActivePlayerBridge.onPrevRequested
-                if (cb != null) mainHandler.post(cb)
-            }
-
-            override fun seekToPreviousMediaItem() {
-                seekToPrevious()
-            }
-        }
+        val forwarding = SyncForwardingPlayer(exo, mainHandler)
+        activeForwarding = forwarding
 
         val existing = mediaSession
         if (existing != null) {
             try {
                 existing.player = forwarding
+                forwarding.notifyMetadataChanged()
                 return
             } catch (_: Throwable) {
                 try {
@@ -244,8 +321,10 @@ class PlaybackMediaService : MediaSessionService() {
             .build()
     }
 
-    internal fun releaseSessionAndStop() {
+    internal fun releaseSessionAndStop(expectedPlayer: ExoPlayer? = null) {
+        if (expectedPlayer != null && boundExoPlayer !== expectedPlayer) return
         boundExoPlayer = null
+        activeForwarding = null
         mediaSession?.run {
             try {
                 release()

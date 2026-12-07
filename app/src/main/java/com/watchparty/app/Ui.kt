@@ -58,7 +58,7 @@ fun SystemBars(light: Boolean, color: Color) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         DisposableEffect(light, color) {
-            val window = (view.context as? Activity)?.window
+            val window = view.context.findActivity()?.window
             if (window != null) {
                 window.statusBarColor = color.toArgb()
                 window.navigationBarColor = color.toArgb()

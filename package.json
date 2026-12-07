@@ -1,0 +1,10 @@
+{
+  "name": "watch-party-android-preview",
+  "version": "0.3.40",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node preview-server.mjs",
+    "start": "node preview-server.mjs"
+  }
+}
