@@ -25,3 +25,6 @@
 # WebRTC P2P Voice Chat
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+
+# Keep Compose 1.6 LocalLifecycleOwner reflection bridge for lifecycle-runtime-compose 2.8
+-keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt { *; }

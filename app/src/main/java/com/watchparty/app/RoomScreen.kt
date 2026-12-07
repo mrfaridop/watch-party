@@ -84,7 +84,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.core.content.ContextCompat
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -172,14 +171,16 @@ fun RoomScreen(
             micPermError = ""
             voiceManager.setVoiceCallEnabled(true)
         } else {
-            micPermError = "Mic permission allow karo voice chat ke liye"
+            micPermError = "Baat karne ke liye Mic permission allow karo"
         }
     }
 
-    fun toggleVoiceMic() {
+    fun ensureVoiceStarted() {
         micPermError = ""
         if (voiceManager.voiceEnabled) {
-            voiceManager.setVoiceCallEnabled(false)
+            if (voiceManager.voiceStatus == VoiceStatus.ERROR) {
+                voiceManager.retryVoice()
+            }
             return
         }
         val granted = ContextCompat.checkSelfPermission(
@@ -193,13 +194,39 @@ fun RoomScreen(
         }
     }
 
-    val lifecycleOwner = (context as? LifecycleOwner) ?: LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+    fun onMicButtonClick() {
+        micPermError = ""
+        if (voiceManager.voiceEnabled) {
+            if (voiceManager.voiceStatus == VoiceStatus.ERROR) {
+                voiceManager.retryVoice()
+            } else {
+                voiceManager.toggleMute()
+            }
+        } else {
+            ensureVoiceStarted()
         }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    // Auto-enable mic immediately when entering the music room so both friends can talk right away.
+    LaunchedEffect(controller) {
+        if (!controller.autoVoiceAttempted) {
+            controller.autoVoiceAttempted = true
+            ensureVoiceStarted()
+        }
+    }
+
+    val lifecycleOwner = (context.findActivity() as? LifecycleOwner) ?: (context as? LifecycleOwner)
+    DisposableEffect(lifecycleOwner) {
+        val owner = lifecycleOwner
+        if (owner == null) {
+            onDispose { }
+        } else {
+            val obs = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+            }
+            owner.lifecycle.addObserver(obs)
+            onDispose { owner.lifecycle.removeObserver(obs) }
+        }
     }
 
     LaunchedEffect(messages.size, controller.tab) {
@@ -435,7 +462,6 @@ fun RoomScreen(
                 voiceEnabled = voiceManager.voiceEnabled,
                 voiceStatus = voiceManager.voiceStatus,
                 voiceMuted = voiceManager.selfMuted,
-                remoteFriendWaiting = voiceManager.remoteFriendWaiting,
                 remoteVoiceName = voiceManager.remoteVoiceName,
                 voiceStatusText = voiceManager.statusMessage,
                 micPermissionError = micPermError,
@@ -443,9 +469,10 @@ fun RoomScreen(
                     micPermError = ""
                     voiceManager.clearError()
                 },
-                onToggleVoiceMic = { toggleVoiceMic() },
+                onRequestMicPermission = { ensureVoiceStarted() },
+                onMicButtonClick = { onMicButtonClick() },
                 onToggleVoiceMute = { voiceManager.toggleMute() },
-                onEndVoice = { voiceManager.setVoiceCallEnabled(false) },
+                onRetryVoice = { ensureVoiceStarted() },
                 onChatInputChange = { chatInput = it },
                 onSendChat = {
                     val text = chatInput.trim()
@@ -877,14 +904,14 @@ private fun RoomChatSection(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
-    remoteFriendWaiting: Boolean,
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
     onDismissMicError: () -> Unit,
-    onToggleVoiceMic: () -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onMicButtonClick: () -> Unit,
     onToggleVoiceMute: () -> Unit,
-    onEndVoice: () -> Unit,
+    onRetryVoice: () -> Unit,
     onChatInputChange: (String) -> Unit,
     onSendChat: () -> Unit,
     modifier: Modifier = Modifier,
@@ -926,14 +953,13 @@ private fun RoomChatSection(
             voiceEnabled = voiceEnabled,
             voiceStatus = voiceStatus,
             voiceMuted = voiceMuted,
-            remoteFriendWaiting = remoteFriendWaiting,
             remoteVoiceName = remoteVoiceName,
             voiceStatusText = voiceStatusText,
             micPermissionError = micPermissionError,
             onDismissError = onDismissMicError,
-            onJoinVoice = onToggleVoiceMic,
+            onRequestMicPermission = onRequestMicPermission,
             onToggleMute = onToggleVoiceMute,
-            onEndVoice = onEndVoice,
+            onRetryVoice = onRetryVoice,
         )
 
         Row(
@@ -947,10 +973,9 @@ private fun RoomChatSection(
                 voiceEnabled = voiceEnabled,
                 voiceStatus = voiceStatus,
                 voiceMuted = voiceMuted,
-                remoteFriendWaiting = remoteFriendWaiting,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleVoiceMic()
+                    onMicButtonClick()
                 },
             )
             Spacer(Modifier.width(8.dp))
@@ -991,7 +1016,6 @@ private fun VoiceMicButton(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
-    remoteFriendWaiting: Boolean,
     onClick: () -> Unit,
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "micPulse")
@@ -1006,31 +1030,34 @@ private fun VoiceMicButton(
     )
 
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
-    val isConnectingOrWaiting = voiceEnabled && !isLive
+    val isConnectingOrWaiting = voiceEnabled && !isLive && voiceStatus != VoiceStatus.ERROR
+    val isError = voiceStatus == VoiceStatus.ERROR
     val bgColor = when {
-        isLive && voiceMuted -> Color(0xFF3E1822)
+        voiceEnabled && voiceMuted -> Color(0xFF3E1822)
+        isError -> Color(0xFF3E1822)
         isLive -> Wa.Green
         isConnectingOrWaiting -> Wa.Green.copy(alpha = 0.20f)
         else -> Wa.DarkCard
     }
     val borderColor = when {
-        isLive && voiceMuted -> Wa.Red
+        voiceEnabled && voiceMuted -> Wa.Red
+        isError -> Wa.Red
         isLive -> Wa.Green
         isConnectingOrWaiting -> Wa.Green.copy(alpha = pulseAlpha)
-        remoteFriendWaiting -> Wa.Green.copy(alpha = pulseAlpha)
         else -> Wa.DarkLine
     }
     val iconColor = when {
-        isLive && voiceMuted -> Color(0xFFFF8AA1)
+        voiceEnabled && voiceMuted -> Color(0xFFFF8AA1)
+        isError -> Color(0xFFFF8AA1)
         isLive -> Color.White
-        isConnectingOrWaiting || remoteFriendWaiting -> Wa.Green
+        isConnectingOrWaiting -> Wa.Green
         else -> Wa.DarkText
     }
 
     Box(
         modifier = Modifier
             .size(48.dp)
-            .shadow(if (isLive || remoteFriendWaiting) 6.dp else 2.dp, CircleShape)
+            .shadow(if (isLive) 6.dp else 2.dp, CircleShape)
             .clip(CircleShape)
             .background(bgColor)
             .border(1.5.dp, borderColor, CircleShape)
@@ -1050,27 +1077,23 @@ private fun VoiceStatusStrip(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
-    remoteFriendWaiting: Boolean,
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
     onDismissError: () -> Unit,
-    onJoinVoice: () -> Unit,
+    onRequestMicPermission: () -> Unit,
     onToggleMute: () -> Unit,
-    onEndVoice: () -> Unit,
+    onRetryVoice: () -> Unit,
 ) {
-    val errorText = when {
-        micPermissionError.isNotBlank() -> micPermissionError
-        !voiceEnabled && voiceStatus == VoiceStatus.ERROR && voiceStatusText.isNotBlank() -> voiceStatusText
-        else -> ""
-    }
-    val visible = errorText.isNotBlank() || voiceEnabled || remoteFriendWaiting
+    val hasPermError = micPermissionError.isNotBlank()
+    val hasVoiceError = voiceStatus == VoiceStatus.ERROR && voiceStatusText.isNotBlank()
+    val visible = hasPermError || hasVoiceError || voiceEnabled
     AnimatedVisibility(
         visible = visible,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
     ) {
-        if (errorText.isNotBlank()) {
+        if (hasPermError) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1079,7 +1102,7 @@ private fun VoiceStatusStrip(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = errorText,
+                    text = micPermissionError,
                     color = Color(0xFFFF9DB0),
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.SansSerif,
@@ -1089,22 +1112,63 @@ private fun VoiceStatusStrip(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
+                        .background(Wa.Green)
+                        .clickable(onClick = onRequestMicPermission)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Allow", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
                         .background(Wa.DarkCard)
                         .clickable(onClick = onDismissError)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text("OK", color = Wa.DarkText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+        } else if (hasVoiceError) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF281219))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(online = false, size = 8.dp, color = Wa.Red)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = voiceStatusText,
+                    color = Color(0xFFFF9DB0),
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Wa.Green)
+                        .clickable(onClick = onRetryVoice)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Retry", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         } else if (voiceEnabled) {
             val isLive = voiceStatus == VoiceStatus.CONNECTED
-            val dotColor = when (voiceStatus) {
-                VoiceStatus.CONNECTED -> Wa.Green
-                VoiceStatus.ERROR -> Wa.Red
+            val dotColor = when {
+                voiceMuted -> Wa.Red
+                isLive -> Wa.Green
                 else -> Wa.Amber
             }
             val label = when {
                 isLive && voiceMuted -> "Voice Live (${remoteVoiceName.ifBlank { "Friend" }}) · Muted"
+                voiceMuted -> "Mic Muted"
                 voiceStatusText.isNotBlank() -> voiceStatusText
                 isLive -> "Voice Live · ${remoteVoiceName.ifBlank { "Friend" }}"
                 else -> "Mic ON"
@@ -1116,7 +1180,7 @@ private fun VoiceStatusStrip(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StatusDot(online = isLive, size = 8.dp, color = dotColor)
+                StatusDot(online = isLive && !voiceMuted, size = 8.dp, color = dotColor)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = label,
@@ -1142,59 +1206,6 @@ private fun VoiceStatusStrip(
                         color = if (voiceMuted) Color(0xFFFF8AA1) else Wa.DarkText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.Red.copy(alpha = 0.22f))
-                        .border(1.dp, Wa.Red.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                        .clickable(onClick = onEndVoice)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = "Off",
-                        color = Color(0xFFFF8AA1),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                }
-            }
-        } else if (remoteFriendWaiting) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0E221D))
-                    .clickable(onClick = onJoinVoice)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StatusDot(online = true, size = 8.dp, color = Wa.Green)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "${remoteVoiceName.ifBlank { "Friend" }} voice par hai — baat karne ke liye Join dabao",
-                    color = Wa.DarkText,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.Green)
-                        .padding(horizontal = 11.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = "Join",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
                     )
                 }

@@ -31,8 +31,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 54
-        versionName = "0.3.40"
+        versionCode = 58
+        versionName = "0.3.44"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -45,6 +45,8 @@ android {
         resValue("string", "wp_firebase_storage_bucket", fbStr("storageBucket"))
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
+        resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
+        resValue("string", "wp_release_notes", "Voice mic connection aur room peer sync fix kiya gaya — dono phones 5G/WiFi par bina atke connect honge.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

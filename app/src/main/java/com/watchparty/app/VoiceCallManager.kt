@@ -7,6 +7,8 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -39,14 +41,15 @@ enum class VoiceStatus {
 }
 
 /**
- * Full-duplex WebRTC P2P voice chat manager with hardware Acoustic Echo Cancellation (AEC),
- * Noise Suppression (NS), speakerphone / Bluetooth headset routing, and glare-free
- * deterministic offer/answer negotiation over Firestore `voiceSignals`.
+ * Full-duplex WebRTC P2P voice chat manager with software Acoustic Echo Cancellation (AEC3),
+ * Noise Suppression (NS), Hi-Fi MODE_NORMAL/USAGE_MEDIA audio mixing (keeps music stereo),
+ * glare-free deterministic offer/answer negotiation + answerer fallback watchdog over Firestore,
+ * and STUN + TURN relay fallback for carrier 5G CGNAT networks.
  */
 class VoiceCallManager(
     context: Context,
     private val myClientId: String,
-    private val onSendVoiceActive: (Boolean) -> Unit,
+    private val onSendVoiceActive: (active: Boolean, force: Boolean) -> Unit,
     private val onSendSignal: (
         targetClientId: String,
         sessionId: String,
@@ -58,6 +61,8 @@ class VoiceCallManager(
     private val onVoiceCallModeChanged: (Boolean) -> Unit,
 ) {
     companion object {
+        private const val TAG = "WatchPartyVoice"
+
         @Volatile
         private var webrtcInitialized = false
 
@@ -105,19 +110,43 @@ class VoiceCallManager(
     private var hasRemoteDescription = false
     private var localSdpSent = false
     private var iceReconnectJob: Job? = null
+    private var iceCheckingTimeoutJob: Job? = null
     private var iceFlushJob: Job? = null
     private var offerTimeoutJob: Job? = null
+    private var answererWatchdogJob: Job? = null
     private var offerRetryCount = 0
     private var iceReconnectCount = 0
+
+    private var lastSignalPeerId: String = ""
+    private var lastSignalAtElapsedMs: Long = 0L
+    private val confirmedRemoteVoicePeers = HashSet<String>()
 
     private val outgoingIceBuffer = ArrayList<String>()
     private val pendingRemoteIce = HashMap<String, MutableList<IceCandidate>>()
     private val bufferedPreEnableSignals = ArrayList<Pair<Long, VoiceSignal>>()
 
+    // Direct STUN (Google + Cloudflare) + OpenRelay public TURN fallback for 5G/4G symmetric CGNAT.
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+        PeerConnection.IceServer.builder("stun:openrelay.metered.ca:80").createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80?transport=tcp")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+            .setUsername("openrelayproject")
+            .setPassword("openrelayproject")
+            .createIceServer(),
     )
 
     fun setVoiceCallEnabled(enabled: Boolean) {
@@ -139,6 +168,29 @@ class VoiceCallManager(
         return selfMuted
     }
 
+    fun retryVoice() {
+        if (voiceEnabled) {
+            offerRetryCount = 0
+            iceReconnectCount = 0
+            closePeerConnectionOnly()
+            onSendVoiceActive(true, true)
+            val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
+            val remoteOnVoice = latestPeers.firstOrNull { it.id != myClientId && it.voiceActive }
+            if (remoteOnVoice != null) {
+                sendOfferTo(remoteOnVoice)
+            } else {
+                voiceStatus = VoiceStatus.WAITING_FRIEND
+                statusMessage = if (remotePeer == null) {
+                    "Mic ON · Friend ke aane ka wait…"
+                } else {
+                    "Mic ON · ${remoteVoiceName.ifBlank { "Friend" }} ke mic ka wait…"
+                }
+            }
+        } else {
+            startVoiceMode()
+        }
+    }
+
     fun clearError() {
         if (!voiceEnabled && voiceStatus == VoiceStatus.ERROR) {
             voiceStatus = VoiceStatus.OFF
@@ -150,23 +202,48 @@ class VoiceCallManager(
         latestPeers = peers
         val remotePeer = peers.firstOrNull { it.id != myClientId }
         val remoteOnVoice = peers.firstOrNull { it.id != myClientId && it.voiceActive }
+        val activeIds = peers.mapTo(HashSet(peers.size)) { it.id }
+        confirmedRemoteVoicePeers.retainAll(activeIds)
+        if (remoteOnVoice != null) {
+            confirmedRemoteVoicePeers.add(remoteOnVoice.id)
+        }
+
         remoteFriendWaiting = remoteOnVoice != null
         remoteVoiceName = (remoteOnVoice ?: remotePeer)?.name?.takeIf { it.isNotBlank() } ?: "Friend"
 
         if (!voiceEnabled) return
 
         if (remoteOnVoice == null) {
+            // Guard against signaling-vs-presence race: if we already have a live/recent call
+            // with a peer still in the room whose `voiceActive` flag hasn't propagated yet, keep it alive.
+            val targetStillInRoom = activeTargetClientId.isNotBlank() && activeTargetClientId in activeIds
+            val recentSignal = activeTargetClientId == lastSignalPeerId &&
+                (SystemClock.elapsedRealtime() - lastSignalAtElapsedMs) < 20_000L
+            val keepInFlightCall = peerConnection != null &&
+                targetStillInRoom &&
+                activeTargetClientId !in confirmedRemoteVoicePeers &&
+                (voiceStatus == VoiceStatus.CONNECTED || recentSignal)
+            if (keepInFlightCall) {
+                return
+            }
+
             offerRetryCount = 0
             iceReconnectCount = 0
-            if (peerConnection != null) {
+            if (peerConnection != null || answererWatchdogJob?.isActive == true) {
                 closePeerConnectionOnly()
             }
             voiceStatus = VoiceStatus.WAITING_FRIEND
-            statusMessage = "Mic ON · ${remoteVoiceName} ke mic ka wait…"
+            statusMessage = if (remotePeer == null) {
+                "Mic ON · Friend ke aane ka wait…"
+            } else {
+                "Mic ON · ${remoteVoiceName} ke mic ka wait…"
+            }
             return
         }
 
-        if (activeTargetClientId == remoteOnVoice.id && peerConnection != null) {
+        if (activeTargetClientId == remoteOnVoice.id &&
+            (peerConnection != null || answererWatchdogJob?.isActive == true)
+        ) {
             return
         }
 
@@ -188,6 +265,9 @@ class VoiceCallManager(
             bufferedPreEnableSignals.add(now to signal)
             return
         }
+
+        lastSignalPeerId = signal.senderClientId
+        lastSignalAtElapsedMs = SystemClock.elapsedRealtime()
 
         val remote = latestPeers.firstOrNull { it.id == signal.senderClientId }
         if (remote != null) {
@@ -222,7 +302,7 @@ class VoiceCallManager(
         VoiceForegroundService.start(appCtx)
         onVoiceCallModeChanged(true)
         configureAudioForVoiceCall(true)
-        onSendVoiceActive(true)
+        onSendVoiceActive(true, false)
 
         val now = System.currentTimeMillis()
         val pendingBuffered = bufferedPreEnableSignals
@@ -230,12 +310,17 @@ class VoiceCallManager(
             .map { it.second }
         bufferedPreEnableSignals.clear()
 
+        val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
         val remoteOnVoice = latestPeers.firstOrNull { it.id != myClientId && it.voiceActive }
         if (remoteOnVoice != null) {
             startNegotiationWith(remoteOnVoice)
         } else {
             voiceStatus = VoiceStatus.WAITING_FRIEND
-            statusMessage = "Mic ON · ${remoteVoiceName.ifBlank { "Friend" }} ke mic ka wait…"
+            statusMessage = if (remotePeer == null) {
+                "Mic ON · Friend ke aane ka wait…"
+            } else {
+                "Mic ON · ${remoteVoiceName.ifBlank { "Friend" }} ke mic ka wait…"
+            }
         }
 
         // Replay any offer/ICE that arrived milliseconds before mic finished enabling.
@@ -249,13 +334,12 @@ class VoiceCallManager(
         iceReconnectCount = 0
         voiceStatus = VoiceStatus.OFF
         statusMessage = ""
-        iceReconnectJob?.cancel(); iceReconnectJob = null
-        offerTimeoutJob?.cancel(); offerTimeoutJob = null
+        confirmedRemoteVoicePeers.clear()
         bufferedPreEnableSignals.clear()
         closePeerConnectionOnly()
         releaseLocalAudioOnly()
         VoiceForegroundService.stop(appCtx)
-        onSendVoiceActive(false)
+        onSendVoiceActive(false, false)
         onClearSignals()
         configureAudioForVoiceCall(false)
         onVoiceCallModeChanged(false)
@@ -278,6 +362,38 @@ class VoiceCallManager(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                        Log.w(TAG, "AudioRecord init error: $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioRecordStartError(
+                        errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                        errorMessage: String?,
+                    ) {
+                        Log.w(TAG, "AudioRecord start error ($errorCode): $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                        Log.w(TAG, "AudioRecord error: $errorMessage")
+                    }
+                })
+                .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                    override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                        Log.w(TAG, "AudioTrack init error: $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioTrackStartError(
+                        errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                        errorMessage: String?,
+                    ) {
+                        Log.w(TAG, "AudioTrack start error ($errorCode): $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                        Log.w(TAG, "AudioTrack error: $errorMessage")
+                    }
+                })
                 .createAudioDeviceModule()
             audioDeviceModule = adm
             factory = PeerConnectionFactory.builder()
@@ -302,7 +418,9 @@ class VoiceCallManager(
     }
 
     private fun startNegotiationWith(remotePeer: Peer) {
-        // Deterministic glare avoidance: smaller clientId always initiates the offer.
+        // Deterministic glare avoidance: smaller clientId initiates first.
+        // Larger clientId waits briefly, then re-announces & initiates a glare-safe fallback offer
+        // so it can NEVER get stuck forever on "connect ho raha hai…".
         val shouldOffer = myClientId < remotePeer.id
         activeTargetClientId = remotePeer.id
         remoteVoiceName = remotePeer.name.takeIf { it.isNotBlank() } ?: "Friend"
@@ -310,9 +428,34 @@ class VoiceCallManager(
         if (!shouldOffer) {
             voiceStatus = VoiceStatus.CONNECTING
             statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+            scheduleAnswererWatchdog(remotePeer)
             return
         }
 
+        sendOfferTo(remotePeer)
+    }
+
+    private fun scheduleAnswererWatchdog(remotePeer: Peer) {
+        answererWatchdogJob?.cancel()
+        val targetId = remotePeer.id
+        answererWatchdogJob = scope.launch {
+            // Step 1: After 3.5s with no incoming offer, force re-broadcast our voiceActive presence
+            // in case the offerer missed our first presence update.
+            delay(3_500L)
+            if (!voiceEnabled || activeTargetClientId != targetId || peerConnection != null) return@launch
+            onSendVoiceActive(true, true)
+
+            // Step 2: After 8s total with still no incoming offer, take over and initiate a
+            // glare-safe fallback offer so voice never stalls indefinitely.
+            delay(4_500L)
+            if (!voiceEnabled || activeTargetClientId != targetId || peerConnection != null) return@launch
+            val freshRemote = latestPeers.firstOrNull { it.id == targetId && it.voiceActive } ?: remotePeer
+            sendOfferTo(freshRemote)
+        }
+    }
+
+    private fun sendOfferTo(remotePeer: Peer) {
+        answererWatchdogJob?.cancel(); answererWatchdogJob = null
         val sessionId = "v-${System.currentTimeMillis()}-${myClientId.take(6)}"
         if (!createPeerConnection(remotePeer.id, sessionId)) {
             voiceStatus = VoiceStatus.ERROR
@@ -379,6 +522,19 @@ class VoiceCallManager(
         if (signal.sessionId == activeSessionId && peerConnection != null && hasRemoteDescription) {
             return
         }
+
+        // Deterministic glare resolution: if both sides sent offers simultaneously,
+        // the smaller clientId wins and ignores the larger clientId's colliding offer.
+        val currentPc = peerConnection
+        if (currentPc != null &&
+            activeTargetClientId == signal.senderClientId &&
+            currentPc.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
+            myClientId < signal.senderClientId
+        ) {
+            return
+        }
+
+        answererWatchdogJob?.cancel(); answererWatchdogJob = null
         if (!createPeerConnection(signal.senderClientId, signal.sessionId)) return
         val pc = peerConnection ?: return
         val expectedSession = signal.sessionId
@@ -414,6 +570,7 @@ class VoiceCallManager(
                                                         )
                                                         localSdpSent = true
                                                         flushOutgoingIce(signal.senderClientId, expectedSession)
+                                                        scheduleIceCheckingTimeout(signal.senderClientId, expectedSession)
                                                     }
                                                 }
                                             }
@@ -467,6 +624,7 @@ class VoiceCallManager(
                     if (activeSessionId != expectedSession || !voiceEnabled || peerConnection !== pc) return@post
                     hasRemoteDescription = true
                     flushPendingRemoteIce(expectedSession)
+                    scheduleIceCheckingTimeout(signal.senderClientId, expectedSession)
                 }
             }
 
@@ -536,6 +694,7 @@ class VoiceCallManager(
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            iceTransportsType = PeerConnection.IceTransportsType.ALL
         }
 
         val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -548,7 +707,9 @@ class VoiceCallManager(
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
                             iceReconnectJob?.cancel(); iceReconnectJob = null
+                            iceCheckingTimeoutJob?.cancel(); iceCheckingTimeoutJob = null
                             offerTimeoutJob?.cancel(); offerTimeoutJob = null
+                            answererWatchdogJob?.cancel(); answererWatchdogJob = null
                             offerRetryCount = 0
                             iceReconnectCount = 0
                             voiceStatus = VoiceStatus.CONNECTED
@@ -557,16 +718,17 @@ class VoiceCallManager(
                         PeerConnection.IceConnectionState.CHECKING -> {
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+                            scheduleIceCheckingTimeout(targetClientId, sessionId)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> {
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
-                            scheduleReconnectIfCaller(targetClientId, sessionId)
+                            scheduleReconnect(targetClientId, sessionId, immediate = false)
                         }
                         PeerConnection.IceConnectionState.FAILED -> {
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
-                            scheduleReconnectIfCaller(targetClientId, sessionId, immediate = true)
+                            scheduleReconnect(targetClientId, sessionId, immediate = true)
                         }
                         PeerConnection.IceConnectionState.CLOSED -> {
                             if (voiceEnabled && activeSessionId == sessionId) {
@@ -598,7 +760,7 @@ class VoiceCallManager(
                         flushOutgoingIce(targetClientId, sessionId)
                     } else if (iceFlushJob?.isActive != true) {
                         iceFlushJob = scope.launch {
-                            delay(280L)
+                            delay(250L)
                             flushOutgoingIce(targetClientId, sessionId)
                         }
                     }
@@ -637,49 +799,67 @@ class VoiceCallManager(
     }
 
     private fun scheduleOfferRetryWatchdog(targetClientId: String, sessionId: String) {
-        if (myClientId >= targetClientId) return
         offerTimeoutJob?.cancel()
         offerTimeoutJob = scope.launch {
-            delay(7_000L)
+            delay(6_500L)
             if (!voiceEnabled || activeSessionId != sessionId || hasRemoteDescription) return@launch
-            if (offerRetryCount >= 2) {
+            if (offerRetryCount >= 3) {
                 voiceStatus = VoiceStatus.ERROR
-                statusMessage = "Voice connect nahi ho paya — Mic off karke dobara on karo"
+                statusMessage = "Voice connect nahi ho paya — Retry dabao"
                 return@launch
             }
-            val remote = latestPeers.firstOrNull { it.id == targetClientId && it.voiceActive } ?: return@launch
+            val remote = latestPeers.firstOrNull { it.id == targetClientId && it.voiceActive }
+                ?: latestPeers.firstOrNull { it.id == targetClientId }
+                ?: return@launch
             offerRetryCount++
+            onSendVoiceActive(true, true)
             closePeerConnectionOnly()
-            startNegotiationWith(remote)
+            sendOfferTo(remote)
         }
     }
 
-    private fun scheduleReconnectIfCaller(
+    private fun scheduleIceCheckingTimeout(targetClientId: String, sessionId: String) {
+        iceCheckingTimeoutJob?.cancel()
+        iceCheckingTimeoutJob = scope.launch {
+            delay(14_000L)
+            if (!voiceEnabled || activeSessionId != sessionId) return@launch
+            if (voiceStatus == VoiceStatus.CONNECTED) return@launch
+            scheduleReconnect(targetClientId, sessionId, immediate = true)
+        }
+    }
+
+    private fun scheduleReconnect(
         targetClientId: String,
         sessionId: String,
         immediate: Boolean = false,
     ) {
-        if (myClientId >= targetClientId) return
         if (iceReconnectJob?.isActive == true) return
-        if (iceReconnectCount >= 3) {
+        if (iceReconnectCount >= 4) {
             voiceStatus = VoiceStatus.ERROR
-            statusMessage = "Voice network drop hua — Mic off karke dobara on karo"
+            statusMessage = "Voice network drop hua — Retry dabao"
             return
         }
         val attempt = ++iceReconnectCount
-        val backoffMs = when {
+        val isPrimaryCaller = myClientId < targetClientId
+        val baseBackoffMs = when {
             immediate && attempt == 1 -> 1_200L
-            attempt == 1 -> 3_000L
-            attempt == 2 -> 5_000L
-            else -> 8_000L
+            attempt == 1 -> 2_800L
+            attempt == 2 -> 4_500L
+            attempt == 3 -> 6_500L
+            else -> 8_500L
         }
+        // Let the primary caller (smaller clientId) re-offer first; answerer waits slightly longer
+        // so both sides don't collide, but answerer STILL recovers if caller stalled.
+        val backoffMs = if (isPrimaryCaller) baseBackoffMs else baseBackoffMs + 2_200L
         iceReconnectJob = scope.launch {
             delay(backoffMs)
             if (!voiceEnabled || activeSessionId != sessionId) return@launch
+            if (voiceStatus == VoiceStatus.CONNECTED) return@launch
             val remote = latestPeers.firstOrNull { it.id == targetClientId && it.voiceActive }
+                ?: latestPeers.firstOrNull { it.id == targetClientId }
             if (remote != null) {
                 closePeerConnectionOnly()
-                startNegotiationWith(remote)
+                sendOfferTo(remote)
             }
         }
     }
@@ -721,8 +901,10 @@ class VoiceCallManager(
 
     private fun closePeerConnectionOnly(preserveRemoteIceForSession: String? = null) {
         iceReconnectJob?.cancel(); iceReconnectJob = null
+        iceCheckingTimeoutJob?.cancel(); iceCheckingTimeoutJob = null
         iceFlushJob?.cancel(); iceFlushJob = null
         offerTimeoutJob?.cancel(); offerTimeoutJob = null
+        answererWatchdogJob?.cancel(); answererWatchdogJob = null
         outgoingIceBuffer.clear()
         if (preserveRemoteIceForSession != null) {
             val keep = pendingRemoteIce[preserveRemoteIceForSession]

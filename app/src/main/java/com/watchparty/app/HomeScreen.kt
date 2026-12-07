@@ -5,6 +5,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,18 +33,23 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,7 +74,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 private const val HOME_LIVE_TTL_MS = 90_000L
 
@@ -81,14 +96,19 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val lifecycleOwner = remember(activity, context) {
+        (activity as? LifecycleOwner) ?: (context as? LifecycleOwner)
+    }
     var name by remember { mutableStateOf(vm.savedName) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
 
     val googleAccount by vm.googleAccount.collectAsState()
     val savedFriends by vm.savedFriends.collectAsState()
     val currentVideoId by vm.currentVideoId.collectAsState()
     val videoQueue by vm.videoQueue.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
+    val updateState by vm.updateState.collectAsState()
 
     val hasActiveMedia = activeRoom != null && (
         currentVideoId.isNotBlank() ||
@@ -97,6 +117,27 @@ fun HomeScreen(
         )
     BackHandler(enabled = hasActiveMedia) {
         activity?.moveTaskToBack(true)
+    }
+
+    // Check for app updates on launch and whenever Google Sign-In state resolves.
+    LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
+        vm.checkForUpdates(manual = false)
+    }
+
+    // Refresh "Install unknown apps" permission state when user returns from Android Settings.
+    DisposableEffect(lifecycleOwner, context) {
+        val lifecycle = lifecycleOwner?.lifecycle
+        if (lifecycle == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    vm.refreshInstallPermissionState(context)
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
     }
 
     // Lightweight local 15s tick so "In room now" badges expire automatically with zero Firestore reads.
@@ -129,7 +170,47 @@ fun HomeScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 20.dp),
         ) {
-            HomeHeader()
+            HomeHeader(
+                currentVersionName = updateState.currentVersionName,
+                updateAvailable = updateState.updateAvailable,
+                checkingUpdate = updateState.checking,
+                onUpdateIconClick = {
+                    if (updateState.updateAvailable || updateState.isAdmin) {
+                        vm.clearUpdateMessages()
+                        showUpdateDialog = true
+                    } else {
+                        vm.checkForUpdates(manual = true) { available, msg ->
+                            if (available) {
+                                showUpdateDialog = true
+                            } else {
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+            )
+
+            AnimatedVisibility(
+                visible = updateState.updateAvailable && updateState.latestRelease != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                val rel = updateState.latestRelease
+                if (rel != null) {
+                    Column {
+                        HomeUpdateBanner(
+                            release = rel,
+                            state = updateState,
+                            onClick = {
+                                vm.clearUpdateMessages()
+                                showUpdateDialog = true
+                            },
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+            }
+
             HomeHeroCard()
 
             Spacer(Modifier.height(14.dp))
@@ -187,6 +268,33 @@ fun HomeScreen(
                 onCloseRoom = { vm.leaveRoom() },
             )
         }
+    }
+
+    if (showUpdateDialog) {
+        AppUpdateDialog(
+            state = updateState,
+            onDismiss = { showUpdateDialog = false },
+            onCheckNow = {
+                vm.checkForUpdates(manual = true) { _, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDownloadAndInstall = { rel ->
+                vm.startAppUpdateDownload(context, rel)
+            },
+            onInstallReady = {
+                vm.installDownloadedUpdate(context)
+            },
+            onCancelDownload = {
+                vm.cancelAppUpdateDownload()
+            },
+            onOpenBrowser = { rel ->
+                vm.openUpdateInBrowser(context, rel)
+            },
+            onPublishUpdate = { code, verName, apkUrl, pageUrl, notes, onDone ->
+                vm.publishAppUpdate(code, verName, apkUrl, pageUrl, notes, onDone)
+            },
+        )
     }
 }
 
@@ -340,7 +448,12 @@ private fun HomeMiniPlayerBar(
 }
 
 @Composable
-private fun HomeHeader() {
+private fun HomeHeader(
+    currentVersionName: String,
+    updateAvailable: Boolean,
+    checkingUpdate: Boolean,
+    onUpdateIconClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -375,29 +488,528 @@ private fun HomeHeader() {
             ) {
                 StatusDot(online = true, size = 7.dp)
                 Text(
-                    text = "Private • 2 log • YouTube sync",
+                    text = "v$currentVersionName • Private • YouTube sync",
                     color = Wa.Muted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         Box(
-            Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Wa.LightCard)
-                .border(1.dp, Wa.LightLine, CircleShape),
+            modifier = Modifier
+                .size(40.dp)
+                .clickable(onClick = onUpdateIconClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                Icons.Filled.Lock,
-                contentDescription = "Private room",
-                tint = Wa.GreenDark,
-                modifier = Modifier.size(17.dp),
-            )
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (updateAvailable) Wa.Mint else Wa.LightCard)
+                    .border(
+                        1.dp,
+                        if (updateAvailable) Wa.Green.copy(alpha = 0.65f) else Wa.LightLine,
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checkingUpdate) {
+                    CircularProgressIndicator(
+                        color = Wa.GreenDark,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Notifications,
+                        contentDescription = "App updates",
+                        tint = Wa.GreenDark,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (updateAvailable) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 1.dp, y = (-1).dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Wa.Green)
+                        .border(1.5.dp, Wa.LightBg, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "1",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun HomeUpdateBanner(
+    release: AppReleaseInfo,
+    state: AppUpdateState,
+    onClick: () -> Unit,
+) {
+    val pct = if (state.downloadProgress >= 0f) (state.downloadProgress * 100f).toInt().coerceIn(0, 100) else -1
+    val subtitle = when {
+        state.downloading && pct >= 0 -> "Downloading v${release.versionName}… $pct%"
+        state.downloading -> "Downloading v${release.versionName}…"
+        state.downloadedApkPath != null -> "v${release.versionName} ready — tap to install"
+        else -> "New version v${release.versionName} ready to install"
+    }
+
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .shadow(6.dp, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF16242D), Color(0xFF111D24)),
+                ),
+            )
+            .border(1.dp, Wa.Green.copy(alpha = 0.52f), RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Wa.Green.copy(alpha = 0.22f))
+                    .border(1.dp, Wa.Green.copy(alpha = 0.35f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.downloading) {
+                    CircularProgressIndicator(
+                        color = Wa.Green,
+                        strokeWidth = 2.4.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Watch Party update available",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = Color(0xFFB5CEC8),
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open update",
+                tint = Color(0xFFD3E8E2),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        if (state.downloading) {
+            Spacer(Modifier.height(10.dp))
+            if (state.downloadProgress >= 0f) {
+                LinearProgressIndicator(
+                    progress = { state.downloadProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = Wa.Green,
+                    trackColor = Color(0xFF243742),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = Wa.Green,
+                    trackColor = Color(0xFF243742),
+                )
+            }
+        }
+    }
+}
+
+private fun formatMb(bytes: Long): String =
+    String.format(Locale.US, "%.1f MB", bytes.toDouble() / (1024.0 * 1024.0))
+
+@Composable
+private fun AppUpdateDialog(
+    state: AppUpdateState,
+    onDismiss: () -> Unit,
+    onCheckNow: () -> Unit,
+    onDownloadAndInstall: (AppReleaseInfo) -> Unit,
+    onInstallReady: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenBrowser: (AppReleaseInfo) -> Unit,
+    onPublishUpdate: (Int, String, String, String, String, (String?) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val release = state.latestRelease
+    var showAdminForm by remember { mutableStateOf(false) }
+    var draftBuild by remember(release, state.currentVersionCode) {
+        mutableStateOf((maxOf(release?.versionCode ?: 0, state.currentVersionCode)).toString())
+    }
+    var draftVer by remember(release, state.currentVersionName) {
+        mutableStateOf(release?.versionName?.ifBlank { state.currentVersionName } ?: state.currentVersionName)
+    }
+    var draftApkUrl by remember(release, state.defaultApkUrl) {
+        mutableStateOf(release?.apkUrl?.ifBlank { state.defaultApkUrl } ?: state.defaultApkUrl)
+    }
+    var draftPageUrl by remember(release, state.defaultDownloadPageUrl) {
+        mutableStateOf(release?.downloadPageUrl?.ifBlank { state.defaultDownloadPageUrl } ?: state.defaultDownloadPageUrl)
+    }
+    var draftNotes by remember(release, state.defaultReleaseNotes) {
+        mutableStateOf(release?.releaseNotes?.ifBlank { state.defaultReleaseNotes } ?: state.defaultReleaseNotes)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!state.downloading) onDismiss() },
+        containerColor = Wa.DarkHeader,
+        titleContentColor = Color.White,
+        textContentColor = Wa.DarkText,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Wa.Green.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = Wa.Green,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = if (state.updateAvailable) "Watch Party update" else "App version",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Wa.DarkCard)
+                        .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Installed: v${state.currentVersionName} (Build ${state.currentVersionCode})",
+                        color = Wa.DarkMuted,
+                        fontSize = 12.sp,
+                    )
+                    if (release != null) {
+                        val sizePart = if (release.apkSizeBytes > 0L) " · ${formatMb(release.apkSizeBytes)}" else ""
+                        Text(
+                            text = "Latest: v${release.versionName} (Build ${release.versionCode})$sizePart",
+                            color = if (state.updateAvailable) Wa.Green else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        Text(
+                            text = "App up to date hai",
+                            color = Wa.Green,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                if (release != null && release.releaseNotes.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Wa.DarkBg)
+                            .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = "What's new",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = release.releaseNotes,
+                            color = Wa.DarkText,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+
+                if (state.downloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.downloadProgress >= 0f) {
+                            LinearProgressIndicator(
+                                progress = { state.downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape),
+                                color = Wa.Green,
+                                trackColor = Wa.DarkCard,
+                            )
+                            val pct = (state.downloadProgress * 100f).toInt().coerceIn(0, 100)
+                            Text(
+                                text = "${formatMb(state.downloadedBytes)} / ${formatMb(state.totalBytes)} ($pct%)",
+                                color = Wa.Green,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape),
+                                color = Wa.Green,
+                                trackColor = Wa.DarkCard,
+                            )
+                            Text(
+                                text = if (state.downloadedBytes > 0L) {
+                                    "Downloading… ${formatMb(state.downloadedBytes)}"
+                                } else {
+                                    "Downloading APK…"
+                                },
+                                color = Wa.Green,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+
+                val statusMsg = state.statusMessage
+                if (!statusMsg.isNullOrBlank()) {
+                    Text(
+                        text = statusMsg,
+                        color = Wa.Green,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+
+                val errMsg = state.error
+                if (!errMsg.isNullOrBlank()) {
+                    Text(
+                        text = errMsg,
+                        color = Color(0xFFFF7A8A),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+
+                if (state.updateAvailable && release != null) {
+                    when {
+                        state.downloading -> {
+                            TextButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Cancel download", color = Color(0xFFFF7A8A), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        state.downloadedApkPath != null -> {
+                            GradientButton(
+                                text = "Install v${release.versionName} now",
+                                enabled = true,
+                                onClick = onInstallReady,
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 44.dp,
+                            )
+                        }
+                        else -> {
+                            GradientButton(
+                                text = "Download & Install",
+                                enabled = true,
+                                onClick = { onDownloadAndInstall(release) },
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 44.dp,
+                            )
+                        }
+                    }
+
+                    if (!state.downloading) {
+                        TextButton(
+                            onClick = { onOpenBrowser(release) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Open download in Browser",
+                                color = Wa.Sky,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                } else {
+                    GradientButton(
+                        text = if (state.checking) "Checking…" else "Check for updates",
+                        enabled = !state.checking,
+                        onClick = onCheckNow,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 42.dp,
+                    )
+                }
+
+                if (state.isAdmin) {
+                    HorizontalDivider(color = Wa.DarkLine)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showAdminForm = !showAdminForm }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Publish update to all users (Admin)",
+                            color = Wa.DarkMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (showAdminForm) "Hide" else "Edit",
+                            color = Wa.Green,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    if (showAdminForm) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WaTextField(
+                                value = draftVer,
+                                onValueChange = { draftVer = it.take(32) },
+                                placeholder = "0.3.42",
+                                dark = true,
+                                modifier = Modifier.weight(1f),
+                                height = 44.dp,
+                            )
+                            WaTextField(
+                                value = draftBuild,
+                                onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
+                                placeholder = "Build #",
+                                dark = true,
+                                modifier = Modifier.width(96.dp),
+                                height = 44.dp,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            )
+                        }
+                        WaTextField(
+                            value = draftApkUrl,
+                            onValueChange = { draftApkUrl = it.take(512) },
+                            placeholder = "https://.../WatchParty.apk",
+                            dark = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 44.dp,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
+                        WaTextField(
+                            value = draftPageUrl,
+                            onValueChange = { draftPageUrl = it.take(512) },
+                            placeholder = "Download page URL (optional)",
+                            dark = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 44.dp,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
+                        WaTextField(
+                            value = draftNotes,
+                            onValueChange = { draftNotes = it.take(600) },
+                            placeholder = "Release notes…",
+                            dark = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 44.dp,
+                        )
+                        GradientButton(
+                            text = if (state.publishing) "Publishing…" else "Publish Update",
+                            enabled = !state.publishing,
+                            onClick = {
+                                val parsedCode = draftBuild.toIntOrNull() ?: 0
+                                onPublishUpdate(
+                                    parsedCode,
+                                    draftVer,
+                                    draftApkUrl,
+                                    draftPageUrl,
+                                    draftNotes,
+                                ) { err ->
+                                    if (err == null) {
+                                        Toast.makeText(context, "Update publish ho gaya!", Toast.LENGTH_SHORT).show()
+                                        showAdminForm = false
+                                    } else {
+                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 42.dp,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !state.downloading,
+            ) {
+                Text("Close", color = Wa.DarkMuted)
+            }
+        },
+    )
 }
 
 @Composable

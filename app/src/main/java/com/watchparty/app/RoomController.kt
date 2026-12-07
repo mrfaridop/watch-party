@@ -35,7 +35,7 @@ class RoomPlaybackController(
     val voiceManager = VoiceCallManager(
         context = appContext,
         myClientId = vm.clientId,
-        onSendVoiceActive = { active -> vm.setVoiceActive(active) },
+        onSendVoiceActive = { active, force -> vm.setVoiceActive(active, force) },
         onSendSignal = { target, session, type, sdp, candidates ->
             vm.sendVoiceSignal(target, session, type, sdp, candidates)
         },
@@ -81,6 +81,7 @@ class RoomPlaybackController(
     var tempBoost2x by mutableStateOf(false)
     var videoAspectNum by mutableIntStateOf(16)
     var videoAspectDen by mutableIntStateOf(9)
+    var autoVoiceAttempted = false
 
     fun nowMs(): Long = SystemClock.elapsedRealtime()
 
@@ -468,6 +469,19 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Fallback: if initial room snapshot populated currentVideoId before playerCmd collector started,
+    // make sure ExoPlayer loads the synced video immediately.
+    LaunchedEffect(player, currentVideoId) {
+        if (currentVideoId.isNotBlank() && controller.loadedVideoId != currentVideoId) {
+            delay(250L)
+            if (currentVideoId.isNotBlank() && controller.loadedVideoId != currentVideoId) {
+                controller.loadedVideoId = currentVideoId
+                controller.resetForLoad()
+                player.load(currentVideoId)
             }
         }
     }

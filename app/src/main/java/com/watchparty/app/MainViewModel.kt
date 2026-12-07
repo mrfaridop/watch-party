@@ -69,6 +69,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val googleAccount: StateFlow<GoogleAccountState> = googleSync.account
     val savedFriends: StateFlow<List<SavedFriendPair>> = googleSync.friends
 
+    private val updateManager = AppUpdateManager(app.applicationContext)
+    val updateState: StateFlow<AppUpdateState> = updateManager.state
+
     private var client: RoomClient? = null
     private var nameSyncJob: Job? = null
     private var playlistLoadJob: Job? = null
@@ -270,6 +273,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         googleSync.clearError()
     }
 
+    fun checkForUpdates(
+        manual: Boolean = false,
+        onChecked: ((updateAvailable: Boolean, message: String) -> Unit)? = null,
+    ) {
+        updateManager.checkForUpdates(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            manual = manual,
+            onChecked = onChecked,
+        )
+    }
+
+    fun startAppUpdateDownload(context: android.content.Context, release: AppReleaseInfo) {
+        updateManager.startDownloadAndInstall(context, release)
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateManager.cancelDownload()
+    }
+
+    fun installDownloadedUpdate(context: android.content.Context) {
+        updateManager.installDownloadedApk(context)
+    }
+
+    fun openUpdateInBrowser(context: android.content.Context, release: AppReleaseInfo) {
+        updateManager.openDownloadInBrowser(context, release)
+    }
+
+    fun refreshInstallPermissionState(context: android.content.Context) {
+        updateManager.refreshInstallPermissionState(context)
+    }
+
+    fun clearUpdateMessages() {
+        updateManager.clearMessages()
+    }
+
+    fun publishAppUpdate(
+        versionCode: Int,
+        versionName: String,
+        apkUrl: String,
+        downloadPageUrl: String,
+        releaseNotes: String,
+        onDone: (String?) -> Unit,
+    ) {
+        updateManager.publishRelease(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            versionCode = versionCode,
+            versionName = versionName,
+            apkUrl = apkUrl,
+            downloadPageUrl = downloadPageUrl,
+            releaseNotes = releaseNotes,
+            onDone = onDone,
+        )
+    }
+
     /** 1-tap sync room for two devices signed into the same Google account. */
     fun joinGoogleSelfRoom(name: String) {
         val acc = googleAccount.value
@@ -342,8 +401,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (emoji.isNotBlank()) client?.sendReaction(emoji)
     }
 
-    fun setVoiceActive(active: Boolean) {
-        client?.setVoiceActive(active)
+    fun setVoiceActive(active: Boolean, force: Boolean = false) {
+        client?.setVoiceActive(active, force)
     }
 
     fun sendVoiceSignal(
@@ -615,6 +674,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playlistLoadJob?.cancel()
         playlistQueueJob?.cancel()
         stopClient()
+        updateManager.close()
         googleSync.close()
         super.onCleared()
     }

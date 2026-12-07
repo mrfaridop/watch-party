@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
@@ -108,7 +109,8 @@ class RoomClient(
     companion object {
         private const val TAG = "WatchPartyRoomFS"
         private const val PRESENCE_INTERVAL_MS = 25_000L
-        private const val PRESENCE_TTL_MS = 70_000L
+        private const val PRESENCE_TTL_MS = 75_000L
+        private const val STALE_PEER_CLEANUP_MS = 180_000L
         private const val PEER_PRUNE_INTERVAL_MS = 15_000L
         private const val SYNC_THROTTLE_MS = 12_000L
         private const val MAX_QUEUE_SIZE = 50
@@ -123,13 +125,21 @@ class RoomClient(
         val queue: List<String>? = null,
     )
 
+    private data class PendingVoiceSignal(
+        val targetClientId: String,
+        val sessionId: String,
+        val type: String,
+        val sdp: String,
+        val candidates: List<String>,
+    )
+
     private data class TrackedPeer(
         val id: String,
         val name: String,
         val online: Boolean,
         val voiceActive: Boolean,
         val remoteLastSeenMs: Long,
-        val localFreshUntilMs: Long,
+        val localFreshUntilElapsedMs: Long,
     )
 
     private val cleanRoomCode = roomCode.trim().uppercase()
@@ -153,6 +163,10 @@ class RoomClient(
     @Volatile
     private var localVoiceActive = false
 
+    @Volatile
+    private var serverClockOffsetMs: Long? = null
+
+    private var initializedVoiceSignals = false
     private val seenSignalIds = HashSet<String>()
     private val sentSignalDocs = Collections.synchronizedList(ArrayList<Pair<String, String>>())
 
@@ -193,6 +207,10 @@ class RoomClient(
     private var pendingQueue: List<String>? = null
     private var pendingVolume: Float? = null
     private val pendingChats = ArrayDeque<String>()
+    private val pendingVoiceSignals = ArrayDeque<PendingVoiceSignal>()
+
+    private fun serverNowMs(): Long =
+        System.currentTimeMillis() - (serverClockOffsetMs ?: 0L)
 
     /**
      * Always generates a strictly increasing sequence number above both local wall-clock
@@ -228,6 +246,7 @@ class RoomClient(
             return
         }
         roomReady = false
+        initializedVoiceSignals = false
         roomListener?.remove(); roomListener = null
         peersListener?.remove(); peersListener = null
         messagesListener?.remove(); messagesListener = null
@@ -276,6 +295,7 @@ class RoomClient(
         val queue: List<String>?
         val vol: Float?
         val chats: List<String>
+        val signals: List<PendingVoiceSignal>
         synchronized(pendingLock) {
             play = pendingPlayback
             pendingPlayback = null
@@ -285,11 +305,22 @@ class RoomClient(
             pendingVolume = null
             chats = pendingChats.toList()
             pendingChats.clear()
+            signals = pendingVoiceSignals.toList()
+            pendingVoiceSignals.clear()
         }
         play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action, it.queue) }
         queue?.let { sendQueue(it) }
         vol?.let { sendMusicVolume(it) }
         chats.forEach { sendChat(it) }
+        signals.forEach { sig ->
+            sendVoiceSignal(
+                targetClientId = sig.targetClientId,
+                sessionId = sig.sessionId,
+                type = sig.type,
+                sdp = sig.sdp,
+                candidates = sig.candidates,
+            )
+        }
     }
 
     private suspend fun ensureRoomExists(): Boolean {
@@ -324,13 +355,22 @@ class RoomClient(
             "updatedAt" to FieldValue.serverTimestamp(),
         )
 
+        // Check existence first to avoid polluting local cache with a rejected set() on existing rooms.
+        try {
+            val existing = roomRef.get().await()
+            if (existing.exists()) return true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // May fail on non-existent doc due to security rule reading resource.data.memberEmails; proceed to create.
+        }
+
         try {
             roomRef.set(initialPayload).await()
             return true
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
-            // Expected if the room document already exists (update rule forbids overwriting createdAt).
             return try {
                 val snap = roomRef.get().await()
                 snap.exists()
@@ -401,6 +441,10 @@ class RoomClient(
         }
 
         val now = System.currentTimeMillis()
+        if (actionBy == clientId && serverUpdatedMs != null && actionAt > 0L) {
+            serverClockOffsetMs = actionAt - serverUpdatedMs
+        }
+        val refNow = serverNowMs()
         val actionKey = "$actionSeq:$actionBy:$action"
 
         if (!initializedRoomSnap) {
@@ -415,7 +459,7 @@ class RoomClient(
                 currentVid = videoId
                 lastPlaying = playing
                 val refMs = serverUpdatedMs ?: actionAt
-                val elapsedSec = if (playing) ((now - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
+                val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
                 val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
                 lastT = adjT
                 postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
@@ -444,7 +488,19 @@ class RoomClient(
             }
         }
 
-        if (actionKey == lastHandledActionKey) return
+        // If local cache initially had empty videoId and server later delivers an active video, always sync it.
+        if (actionKey == lastHandledActionKey) {
+            if (videoId.isNotBlank() && currentVid.isBlank() && actionBy != clientId) {
+                currentVid = videoId
+                lastPlaying = playing
+                val refMs = serverUpdatedMs ?: actionAt
+                val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
+                val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+                lastT = adjT
+                postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
+            }
+            return
+        }
         lastHandledActionKey = actionKey
         if (actionBy == clientId || action == "init") return
 
@@ -452,7 +508,7 @@ class RoomClient(
         lastPlaying = playing
         // Keep live latency compensation tightly bounded so phone clock skew never causes jumps.
         val refMs = serverUpdatedMs ?: actionAt
-        val elapsedSec = if (playing) ((now - refMs).coerceIn(0L, 4_000L) / 1000.0) else 0.0
+        val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 4_000L) / 1000.0) else 0.0
         val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
         lastT = adjT
 
@@ -475,23 +531,52 @@ class RoomClient(
     private fun attachPeersListener() {
         peersListener?.remove()
         peersListener = roomRef.collection("peers")
-            .limit(10)
+            .orderBy("lastSeenMs", Query.Direction.DESCENDING)
+            .limit(20)
             .addSnapshotListener { snapshot, error ->
                 if (!running) return@addSnapshotListener
                 if (error != null) {
                     logFirestoreError(error, FirestoreOperationType.LIST, "rooms/$cleanRoomCode/peers")
                     return@addSnapshotListener
                 }
-                val now = System.currentTimeMillis()
+                val docs = snapshot?.documents.orEmpty()
+                val nowWall = System.currentTimeMillis()
+                val elapsedNow = SystemClock.elapsedRealtime()
+                val myUid = auth.currentUser?.uid.orEmpty()
+
+                // Calibrate local-to-Firestore clock offset using our own committed peer doc,
+                // and compute the freshest server timestamp across the snapshot as fallback.
+                var maxServerTs = 0L
+                for (doc in docs) {
+                    val serverTs = doc.getTimestamp("updatedAt")?.toDate()?.time
+                    if (serverTs != null && serverTs > maxServerTs) {
+                        maxServerTs = serverTs
+                    }
+                    val cid = doc.getString("clientId") ?: doc.id
+                    if (cid == clientId && serverTs != null && !doc.metadata.hasPendingWrites()) {
+                        val myLastSeen = doc.getLong("lastSeenMs") ?: 0L
+                        if (myLastSeen > 0L) {
+                            serverClockOffsetMs = myLastSeen - serverTs
+                        }
+                    }
+                }
+                val refServerNow = when {
+                    serverClockOffsetMs != null -> serverNowMs()
+                    maxServerTs > 0L -> maxServerTs
+                    else -> nowWall
+                }
+
                 val seenIds = HashSet<String>()
                 val newlyJoined = ArrayList<String>()
+                val staleOwnPeerIds = ArrayList<String>()
 
                 synchronized(peerLock) {
-                    snapshot?.documents?.forEach { doc ->
+                    for (doc in docs) {
                         val cid = doc.getString("clientId") ?: doc.id
-                        if (cid == clientId) return@forEach
+                        if (cid == clientId) continue
                         seenIds.add(cid)
 
+                        val docUid = doc.getString("uid").orEmpty()
                         val online = doc.getBoolean("online") ?: false
                         val voiceActive = doc.getBoolean("voiceActive") ?: false
                         val remoteLastSeen = doc.getLong("lastSeenMs") ?: 0L
@@ -499,15 +584,40 @@ class RoomClient(
                         val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
                         val prev = trackedPeers[cid]
 
-                        // Clock-skew-safe freshness: if heartbeat advanced, refresh local TTL;
-                        // otherwise trust server timestamp when present (fallback to remote timestamp).
-                        val freshUntil = when {
+                        // Clock-skew-proof & monotonic freshness window:
+                        // - Any live change in heartbeat/voice/online refreshes full local TTL.
+                        // - On first sight, measure age using server timestamps relative to calibrated server now.
+                        val freshUntilElapsed = when {
                             !online -> 0L
-                            prev != null && remoteLastSeen != prev.remoteLastSeenMs -> now + PRESENCE_TTL_MS
-                            prev != null -> prev.localFreshUntilMs
-                            serverUpdatedMs != null -> serverUpdatedMs + PRESENCE_TTL_MS
-                            abs(now - remoteLastSeen) < PRESENCE_TTL_MS -> now + PRESENCE_TTL_MS
+                            prev != null && (
+                                remoteLastSeen != prev.remoteLastSeenMs ||
+                                    voiceActive != prev.voiceActive ||
+                                    !prev.online
+                                ) -> elapsedNow + PRESENCE_TTL_MS
+                            prev != null -> prev.localFreshUntilElapsedMs
+                            serverUpdatedMs != null -> {
+                                val ageMs = (refServerNow - serverUpdatedMs).coerceAtLeast(0L)
+                                if (ageMs < PRESENCE_TTL_MS) {
+                                    elapsedNow + (PRESENCE_TTL_MS - ageMs)
+                                } else {
+                                    0L
+                                }
+                            }
+                            abs(nowWall - remoteLastSeen) < PRESENCE_TTL_MS -> elapsedNow + PRESENCE_TTL_MS
                             else -> 0L
+                        }
+
+                        // Auto-clean abandoned peer docs created by our own previous crashes/force-closes
+                        // so the peers subcollection never clogs up (only if stale > 3 minutes).
+                        if (myUid.isNotBlank() && docUid == myUid) {
+                            val staleByServer = serverUpdatedMs != null &&
+                                (refServerNow - serverUpdatedMs) > STALE_PEER_CLEANUP_MS
+                            val staleByWall = serverUpdatedMs == null &&
+                                remoteLastSeen > 0L &&
+                                (nowWall - remoteLastSeen) > STALE_PEER_CLEANUP_MS
+                            if (!online || staleByServer || staleByWall) {
+                                staleOwnPeerIds.add(doc.id)
+                            }
                         }
 
                         trackedPeers[cid] = TrackedPeer(
@@ -516,11 +626,23 @@ class RoomClient(
                             online = online,
                             voiceActive = voiceActive,
                             remoteLastSeenMs = remoteLastSeen,
-                            localFreshUntilMs = freshUntil,
+                            localFreshUntilElapsedMs = freshUntilElapsed,
                         )
                     }
                     trackedPeers.keys.retainAll(seenIds)
                     knownPeerIds.retainAll(seenIds)
+                }
+
+                if (staleOwnPeerIds.isNotEmpty()) {
+                    val peersCol = roomRef.collection("peers")
+                    scope.launch {
+                        staleOwnPeerIds.take(10).forEach { deadId ->
+                            try {
+                                peersCol.document(deadId).delete().await()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
                 }
 
                 emitActivePeers(newlyJoined)
@@ -539,14 +661,16 @@ class RoomClient(
 
     private fun emitActivePeers(newlyJoinedOut: MutableList<String>?) {
         val now = System.currentTimeMillis()
+        val elapsedNow = SystemClock.elapsedRealtime()
         val active = ArrayList<Peer>()
         active.add(Peer(clientId, safeDisplayName, now, localVoiceActive))
 
+        val freshRemotes = ArrayList<TrackedPeer>()
         synchronized(peerLock) {
             trackedPeers.values.forEach { p ->
-                val isFresh = p.online && now < p.localFreshUntilMs
+                val isFresh = p.online && elapsedNow < p.localFreshUntilElapsedMs
                 if (isFresh) {
-                    active.add(Peer(p.id, p.name, now, p.voiceActive))
+                    freshRemotes.add(p)
                     if (knownPeerIds.add(p.id)) {
                         newlyJoinedOut?.add(p.id)
                     }
@@ -554,6 +678,15 @@ class RoomClient(
                     knownPeerIds.remove(p.id)
                 }
             }
+        }
+
+        // Always put active-voice & freshest peers first so VoiceCallManager picks the live peer.
+        freshRemotes.sortWith(
+            compareByDescending<TrackedPeer> { it.voiceActive }
+                .thenByDescending { it.remoteLastSeenMs },
+        )
+        freshRemotes.forEach { p ->
+            active.add(Peer(p.id, p.name, p.remoteLastSeenMs.coerceAtLeast(now), p.voiceActive))
         }
 
         postMain {
@@ -605,17 +738,29 @@ class RoomClient(
                 val now = System.currentTimeMillis()
                 try {
                     if (!created) {
+                        val writtenVoice = localVoiceActive
                         val payload = hashMapOf<String, Any>(
                             "clientId" to clientId,
                             "uid" to uid,
                             "name" to safeDisplayName,
                             "online" to true,
-                            "voiceActive" to localVoiceActive,
+                            "voiceActive" to writtenVoice,
                             "lastSeenMs" to now,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
                         peerRef.set(payload).await()
                         created = true
+                        if (localVoiceActive != writtenVoice) {
+                            peerRef.update(
+                                mapOf(
+                                    "name" to safeDisplayName,
+                                    "online" to true,
+                                    "voiceActive" to localVoiceActive,
+                                    "lastSeenMs" to System.currentTimeMillis(),
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                ),
+                            ).await()
+                        }
                     } else {
                         peerRef.update(
                             mapOf(
@@ -905,6 +1050,7 @@ class RoomClient(
 
     private fun attachVoiceSignalsListener() {
         voiceSignalsListener?.remove()
+        initializedVoiceSignals = false
         voiceSignalsListener = roomRef.collection("voiceSignals")
             .whereEqualTo("targetClientId", clientId)
             .limit(80)
@@ -915,7 +1061,10 @@ class RoomClient(
                     return@addSnapshotListener
                 }
                 val docs = snapshot?.documents ?: return@addSnapshotListener
-                val now = System.currentTimeMillis()
+                val isInitial = !initializedVoiceSignals
+                initializedVoiceSignals = true
+                val calibratedOffset = serverClockOffsetMs
+                val refServerNow = serverNowMs()
                 val parsed = docs.mapNotNull { doc ->
                     val id = doc.getString("id") ?: doc.id
                     val senderCid = doc.getString("senderClientId").orEmpty()
@@ -927,12 +1076,12 @@ class RoomClient(
                     val serverCreatedMs = doc.getTimestamp("createdAt")?.toDate()?.time
                     if (id.isBlank() || senderCid == clientId || targetCid != clientId) return@mapNotNull null
                     if (sessionId.isBlank() || type.isBlank()) return@mapNotNull null
-                    // Clock-skew-resilient staleness check: prefer Firestore server timestamp.
-                    val isExpired = when {
-                        serverCreatedMs != null -> now - serverCreatedMs > 120_000L
-                        ts > 0L -> now - ts > 300_000L
-                        else -> false
-                    }
+                    // Never drop live signals due to phone clock skew; only filter truly old
+                    // signals on initial attach when we have a calibrated server clock offset.
+                    val isExpired = isInitial &&
+                        calibratedOffset != null &&
+                        serverCreatedMs != null &&
+                        (refServerNow - serverCreatedMs) > 180_000L
                     if (isExpired) return@mapNotNull null
                     val rawCandidates = (doc.get("candidates") as? List<*>)
                         ?.mapNotNull { it as? String }
@@ -963,8 +1112,8 @@ class RoomClient(
             }
     }
 
-    fun setVoiceActive(active: Boolean) {
-        if (localVoiceActive == active) return
+    fun setVoiceActive(active: Boolean, force: Boolean = false) {
+        if (!force && localVoiceActive == active) return
         localVoiceActive = active
         emitActivePeers(null)
         if (!running || !roomReady) return
@@ -1008,16 +1157,31 @@ class RoomClient(
         candidates: List<String> = emptyList(),
     ) {
         val uid = auth.currentUser?.uid
-        if (!running || !roomReady || uid.isNullOrBlank()) return
+        if (!running || uid.isNullOrBlank()) return
         val cleanTarget = targetClientId.trim().take(128)
         val cleanSession = sessionId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
         if (cleanTarget.isBlank() || cleanSession.isBlank()) return
         if (type !in listOf("offer", "answer", "ice_batch")) return
+        val safeSdp = sdp.take(16384)
+        val safeCandidates = candidates.filter { it.length <= 512 }.take(40)
+        if (!roomReady) {
+            synchronized(pendingLock) {
+                while (pendingVoiceSignals.size >= 16) pendingVoiceSignals.removeFirst()
+                pendingVoiceSignals.addLast(
+                    PendingVoiceSignal(
+                        targetClientId = cleanTarget,
+                        sessionId = cleanSession,
+                        type = type,
+                        sdp = safeSdp,
+                        candidates = safeCandidates,
+                    ),
+                )
+            }
+            return
+        }
         if (type == "offer") {
             clearMyVoiceSignals(excludeSessionId = cleanSession)
         }
-        val safeSdp = sdp.take(16384)
-        val safeCandidates = candidates.filter { it.length <= 512 }.take(40)
         val now = System.currentTimeMillis()
         val sigId = "vs-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
         sentSignalDocs.add(cleanSession to sigId)

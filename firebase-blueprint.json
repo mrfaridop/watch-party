@@ -337,6 +337,72 @@
         }
       },
       "required": ["id", "senderUid", "senderClientId", "targetClientId", "sessionId", "type", "sdp", "candidates", "ts", "createdAt"]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Latest published Watch Party Android APK release metadata for in-app update notifications.",
+      "type": "object",
+      "properties": {
+        "versionCode": {
+          "type": "integer",
+          "description": "Monotonic Android versionCode of the latest release."
+        },
+        "versionName": {
+          "type": "string",
+          "description": "Human-readable semver string (e.g. 0.3.41).",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$"
+        },
+        "apkUrl": {
+          "type": "string",
+          "description": "HTTPS URL pointing directly to the release APK binary.",
+          "minLength": 8,
+          "maxLength": 512,
+          "pattern": "^https://.*$"
+        },
+        "downloadPageUrl": {
+          "type": "string",
+          "description": "Optional HTTPS fallback download page URL opened in browser if direct download requires auth.",
+          "maxLength": 512
+        },
+        "releaseNotes": {
+          "type": "string",
+          "description": "Short changelog shown in the in-app update sheet.",
+          "maxLength": 600
+        },
+        "apkSizeBytes": {
+          "type": "integer",
+          "description": "Optional approximate APK file size in bytes."
+        },
+        "publishedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who published this release.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this release entry was last published."
+        }
+      },
+      "required": ["versionCode", "versionName", "apkUrl", "downloadPageUrl", "releaseNotes", "apkSizeBytes", "publishedByUid", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-provisioned admin marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["uid"]
     }
   },
   "firestore": {
@@ -375,6 +441,18 @@
         "$ref": "#/entities/RoomVoiceSignal"
       },
       "description": "WebRTC SDP and ICE signaling documents for continuous 2-person voice chat."
+    },
+    "/appConfig/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AppRelease"
+      },
+      "description": "Read-only app release metadata document (configId == 'latestRelease') for in-app update alerts, writable only by verified admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminRole"
+      },
+      "description": "Read-own-only admin lookup collection."
     }
   }
 }

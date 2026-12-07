@@ -7,15 +7,21 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.40';
-const BUILD_NUM = 54;
+const VERSION = '0.3.44';
+const BUILD_NUM = 58;
+const RELEASE_NOTES = 'Voice mic connection aur room peer sync fix kiya gaya — dono phones 5G/WiFi par bina atke connect honge.';
+
+function fileSizeBytes(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
+}
 
 function fileMb(filePath) {
-  try {
-    return (fs.statSync(filePath).size / (1024 * 1024)).toFixed(1);
-  } catch {
-    return '0.0';
-  }
+  const bytes = fileSizeBytes(filePath);
+  return bytes > 0 ? (bytes / (1024 * 1024)).toFixed(1) : '0.0';
 }
 
 function sendFileWithRange(req, res, filePath, contentType, downloadName) {
@@ -62,6 +68,31 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
+
+  if (urlPath === '/version.json') {
+    const proto = (req.headers['x-forwarded-proto'] || 'https').toString().split(',')[0].trim();
+    const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+    const origin = host ? `${proto}://${host}` : 'https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app';
+    const payload = JSON.stringify({
+      versionCode: BUILD_NUM,
+      versionName: VERSION,
+      apkUrl: `${origin}/WatchParty.apk`,
+      downloadPageUrl: `${origin}/`,
+      releaseNotes: RELEASE_NOTES,
+      apkSizeBytes: fileSizeBytes(APK_PATH),
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(payload);
+    return;
+  }
 
   if (urlPath === '/WatchParty.apk' || urlPath === `/WatchParty-v${VERSION}.apk`) {
     return sendFileWithRange(

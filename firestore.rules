@@ -42,6 +42,14 @@ service cloud.firestore {
       return val is string && val.size() >= 5 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
     }
 
+    function isAdmin() {
+      return isVerifiedUser()
+        && (
+          myEmail() == 'mrfaridop@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
     function isRoomMember(roomId) {
       return exists(/databases/$(database)/documents/rooms/$(roomId))
         && myEmail() in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberEmails;
@@ -219,6 +227,43 @@ service cloud.firestore {
         && isValidVoiceCandidates(data.candidates)
         && data.ts is int
         && data.createdAt is timestamp;
+    }
+
+    function isValidHttpsUrl(val, allowEmpty) {
+      return val is string
+        && val.size() <= 512
+        && (
+          (allowEmpty && val.size() == 0)
+          || (val.size() >= 8 && val.matches('^https://.*$'))
+        );
+    }
+
+    function isValidAppRelease(data) {
+      return data.keys().hasAll([
+          'versionCode', 'versionName', 'apkUrl', 'downloadPageUrl',
+          'releaseNotes', 'apkSizeBytes', 'publishedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'versionCode', 'versionName', 'apkUrl', 'downloadPageUrl',
+          'releaseNotes', 'apkSizeBytes', 'publishedByUid', 'updatedAt'
+        ])
+        && data.versionCode is int
+        && data.versionCode >= 1
+        && data.versionCode <= 1000000
+        && data.versionName is string
+        && data.versionName.size() >= 1
+        && data.versionName.size() <= 32
+        && data.versionName.matches('^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$')
+        && isValidHttpsUrl(data.apkUrl, false)
+        && isValidHttpsUrl(data.downloadPageUrl, true)
+        && data.releaseNotes is string
+        && data.releaseNotes.size() <= 600
+        && data.apkSizeBytes is int
+        && data.apkSizeBytes >= 0
+        && data.apkSizeBytes <= 500000000
+        && isValidId(data.publishedByUid)
+        && data.publishedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
     }
 
     // ---- Private User Profiles (/users/{userId}) --------------------------
@@ -445,6 +490,48 @@ service cloud.firestore {
           && existing().senderUid == request.auth.uid
           && isRoomMember(roomId);
       }
+    }
+
+    // ---- App Update Release Metadata (/appConfig/{configId}) --------------
+    match /appConfig/{configId} {
+      allow get: if isSignedIn()
+        && isValidId(configId)
+        && isVerifiedUser()
+        && configId == 'latestRelease';
+
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'latestRelease'
+        && isAdmin()
+        && isValidAppRelease(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'latestRelease'
+        && isAdmin()
+        && isValidAppRelease(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'versionCode', 'versionName', 'apkUrl', 'downloadPageUrl',
+          'releaseNotes', 'apkSizeBytes', 'publishedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // ---- Admin Role Markers (/admins/{adminUid}) --------------------------
+    match /admins/{adminUid} {
+      allow get: if isSignedIn()
+        && isValidId(adminUid)
+        && isOwner(adminUid);
+
+      allow list: if false;
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }
