@@ -23,7 +23,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -155,11 +154,13 @@ private class YoutubeChunkedDataSource(
         if (totalLength == C.LENGTH_UNSET.toLong()) {
             val contentRange = upstream.responseHeaders["Content-Range"]?.firstOrNull()
                 ?: upstream.responseHeaders["content-range"]?.firstOrNull()
-            val slashIdx = contentRange?.lastIndexOf('/') ?: -1
-            if (slashIdx > 0 && slashIdx + 1 < contentRange!!.length) {
-                val parsed = contentRange.substring(slashIdx + 1).trim().toLongOrNull()
-                if (parsed != null && parsed > 0L) {
-                    totalLength = parsed
+            if (contentRange != null) {
+                val slashIdx = contentRange.lastIndexOf('/')
+                if (slashIdx > 0 && slashIdx + 1 < contentRange.length) {
+                    val parsed = contentRange.substring(slashIdx + 1).trim().toLongOrNull()
+                    if (parsed != null && parsed > 0L) {
+                        totalLength = parsed
+                    }
                 }
             }
             if (totalLength == C.LENGTH_UNSET.toLong()) {
@@ -968,24 +969,29 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private fun buildSource(streams: YoutubeResolver.Streams): MediaSource {
+        val hlsUrl = streams.hlsUrl?.takeIf { it.isNotBlank() }
+        val dashUrl = streams.dashUrl?.takeIf { it.isNotBlank() }
+        val videoUrl = streams.videoUrl?.takeIf { it.isNotBlank() }
+        val audioUrl = streams.audioUrl?.takeIf { it.isNotBlank() }
+        val muxedUrl = streams.muxedUrl?.takeIf { it.isNotBlank() }
         val base = when {
-            streams.hasHls() -> {
+            hlsUrl != null -> {
                 val hlsFactory = buildHlsDataSourceFactory(streams)
                 HlsMediaSource.Factory(hlsFactory)
                     .setAllowChunklessPreparation(true)
-                    .createMediaSource(buildMediaItem(streams.hlsUrl!!, streams))
+                    .createMediaSource(buildMediaItem(hlsUrl, streams))
             }
-            streams.hasDash() -> {
+            dashUrl != null -> {
                 val dashFactory = buildHlsDataSourceFactory(streams)
                 DashMediaSource.Factory(dashFactory)
-                    .createMediaSource(buildMediaItem(streams.dashUrl!!, streams))
+                    .createMediaSource(buildMediaItem(dashUrl, streams))
             }
-            streams.hasAdaptivePair() -> {
+            videoUrl != null && audioUrl != null -> {
                 val dsFactory = buildChunkedDataSourceFactory(streams)
                 val video = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(buildMediaItem(streams.videoUrl!!, streams))
+                    .createMediaSource(buildMediaItem(videoUrl, streams))
                 val audio = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(buildMediaItem(streams.audioUrl!!, streams))
+                    .createMediaSource(buildMediaItem(audioUrl, streams))
                 MergingMediaSource(
                     /* adjustPeriodTimeOffsets = */ true,
                     /* clipDurations = */ true,
@@ -993,10 +999,10 @@ class ExoYoutubePlayer(context: Context) {
                     audio,
                 )
             }
-            !streams.muxedUrl.isNullOrBlank() -> {
+            muxedUrl != null -> {
                 val dsFactory = buildChunkedDataSourceFactory(streams)
                 ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(buildMediaItem(streams.muxedUrl, streams))
+                    .createMediaSource(buildMediaItem(muxedUrl, streams))
             }
             else -> throw IllegalStateException("No playable stream URL")
         }

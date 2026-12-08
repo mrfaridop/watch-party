@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
                         roomCode = room.code,
                         myDisplayName = room.name,
                     )
-                }
+                }.also { it.myDisplayName = room.name }
             }
 
             if (controller != null) {

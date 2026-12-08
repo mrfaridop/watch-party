@@ -20,12 +20,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -288,7 +293,12 @@ fun BrowseScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Wa.DarkBg)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Wa.DarkBg)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         AndroidView(
             factory = {
                 val v = holder.webView
@@ -420,15 +430,15 @@ fun BrowseScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.DarkBg)
-                        .clickable {
+                        .hyperClickable(pressedScale = 0.93f) {
                             if (playlistId != null) {
                                 onLoadPlaylist(playlistId, id)
                             } else if (id != null) {
                                 onLoadVideo(id)
                             }
                         }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Wa.DarkBg)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -442,15 +452,15 @@ fun BrowseScreen(
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.DarkBg)
-                        .clickable {
+                        .hyperClickable(pressedScale = 0.93f) {
                             if (playlistId != null) {
                                 onAddPlaylistToQueue(playlistId, id)
                             } else if (id != null) {
                                 onAddToQueue(id)
                             }
                         }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Wa.DarkBg)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Icon(

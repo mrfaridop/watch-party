@@ -76,7 +76,8 @@ object ActivePlayerBridge {
         }
 
         val appCtx = context.applicationContext
-        if (controllerFuture == null) {
+        val existingFuture = controllerFuture
+        if (existingFuture == null || existingFuture.isCancelled) {
             try {
                 val token = SessionToken(appCtx, ComponentName(appCtx, PlaybackMediaService::class.java))
                 controllerFuture = MediaController.Builder(appCtx, token).buildAsync()
@@ -350,8 +351,12 @@ class PlaybackMediaService : MediaSessionService() {
     override fun onDestroy() {
         ActivePlayerBridge.unregisterService(this)
         boundExoPlayer = null
+        activeForwarding = null
         mediaSession?.run {
-            release()
+            try {
+                release()
+            } catch (_: Throwable) {
+            }
             mediaSession = null
         }
         super.onDestroy()

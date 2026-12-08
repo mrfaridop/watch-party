@@ -31,8 +31,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 61
-        versionName = "0.3.47"
+        versionCode = 62
+        versionName = "0.3.48"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -46,7 +46,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "Opus High (itag 251, 48kHz ~160kbps) 1st-priority music audio with automatic AAC 140 fallback, plus Cronet HTTP/3 & Jetpack DataStore.")
+        resValue("string", "wp_release_notes", "All-app bug fixes: Browse nav/keyboard insets, landscape notch cutout padding, duplicate spinner fix, chat auto-scroll beyond 300 msgs, safe MediaSession/updater hardening.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

@@ -282,6 +282,7 @@ class AppUpdateManager(private val appContext: Context) {
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("User-Agent", "WatchParty-Android/$currentVersionName")
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
             val contentType = conn.contentType.orEmpty().lowercase()
@@ -497,7 +498,6 @@ class AppUpdateManager(private val appContext: Context) {
             val partFile = File(updatesDir(), "${targetFile.name}.part")
             var conn: HttpURLConnection? = null
             try {
-                cleanupOldApks()
                 conn = openHttpsWithRedirects(release.apkUrl)
                 val code = conn.responseCode
                 val contentType = conn.contentType.orEmpty().lowercase()
@@ -581,6 +581,7 @@ class AppUpdateManager(private val appContext: Context) {
                     partFile.copyTo(targetFile, overwrite = true)
                     partFile.delete()
                 }
+                cleanupOldApks(keepFile = targetFile)
 
                 _state.update {
                     it.copy(
@@ -650,6 +651,7 @@ class AppUpdateManager(private val appContext: Context) {
                 readTimeout = 25_000
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", "application/vnd.android.package-archive,*/*")
+                setRequestProperty("User-Agent", "WatchParty-Android/$currentVersionName")
             }
             val code = conn.responseCode
             if (code in 301..303 || code == 307 || code == 308) {

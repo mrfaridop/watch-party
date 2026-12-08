@@ -27,7 +27,7 @@ class RoomPlaybackController(
     context: Context,
     val vm: MainViewModel,
     val roomCode: String,
-    val myDisplayName: String,
+    var myDisplayName: String,
 ) {
     internal val appContext: Context = context.applicationContext
     val player = ExoYoutubePlayer(context)

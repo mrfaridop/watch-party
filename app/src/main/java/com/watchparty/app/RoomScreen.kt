@@ -234,7 +234,8 @@ fun RoomScreen(
         }
     }
 
-    LaunchedEffect(messages.size, controller.tab) {
+    val lastMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(lastMessageId, controller.tab) {
         if (controller.tab == 1 && messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
@@ -873,7 +874,6 @@ private fun PlayerStatusBanner(
 
 @Composable
 private fun ReactionsBar(onReact: (String) -> Unit) {
-    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -405,8 +406,8 @@ internal fun VideoPlayerOverlay(
             }
         }
 
-        // Centered loading/buffering spinner when player is buffering or resolving
-        if (buffering && (!controlsVisible || !paused)) {
+        // Centered loading/buffering spinner when controls are hidden (controls already show one)
+        if (buffering && !controlsVisible && !paused) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -445,6 +446,7 @@ internal fun VideoPlayerOverlay(
                                     listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
                                 ),
                             )
+                            .displayCutoutPadding()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -560,6 +562,7 @@ internal fun VideoPlayerOverlay(
                     },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
                         .padding(
                             end = if (isFullscreen) 14.dp else 6.dp,
                             top = if (isFullscreen) 56.dp else 8.dp,
@@ -925,6 +928,7 @@ private fun BottomPlayerBar(
                     listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
                 ),
             )
+            .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         Row(

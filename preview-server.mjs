@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.47';
-const BUILD_NUM = 61;
-const RELEASE_NOTES = 'Opus High (itag 251, 48kHz ~160kbps) 1st-priority music audio with automatic AAC 140 fallback, plus Cronet HTTP/3 & Jetpack DataStore.';
+const VERSION = '0.3.48';
+const BUILD_NUM = 62;
+const RELEASE_NOTES = 'All-app bug fixes: Browse nav/keyboard insets, landscape notch cutout padding, duplicate spinner fix, chat auto-scroll beyond 300 msgs, safe MediaSession/updater hardening.';
 
 function fileSizeBytes(filePath) {
   try {
