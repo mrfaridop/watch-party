@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.44';
-const BUILD_NUM = 58;
-const RELEASE_NOTES = 'Voice mic connection aur room peer sync fix kiya gaya — dono phones 5G/WiFi par bina atke connect honge.';
+const VERSION = '0.3.45';
+const BUILD_NUM = 59;
+const RELEASE_NOTES = 'HyperOS/MIUIX-style native polish: 120Hz smooth spring animations, edge-to-edge system bars, haptic touch feel aur OLED dark room.';
 
 function fileSizeBytes(filePath) {
   try {

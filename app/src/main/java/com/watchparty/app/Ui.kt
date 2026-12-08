@@ -1,21 +1,24 @@
 package com.watchparty.app
 
-import android.app.Activity
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,15 +37,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +61,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
+/**
+ * Edge-to-edge transparent system bars with automatic dark/light icon contrast,
+ * matching Xiaomi HyperOS / MIUI native system apps.
+ */
 @Composable
 fun SystemBars(light: Boolean, color: Color) {
     val view = LocalView.current
@@ -60,8 +72,8 @@ fun SystemBars(light: Boolean, color: Color) {
         DisposableEffect(light, color) {
             val window = view.context.findActivity()?.window
             if (window != null) {
-                window.statusBarColor = color.toArgb()
-                window.navigationBarColor = color.toArgb()
+                window.statusBarColor = Color.Transparent.toArgb()
+                window.navigationBarColor = Color.Transparent.toArgb()
                 WindowCompat.getInsetsController(window, view).apply {
                     isAppearanceLightStatusBars = light
                     isAppearanceLightNavigationBars = light
@@ -72,7 +84,45 @@ fun SystemBars(light: Boolean, color: Color) {
     }
 }
 
-/** Green gradient avatar with initials, matching DuoCall's home/call avatars. */
+/**
+ * Tactile HyperOS / MIUIX spring press scale + light haptic feedback.
+ */
+fun Modifier.hyperClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.965f,
+    haptic: Boolean = true,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hapticFeedback = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "hyperPressScale",
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                if (haptic) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            },
+        )
+}
+
+/** Crisp squircle/circle gradient avatar with initials. */
 @Composable
 fun InitialsAvatar(
     name: String,
@@ -103,16 +153,16 @@ fun InitialsAvatar(
     }
 }
 
-/** Small pulsing online dot, like DuoCall's P2P status indicator. */
+/** Smooth pulsing status indicator dot. */
 @Composable
 fun StatusDot(online: Boolean, size: Dp = 8.dp, color: Color? = null) {
     val dotColor = color ?: if (online) Wa.Green else Wa.Amber
     val transition = rememberInfiniteTransition(label = "status-dot")
     val alpha by transition.animateFloat(
-        initialValue = if (online) 0.45f else 0.35f,
+        initialValue = if (online) 0.48f else 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(if (online) 900 else 1500),
+            animation = tween(if (online) 950 else 1500),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "status-dot-alpha",
@@ -132,14 +182,13 @@ fun SectionLabel(text: String, dark: Boolean = false, modifier: Modifier = Modif
         modifier = modifier,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
-        letterSpacing = 1.1.sp,
-        color = if (dark) Wa.Green else Wa.GreenDark,
+        letterSpacing = 1.05.sp,
+        color = if (dark) Wa.Green else Wa.Muted,
     )
 }
 
 /**
- * Completely custom field so it matches WhatsApp/DuoCall rounded search and
- * composer bars on both the light home and the dark room.
+ * HyperOS / MIUIX soft-filled rounded input field for both light Home and OLED dark Room.
  */
 @Composable
 fun WaTextField(
@@ -155,10 +204,10 @@ fun WaTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     textStyle: TextStyle? = null,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = 16.dp,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val background = if (dark) Wa.DarkCard else Wa.LightCard
+    val background = if (dark) Wa.DarkCard else Wa.LightField
     val line = if (dark) Wa.DarkLine else Wa.LightLine
     val ink = if (dark) Wa.DarkText else Wa.Ink
     val hint = if (dark) Wa.DarkMuted else Wa.Hint
@@ -209,7 +258,7 @@ fun GradientButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 54.dp,
+    height: Dp = 52.dp,
     leadingIcon: ImageVector? = null,
     colors: List<Color> = listOf(Wa.Green, Wa.GreenDark),
 ) {
@@ -217,23 +266,23 @@ fun GradientButton(
     val brush = if (enabled) {
         Brush.linearGradient(colors)
     } else {
-        Brush.linearGradient(listOf(Color(0xFFB7C5C0), Color(0xFFA9B8B3)))
+        Brush.linearGradient(listOf(Color(0xFFBFC9C6), Color(0xFFB0BCB8)))
     }
     Box(
         modifier = modifier
             .widthIn(min = 64.dp)
             .height(height)
+            .hyperClickable(enabled = enabled, pressedScale = 0.96f, onClick = onClick)
             .shadow(
-                elevation = if (enabled) 6.dp else 0.dp,
+                elevation = if (enabled) 4.dp else 0.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = Wa.Green.copy(alpha = 0.28f),
-                spotColor = Wa.Green.copy(alpha = 0.32f),
+                ambientColor = Wa.Green.copy(alpha = 0.22f),
+                spotColor = Wa.Green.copy(alpha = 0.26f),
             )
             .clip(shape)
             .background(brush)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -241,18 +290,21 @@ fun GradientButton(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (leadingIcon != null) {
-                Icon(leadingIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(leadingIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
             }
             Text(
                 text = text,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
+                fontSize = 14.5.sp,
             )
         }
     }
 }
 
+/**
+ * MIUIX-style soft-cornered elevated container card (24dp radius, hairline border, minimal shadow).
+ */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -260,19 +312,20 @@ fun SectionCard(
     padding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(24.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .shadow(
-                elevation = if (dark) 0.dp else 6.dp,
+                elevation = if (dark) 0.dp else 2.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = Color(0x14000000),
-                spotColor = Color(0x1F000000),
+                ambientColor = Color(0x0D000000),
+                spotColor = Color(0x14000000),
             )
             .clip(shape)
             .background(if (dark) Wa.DarkCard else Wa.LightCard)
+            .border(1.dp, if (dark) Wa.DarkLine else Wa.LightLine.copy(alpha = 0.7f), shape)
             .padding(padding),
         content = content,
     )
@@ -319,9 +372,9 @@ fun MiniFeature(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(Wa.LightCard)
-            .border(1.dp, Wa.LightLine, RoundedCornerShape(18.dp))
+            .border(1.dp, Wa.LightLine, RoundedCornerShape(20.dp))
             .padding(horizontal = 10.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

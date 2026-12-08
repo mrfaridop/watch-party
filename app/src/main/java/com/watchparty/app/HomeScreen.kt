@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -161,6 +163,8 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Wa.LightBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .imePadding(),
     ) {
         Column(
@@ -339,13 +343,13 @@ private fun HomeMiniPlayerBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .shadow(8.dp, RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .hyperClickable(pressedScale = 0.98f, onClick = onOpenRoom)
+            .shadow(6.dp, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(Wa.DarkHeader)
-            .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-            .clickable(onClick = onOpenRoom)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, Wa.Green.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -457,40 +461,26 @@ private fun HomeHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(start = 20.dp, end = 18.dp, top = 16.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Wa.Green, Wa.GreenDark))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Filled.PlayArrow,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(25.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = "Watch Party",
-                style = MaterialTheme.typography.headlineLarge,
-                color = Wa.GreenDark,
+                style = MaterialTheme.typography.displaySmall,
+                color = Wa.Ink,
                 fontWeight = FontWeight.Bold,
             )
+            Spacer(Modifier.height(2.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StatusDot(online = true, size = 7.dp)
                 Text(
-                    text = "v$currentVersionName • Private • YouTube sync",
+                    text = "v$currentVersionName · Private YouTube & Voice",
                     color = Wa.Muted,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -499,18 +489,18 @@ private fun HomeHeader(
         }
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clickable(onClick = onUpdateIconClick),
+                .size(42.dp)
+                .hyperClickable(pressedScale = 0.92f, onClick = onUpdateIconClick),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(if (updateAvailable) Wa.Mint else Wa.LightCard)
                     .border(
                         1.dp,
-                        if (updateAvailable) Wa.Green.copy(alpha = 0.65f) else Wa.LightLine,
+                        if (updateAvailable) Wa.Green.copy(alpha = 0.6f) else Wa.LightLine,
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -525,8 +515,8 @@ private fun HomeHeader(
                     Icon(
                         Icons.Filled.Notifications,
                         contentDescription = "App updates",
-                        tint = Wa.GreenDark,
-                        modifier = Modifier.size(18.dp),
+                        tint = if (updateAvailable) Wa.GreenDark else Wa.Ink,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
@@ -571,15 +561,15 @@ private fun HomeUpdateBanner(
         modifier = Modifier
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
-            .shadow(6.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .hyperClickable(pressedScale = 0.98f, onClick = onClick)
+            .shadow(4.dp, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF16242D), Color(0xFF111D24)),
+                    listOf(Color(0xFF14222B), Color(0xFF0E1820)),
                 ),
             )
-            .border(1.dp, Wa.Green.copy(alpha = 0.52f), RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .border(1.dp, Wa.Green.copy(alpha = 0.48f), RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
         Row(
@@ -1356,33 +1346,47 @@ private fun GoogleSignedInContent(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Wa.LightCard)
-            .border(1.dp, Wa.LightLine, RoundedCornerShape(12.dp))
-            .clickable(enabled = account.selfRoomCode.isNotBlank(), onClick = onJoinSelfRoom)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .hyperClickable(enabled = account.selfRoomCode.isNotBlank(), pressedScale = 0.98f, onClick = onJoinSelfRoom)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Wa.LightField)
+            .border(1.dp, Wa.LightLine, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            Icons.Filled.PlayArrow,
-            contentDescription = null,
-            tint = Wa.GreenDark,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Wa.Mint),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = Wa.GreenDark,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = "Same Gmail room kholo",
                 color = Wa.Ink,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = "Sirf tab jab dono phones me ek hi Gmail login ho",
                 color = Wa.Muted,
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
             )
         }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = Wa.Hint,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
@@ -1396,16 +1400,27 @@ private fun FriendPairRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isLiveInRoom) Wa.Mint else Wa.LightCard)
+            .hyperClickable(pressedScale = 0.98f, onClick = onJoin)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (isLiveInRoom) Wa.Mint else Wa.LightField)
             .border(
                 1.dp,
-                if (isLiveInRoom) Wa.Green.copy(alpha = 0.55f) else Wa.LightLine,
-                RoundedCornerShape(14.dp),
+                if (isLiveInRoom) Wa.Green.copy(alpha = 0.5f) else Wa.LightLine,
+                RoundedCornerShape(18.dp),
             )
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        InitialsAvatar(
+            name = friend.friendLabel,
+            size = 38.dp,
+            colors = if (isLiveInRoom) {
+                listOf(Wa.Green, Wa.GreenDark)
+            } else {
+                listOf(Color(0xFF455A64), Color(0xFF263238))
+            },
+        )
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1414,7 +1429,7 @@ private fun FriendPairRow(
                 Text(
                     text = friend.friendLabel,
                     color = Wa.Ink,
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1452,13 +1467,13 @@ private fun FriendPairRow(
             text = "Join",
             enabled = true,
             onClick = onJoin,
-            modifier = Modifier.width(72.dp),
-            height = 38.dp,
+            modifier = Modifier.width(68.dp),
+            height = 36.dp,
         )
         Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(30.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center,
@@ -1467,7 +1482,7 @@ private fun FriendPairRow(
                 Icons.Filled.Close,
                 contentDescription = "Remove friend",
                 tint = Wa.Hint,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
         }
     }

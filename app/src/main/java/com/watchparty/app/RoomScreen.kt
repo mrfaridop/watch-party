@@ -28,15 +28,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -327,8 +332,7 @@ fun RoomScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg)
-            .imePadding(),
+            .background(Wa.DarkBg),
     ) {
         val otherPeerName = peers.firstOrNull { it.id != vm.clientId }?.name?.takeIf { it.isNotBlank() }
         val headerTitle = otherPeerName ?: roomTitle.ifBlank { "Watch Party" }
@@ -544,6 +548,7 @@ private fun RoomHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(Wa.DarkHeader)
+            .statusBarsPadding()
             .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -881,13 +886,12 @@ private fun ReactionsBar(onReact: (String) -> Unit) {
                 modifier = Modifier
                     .weight(1f)
                     .height(34.dp)
+                    .hyperClickable(pressedScale = 0.90f, haptic = true) {
+                        onReact(emoji)
+                    }
                     .clip(RoundedCornerShape(17.dp))
                     .background(Wa.DarkCard)
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(17.dp))
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onReact(emoji)
-                    },
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(17.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(text = emoji, fontSize = 17.sp)
@@ -966,6 +970,7 @@ private fun RoomChatSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Wa.DarkHeader)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -995,9 +1000,9 @@ private fun RoomChatSection(
             Box(
                 modifier = Modifier
                     .size(46.dp)
+                    .hyperClickable(enabled = chatInput.isNotBlank(), pressedScale = 0.90f, onClick = onSendChat)
                     .clip(CircleShape)
-                    .background(if (chatInput.isNotBlank()) Wa.Green else Wa.DarkLine)
-                    .clickable(enabled = chatInput.isNotBlank(), onClick = onSendChat),
+                    .background(if (chatInput.isNotBlank()) Wa.Green else Wa.DarkLine),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1057,11 +1062,11 @@ private fun VoiceMicButton(
     Box(
         modifier = Modifier
             .size(48.dp)
+            .hyperClickable(pressedScale = 0.90f, haptic = false, onClick = onClick)
             .shadow(if (isLive) 6.dp else 2.dp, CircleShape)
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.5.dp, borderColor, CircleShape)
-            .clickable(onClick = onClick),
+            .border(1.5.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         MicVectorIcon(

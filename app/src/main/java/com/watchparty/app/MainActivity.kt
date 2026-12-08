@@ -11,9 +11,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -27,7 +31,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntOffset
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -44,6 +50,30 @@ class MainActivity : ComponentActivity() {
     private var askedNotifPerm = false
     private val notifPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private fun enableHighRefreshRateIfSupported() {
+        try {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate + 1f) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = bestMode.modeId
+                window.attributes = lp
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     private fun safePipRatio(w: Int, h: Int): Rational {
         if (w <= 0 || h <= 0) return Rational(16, 9)
@@ -116,6 +146,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableHighRefreshRateIfSupported()
 
         setContent {
             val vm: MainViewModel = viewModel()
@@ -169,12 +201,32 @@ class MainActivity : ComponentActivity() {
                         targetState = screen,
                         contentKey = { if (it is Screen.Room) "room-${it.code}" else "home" },
                         transitionSpec = {
+                            val slideSpring = spring<IntOffset>(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            )
+                            val scaleSpring = spring<Float>(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            )
                             if (targetState is Screen.Room) {
-                                (slideInHorizontally(tween(220)) { it / 5 } + fadeIn(tween(220)))
-                                    .togetherWith(slideOutHorizontally(tween(180)) { -it / 6 } + fadeOut(tween(180)))
+                                (slideInHorizontally(slideSpring) { it / 4 } +
+                                    fadeIn(tween(220)) +
+                                    scaleIn(scaleSpring, initialScale = 0.96f))
+                                    .togetherWith(
+                                        slideOutHorizontally(slideSpring) { -it / 6 } +
+                                            fadeOut(tween(180)) +
+                                            scaleOut(scaleSpring, targetScale = 0.97f),
+                                    )
                             } else {
-                                (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(220)))
-                                    .togetherWith(slideOutHorizontally(tween(180)) { it / 6 } + fadeOut(tween(180)))
+                                (slideInHorizontally(slideSpring) { -it / 5 } +
+                                    fadeIn(tween(220)) +
+                                    scaleIn(scaleSpring, initialScale = 0.97f))
+                                    .togetherWith(
+                                        slideOutHorizontally(slideSpring) { it / 4 } +
+                                            fadeOut(tween(180)) +
+                                            scaleOut(scaleSpring, targetScale = 0.96f),
+                                    )
                             }
                         },
                         label = "screenTransition",
