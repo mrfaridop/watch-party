@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.45';
-const BUILD_NUM = 59;
-const RELEASE_NOTES = 'HyperOS/MIUIX-style native polish: 120Hz smooth spring animations, edge-to-edge system bars, haptic touch feel aur OLED dark room.';
+const VERSION = '0.3.46';
+const BUILD_NUM = 60;
+const RELEASE_NOTES = 'Jetpack DataStore (fast crash-safe storage), Google Cronet HTTP/3 QUIC engine (faster YouTube streaming) aur Jetpack Graphics HyperOS squircles.';
 
 function fileSizeBytes(filePath) {
   try {

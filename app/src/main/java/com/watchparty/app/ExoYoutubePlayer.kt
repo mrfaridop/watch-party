@@ -342,8 +342,6 @@ class ExoYoutubePlayer(context: Context) {
         pv.visibility = View.VISIBLE
     }
 
-    private val prefs = appCtx.getSharedPreferences("watchparty", Context.MODE_PRIVATE)
-
     @Volatile private var currentVideoId = ""
     @Volatile private var mediaReady = false
     private var pendingPlayState: Boolean? = null
@@ -361,8 +359,8 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var activeSource = ""
     @Volatile private var currentStreams: YoutubeResolver.Streams? = null
     @Volatile private var availableHeights: List<Int> = emptyList()
-    // 0 = Auto (ABR), > 0 = manual height lock
-    @Volatile private var preferredHeight: Int = prefs.getInt("preferred_quality", 0)
+    // 0 = Auto (ABR), > 0 = manual height lock (persisted via Jetpack DataStore)
+    @Volatile private var preferredHeight: Int = AppSettingsStore.getPreferredQuality(appCtx)
     @Volatile private var selectedHeight: Int = preferredHeight
     @Volatile private var activeLiveHeight: Int = 0
     @Volatile private var zoomFillEnabled: Boolean = true
@@ -453,6 +451,14 @@ class ExoYoutubePlayer(context: Context) {
         s.hasHls() || s.hasDash()
 
     init {
+        AppSettingsStore.init(appCtx)
+        // Pre-warm Cronet HTTP/3 engine and sync DataStore preferred quality off main thread.
+        scope.launch {
+            CronetNetwork.getEngine(appCtx)
+            AppSettingsStore.preferredQualityFlow.collect { q ->
+                preferredHeight = q
+            }
+        }
         val exo = player
         exo?.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -625,7 +631,7 @@ class ExoYoutubePlayer(context: Context) {
         val s = currentStreams ?: return
         val targetPref = height.coerceAtLeast(0)
         preferredHeight = targetPref
-        prefs.edit().putInt("preferred_quality", targetPref).apply()
+        AppSettingsStore.setPreferredQuality(appCtx, targetPref)
 
         if (isAdaptiveManifestStream(s)) {
             if (targetPref == 0) {
@@ -881,22 +887,12 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    private fun buildHttpFactory(streams: YoutubeResolver.Streams): DefaultHttpDataSource.Factory {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(streams.userAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-        if (streams.useWebHeaders) {
-            httpFactory.setDefaultRequestProperties(
-                mapOf(
-                    "Origin" to "https://www.youtube.com",
-                    "Referer" to "https://www.youtube.com/",
-                    "Accept-Language" to "en-US,en;q=0.9",
-                ),
-            )
-        }
-        return httpFactory
+    private fun buildHttpFactory(streams: YoutubeResolver.Streams): HttpDataSource.Factory {
+        return CronetNetwork.buildHttpDataSourceFactory(
+            context = appCtx,
+            userAgent = streams.userAgent,
+            useWebHeaders = streams.useWebHeaders,
+        )
     }
 
     private fun buildChunkedDataSourceFactory(streams: YoutubeResolver.Streams): DataSource.Factory {

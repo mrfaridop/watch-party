@@ -31,8 +31,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 59
-        versionName = "0.3.45"
+        versionCode = 60
+        versionName = "0.3.46"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -46,7 +46,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "HyperOS/MIUIX-style native polish: 120Hz smooth spring animations, edge-to-edge system bars, haptic touch feel aur OLED dark room.")
+        resValue("string", "wp_release_notes", "Jetpack DataStore (fast crash-safe storage), Google Cronet HTTP/3 QUIC engine (faster YouTube streaming) aur Jetpack Graphics HyperOS squircles.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -121,8 +121,15 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
+    implementation("androidx.media3:media3-datasource-cronet:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
+    // Chromium Cronet native HTTP/3 (QUIC) + Brotli engine for faster YouTube streaming
+    implementation("org.chromium.net:cronet-embedded:119.6045.31")
+    // Jetpack DataStore (async crash-safe replacement for SharedPreferences)
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
+    implementation("androidx.graphics:graphics-shapes:1.0.1")
     // Optional Google Sign-In + Firestore saved friend sync
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-auth-ktx")

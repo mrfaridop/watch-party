@@ -24,7 +24,13 @@ sealed interface Screen {
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val prefs = app.getSharedPreferences("watchparty", 0)
+    private val appContext = app.applicationContext
+
+    init {
+        AppSettingsStore.init(appContext)
+    }
+
+    val savedNameFlow: StateFlow<String> = AppSettingsStore.savedNameFlow
 
     private val _screen = MutableStateFlow<Screen>(Screen.Home)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
@@ -105,9 +111,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     var savedName: String
-        get() = prefs.getString("name", "") ?: ""
+        get() = AppSettingsStore.getSavedName(appContext)
         set(value) {
-            prefs.edit().putString("name", value).apply()
+            AppSettingsStore.setSavedName(appContext, value)
         }
 
     /** Immediately saves edited display name locally and syncs to Firestore (debounced). */

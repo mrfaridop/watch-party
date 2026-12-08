@@ -56,10 +56,21 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import android.graphics.Matrix
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.graphics.shapes.CornerRounding
+import androidx.graphics.shapes.RoundedPolygon
+import androidx.graphics.shapes.rectangle
+import androidx.graphics.shapes.toPath
 
 /**
  * Edge-to-edge transparent system bars with automatic dark/light icon contrast,
@@ -122,7 +133,32 @@ fun Modifier.hyperClickable(
         )
 }
 
-/** Crisp squircle/circle gradient avatar with initials. */
+/**
+ * Continuous-curvature HyperOS squircle powered by Jetpack Graphics Shapes.
+ */
+object HyperSquircleShape : Shape {
+    private val unitPolygon = RoundedPolygon.rectangle(
+        width = 1f,
+        height = 1f,
+        rounding = CornerRounding(radius = 0.34f, smoothing = 0.72f),
+    )
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val path = unitPolygon.toPath()
+        val matrix = Matrix().apply {
+            setScale(size.width, size.height)
+            postTranslate(size.width * 0.5f, size.height * 0.5f)
+        }
+        path.transform(matrix)
+        return Outline.Generic(path.asComposePath())
+    }
+}
+
+/** Crisp HyperOS continuous-squircle gradient avatar with initials. */
 @Composable
 fun InitialsAvatar(
     name: String,
@@ -140,7 +176,7 @@ fun InitialsAvatar(
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
+            .clip(HyperSquircleShape)
             .background(Brush.linearGradient(colors)),
         contentAlignment = Alignment.Center,
     ) {

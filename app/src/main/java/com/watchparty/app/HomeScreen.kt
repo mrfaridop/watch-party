@@ -101,7 +101,13 @@ fun HomeScreen(
     val lifecycleOwner = remember(activity, context) {
         (activity as? LifecycleOwner) ?: (context as? LifecycleOwner)
     }
-    var name by remember { mutableStateOf(vm.savedName) }
+    val storedName by vm.savedNameFlow.collectAsState()
+    var name by remember { mutableStateOf(storedName.ifBlank { vm.savedName }) }
+    LaunchedEffect(storedName) {
+        if (name.isBlank() && storedName.isNotBlank()) {
+            name = storedName
+        }
+    }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showUpdateDialog by remember { mutableStateOf(false) }
 
