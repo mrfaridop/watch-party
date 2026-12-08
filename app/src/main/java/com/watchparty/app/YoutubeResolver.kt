@@ -82,8 +82,10 @@ object YoutubeResolver {
         val muxedUrl: String? = null,
         /** Adaptive video-only URL for default quality, if verified playable. */
         val videoUrl: String? = null,
-        /** Adaptive audio-only URL (AAC preferred), if verified playable. */
+        /** Adaptive audio-only URL (Opus 251 preferred, AAC 140 fallback), if verified playable. */
         val audioUrl: String? = null,
+        /** Secondary audio candidate (e.g. AAC 140) used automatically if primary Opus probe fails. */
+        val fallbackAudioUrl: String? = null,
         /** Native HLS (.m3u8) manifest URL (for seamless Adaptive Bitrate playback). */
         val hlsUrl: String? = null,
         /** Native DASH (.mpd) manifest URL (if available & verified). */
@@ -579,23 +581,33 @@ object YoutubeResolver {
             }
         }
 
-        // 3. Adaptive multi-quality tracks (144p..2160p) + AAC audio (parallel HTTP probe).
+        // 3. Adaptive multi-quality tracks (144p..2160p) + Opus 251 (AAC 140 fallback) audio.
         val adaptiveQualities = raw.qualities.filter { !it.videoUrl.isNullOrBlank() }
-        if (adaptiveQualities.isNotEmpty() && !raw.audioUrl.isNullOrBlank()) {
+        if (adaptiveQualities.isNotEmpty() && (!raw.audioUrl.isNullOrBlank() || !raw.fallbackAudioUrl.isNullOrBlank())) {
             val target = adaptiveQualities.firstOrNull { it.height == 360 }
                 ?: adaptiveQualities.firstOrNull { it.height == 480 }
                 ?: adaptiveQualities.minByOrNull { kotlin.math.abs(it.height - 360) }
                 ?: adaptiveQualities.minByOrNull { it.height }
             val probeTarget = target ?: adaptiveQualities.minByOrNull { it.height }
-            if (probeTarget != null && probePairParallel(probeTarget.videoUrl!!, raw.audioUrl, ua, web)) {
-                return raw.copy(
-                    videoUrl = probeTarget.videoUrl,
-                    muxedUrl = null,
-                    hlsUrl = null,
-                    dashUrl = null,
-                    qualities = raw.qualities,
-                    error = null,
+            if (probeTarget != null) {
+                val audioCandidates = listOfNotNull(
+                    raw.audioUrl?.takeIf { it.isNotBlank() },
+                    raw.fallbackAudioUrl?.takeIf { it.isNotBlank() && it != raw.audioUrl },
                 )
+                for (candidateAudio in audioCandidates) {
+                    if (probePairParallel(probeTarget.videoUrl!!, candidateAudio, ua, web)) {
+                        return raw.copy(
+                            videoUrl = probeTarget.videoUrl,
+                            audioUrl = candidateAudio,
+                            fallbackAudioUrl = null,
+                            muxedUrl = null,
+                            hlsUrl = null,
+                            dashUrl = null,
+                            qualities = raw.qualities,
+                            error = null,
+                        )
+                    }
+                }
             }
         }
 
@@ -926,8 +938,9 @@ object YoutubeResolver {
         val adaptive = streaming.optJSONArray("adaptiveFormats")
         val captions = parseCaptions(root)
 
-        val audio = pickAudio(adaptive) ?: pickAudio(formats)
-        val audioUrl = audio?.optString("url")?.ifBlank { null }
+        val audioUrls = pickAudioCandidates(adaptive).ifEmpty { pickAudioCandidates(formats) }
+        val audioUrl = audioUrls.firstOrNull()
+        val fallbackAudioUrl = audioUrls.getOrNull(1)
 
         val qualities = collectAllQualities(adaptive, formats, hasAudio = !audioUrl.isNullOrBlank())
         val lowestAdaptive = qualities.filter { !it.videoUrl.isNullOrBlank() }.minByOrNull { it.height }
@@ -937,6 +950,7 @@ object YoutubeResolver {
             muxedUrl = lowestMuxed?.muxedUrl,
             videoUrl = lowestAdaptive?.videoUrl,
             audioUrl = audioUrl,
+            fallbackAudioUrl = fallbackAudioUrl,
             hlsUrl = hlsUrl,
             dashUrl = dashUrl,
             captions = captions,
@@ -1050,32 +1064,50 @@ object YoutubeResolver {
         }
     }
 
-    /** Prefer AAC (itag 140) for maximum Android compatibility, then Opus. */
-    private fun pickAudio(formats: JSONArray?): JSONObject? {
-        if (formats == null) return null
-        var aac: JSONObject? = null
-        var opus: JSONObject? = null
-        var best: JSONObject? = null
-        var bestBitrate = -1L
+    /**
+     * Audio quality priority:
+     * 1) Opus High (itag 251 — ~130–160 kbps, 48 kHz Stereo) for richest YouTube music clarity
+     * 2) AAC High (itag 140 — ~128 kbps, 44.1 kHz Stereo) as rock-solid hardware fallback
+     * 3) Highest bitrate remaining audio stream (Opus 250/249, AAC 139, etc.)
+     */
+    private fun pickAudioCandidates(formats: JSONArray?): List<String> {
+        if (formats == null) return emptyList()
+        var opus251: String? = null
+        var aac140: String? = null
+        var bestOpusUrl: String? = null
+        var bestOpusBitrate = -1L
+        var bestAnyUrl: String? = null
+        var bestAnyBitrate = -1L
         for (i in 0 until formats.length()) {
             try {
                 val f = formats.getJSONObject(i)
-                val url = f.optString("url", "")
-                val mime = f.optString("mimeType", "")
+                val url = f.optString("url", "").trim()
+                val mime = f.optString("mimeType", "").lowercase()
                 if (url.isBlank() || !mime.startsWith("audio/")) continue
                 val itag = f.optInt("itag", 0)
                 val bitrate = f.optLong("bitrate", 0)
-                if (itag == 140) aac = f
-                if (itag == 251) opus = f
-                if (bitrate > bestBitrate) {
-                    bestBitrate = bitrate
-                    best = f
+                if (itag == 251) opus251 = url
+                if (itag == 140) aac140 = url
+                if (mime.contains("opus") && bitrate > bestOpusBitrate) {
+                    bestOpusBitrate = bitrate
+                    bestOpusUrl = url
+                }
+                if (bitrate > bestAnyBitrate) {
+                    bestAnyBitrate = bitrate
+                    bestAnyUrl = url
                 }
             } catch (_: Throwable) {}
         }
-        if (aac != null) return aac
-        if (opus != null) return opus
-        return if (best != null && bestBitrate > 0) best else null
+        val out = LinkedHashSet<String>()
+        opus251?.let { out.add(it) }
+        if (opus251 == null && bestOpusUrl != null && bestOpusBitrate >= 96_000L) {
+            out.add(bestOpusUrl)
+        }
+        aac140?.let { out.add(it) }
+        if (bestAnyUrl != null && bestAnyBitrate > 0L) {
+            out.add(bestAnyUrl)
+        }
+        return out.toList()
     }
 
     private fun parseHeight(label: String?): Int {

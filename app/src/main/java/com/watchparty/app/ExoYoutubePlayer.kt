@@ -286,6 +286,7 @@ class ExoYoutubePlayer(context: Context) {
         DefaultTrackSelector(appCtx).apply {
             parameters = buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setPreferredAudioMimeTypes(MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_AAC)
                 .build()
         }
     } catch (_: Throwable) {

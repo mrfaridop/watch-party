@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.46';
-const BUILD_NUM = 60;
-const RELEASE_NOTES = 'Jetpack DataStore (fast crash-safe storage), Google Cronet HTTP/3 QUIC engine (faster YouTube streaming) aur Jetpack Graphics HyperOS squircles.';
+const VERSION = '0.3.47';
+const BUILD_NUM = 61;
+const RELEASE_NOTES = 'Opus High (itag 251, 48kHz ~160kbps) 1st-priority music audio with automatic AAC 140 fallback, plus Cronet HTTP/3 & Jetpack DataStore.';
 
 function fileSizeBytes(filePath) {
   try {

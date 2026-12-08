@@ -31,8 +31,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 60
-        versionName = "0.3.46"
+        versionCode = 61
+        versionName = "0.3.47"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -46,7 +46,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "Jetpack DataStore (fast crash-safe storage), Google Cronet HTTP/3 QUIC engine (faster YouTube streaming) aur Jetpack Graphics HyperOS squircles.")
+        resValue("string", "wp_release_notes", "Opus High (itag 251, 48kHz ~160kbps) 1st-priority music audio with automatic AAC 140 fallback, plus Cronet HTTP/3 & Jetpack DataStore.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
