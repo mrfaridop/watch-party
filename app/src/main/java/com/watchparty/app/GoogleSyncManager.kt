@@ -36,6 +36,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 data class GoogleAccountState(
@@ -75,6 +77,7 @@ class GoogleSyncManager(private val appContext: Context) {
         private const val MAX_EMAIL_LEN = 160
         private const val MAX_LABEL_LEN = 48
         private const val MAX_FRIENDS_QUERY = 25L
+        private const val INVITE_TTL_MS = 120_000L
 
         fun selfRoomCodeForEmail(email: String): String {
             val normalized = email.trim().lowercase()
@@ -95,6 +98,175 @@ class GoogleSyncManager(private val appContext: Context) {
                 sb.append(ROOM_ALPHABET[idx])
             }
             return sb.toString()
+        }
+
+        suspend fun respondToInviteStandalone(
+            context: Context,
+            roomCode: String,
+            friendEmail: String,
+            accepted: Boolean,
+        ) {
+            val appCtx = context.applicationContext
+            val cleanCode = roomCode.trim().uppercase()
+            if (cleanCode.length != 12) return
+            try {
+                AppSettingsStore.init(appCtx)
+                val projectId = appCtx.getString(R.string.wp_firebase_project_id).trim()
+                val appId = appCtx.getString(R.string.wp_firebase_app_id).trim()
+                val apiKey = appCtx.getString(R.string.wp_firebase_api_key).trim()
+                val dbId = appCtx.getString(R.string.wp_firebase_db_id).trim()
+                val storageBucket = appCtx.getString(R.string.wp_firebase_storage_bucket).trim()
+                val senderId = appCtx.getString(R.string.wp_firebase_sender_id).trim()
+                if (projectId.isBlank() || appId.isBlank() || apiKey.isBlank()) return
+
+                val firebaseApp = FirebaseApp.getApps(appCtx).firstOrNull() ?: run {
+                    val builder = FirebaseOptions.Builder()
+                        .setProjectId(projectId)
+                        .setApplicationId(appId)
+                        .setApiKey(apiKey)
+                    if (storageBucket.isNotBlank()) builder.setStorageBucket(storageBucket)
+                    if (senderId.isNotBlank()) builder.setGcmSenderId(senderId)
+                    FirebaseApp.initializeApp(appCtx, builder.build())
+                }
+                val firebaseAuth = FirebaseAuth.getInstance(firebaseApp)
+                val user = firebaseAuth.currentUser ?: return
+                val firestore = if (dbId.isNotBlank()) {
+                    FirebaseFirestore.getInstance(firebaseApp, dbId)
+                } else {
+                    FirebaseFirestore.getInstance(firebaseApp)
+                }
+
+                val myEmail = user.email?.trim()?.lowercase().orEmpty()
+                if (myEmail.isBlank()) return
+                val myName = AppSettingsStore.getSavedName(appCtx)
+                    .ifBlank { user.displayName.orEmpty() }
+                    .ifBlank { myEmail.substringBefore("@") }
+                    .trim()
+                    .take(MAX_LABEL_LEN)
+                    .ifBlank { "Friend" }
+
+                writeInviteResponseAndChatMessage(
+                    firestore = firestore,
+                    uid = user.uid,
+                    myEmail = myEmail,
+                    myName = myName,
+                    roomCode = cleanCode,
+                    friendEmail = friendEmail.trim().lowercase(),
+                    accepted = accepted,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Standalone invite response failed", t)
+            }
+        }
+
+        internal suspend fun writeInviteResponseAndChatMessage(
+            firestore: FirebaseFirestore,
+            uid: String,
+            myEmail: String,
+            myName: String,
+            roomCode: String,
+            friendEmail: String,
+            accepted: Boolean,
+        ) {
+            val cleanCode = roomCode.trim().uppercase()
+            if (cleanCode.length != 12 || uid.isBlank() || myEmail.isBlank()) return
+            val safeName = myName.trim().take(MAX_LABEL_LEN).ifBlank { "Friend" }
+            val now = System.currentTimeMillis()
+            val status = if (accepted) "joined" else "cancelled"
+
+            // 1) Update pairInvites status so sender/receiver state stays in sync.
+            try {
+                firestore.collection("pairInvites")
+                    .document(cleanCode)
+                    .update(
+                        mapOf(
+                            "inviteStatus" to status,
+                            "inviteResponseByName" to safeName,
+                            "inviteResponseAtMs" to now,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "pairInvites response update failed: ${t.message}")
+            }
+
+            // 2) Ensure the room document exists before posting the chat status message.
+            val roomRef = firestore.collection("rooms").document(cleanCode)
+            try {
+                val roomSnap = roomRef.get().await()
+                if (!roomSnap.exists()) {
+                    var resolvedOther = friendEmail.trim().lowercase()
+                    if (resolvedOther.isBlank()) {
+                        val pairSnap = try {
+                            firestore.collection("pairInvites").document(cleanCode).get().await()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        val members = (pairSnap?.get("memberEmails") as? List<*>)
+                            ?.mapNotNull { (it as? String)?.trim()?.lowercase() }
+                            .orEmpty()
+                        resolvedOther = members.firstOrNull { it != myEmail }.orEmpty()
+                    }
+                    val members = if (resolvedOther.isNotBlank() && resolvedOther != myEmail) {
+                        listOf(myEmail, resolvedOther).sorted()
+                    } else {
+                        listOf(myEmail)
+                    }
+                    val safeClient = "inv-${uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(20).ifBlank { "user" }}"
+                    val initRoom = hashMapOf<String, Any>(
+                        "roomCode" to cleanCode,
+                        "memberEmails" to members,
+                        "videoId" to "",
+                        "playing" to false,
+                        "position" to 0.0,
+                        "action" to "init",
+                        "actionSeq" to 0L,
+                        "actionBy" to safeClient,
+                        "actionAt" to now,
+                        "queue" to emptyList<String>(),
+                        "lastReactionId" to "",
+                        "lastReactionEmoji" to "",
+                        "lastReactionName" to "",
+                        "lastReactionBy" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    roomRef.set(initRoom).await()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Room may have been created concurrently by the inviter; proceed to write message.
+            }
+
+            // 3) Post a synced System chat message so both users see Join or Cancel inside room chat.
+            val msgId = "inv-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
+            val safeClient = "inv-${uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(20).ifBlank { "user" }}"
+            val statusText = if (accepted) {
+                "✅ $safeName ne room join kiya"
+            } else {
+                "❌ $safeName ne invite cancel kiya"
+            }
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "id" to msgId,
+                    "senderUid" to uid,
+                    "senderClientId" to safeClient,
+                    "name" to "System",
+                    "text" to statusText,
+                    "ts" to now,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                roomRef.collection("messages").document(msgId).set(payload).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to post invite status message to room chat: ${t.message}")
+            }
         }
     }
 
@@ -117,8 +289,39 @@ class GoogleSyncManager(private val appContext: Context) {
     private val _friends = MutableStateFlow<List<SavedFriendPair>>(emptyList())
     val friends: StateFlow<List<SavedFriendPair>> = _friends.asStateFlow()
 
+    private val _incomingInvite = MutableStateFlow<IncomingRoomInvite?>(null)
+    val incomingInvite: StateFlow<IncomingRoomInvite?> = _incomingInvite.asStateFlow()
+
+    @Volatile
+    private var activeRoomCode: String? = null
+
+    private val handledInviteIds = Collections.synchronizedSet(HashSet<String>())
+    private val notifiedInviteIds = Collections.synchronizedSet(HashSet<String>())
+
     init {
+        RoomInviteNotifier.onRemoteInviteCancelled = { roomCode, inviteId ->
+            if (inviteId.isNotBlank()) handledInviteIds.add(inviteId)
+            val current = _incomingInvite.value
+            if (current != null &&
+                (current.roomCode == roomCode || (inviteId.isNotBlank() && current.inviteId == inviteId))
+            ) {
+                _incomingInvite.value = null
+            }
+        }
         initFirebase()
+    }
+
+    fun setActiveRoomCode(roomCode: String?) {
+        val clean = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        activeRoomCode = clean
+        if (clean != null) {
+            RoomInviteNotifier.cancelNotification(appContext, clean)
+            val cur = _incomingInvite.value
+            if (cur != null && cur.roomCode == clean) {
+                handledInviteIds.add(cur.inviteId)
+                _incomingInvite.value = null
+            }
+        }
     }
 
     private fun resStr(id: Int): String = try {
@@ -201,6 +404,8 @@ class GoogleSyncManager(private val appContext: Context) {
             lastBoundEmail = null
             detachFriendsListener()
             _friends.value = emptyList()
+            _incomingInvite.value?.let { RoomInviteNotifier.cancelNotification(appContext, it.roomCode) }
+            _incomingInvite.value = null
             _account.value = GoogleAccountState(configured = true, signedIn = false)
             return
         }
@@ -290,6 +495,9 @@ class GoogleSyncManager(private val appContext: Context) {
                     logFirestoreError(error, FirestoreOperationType.LIST, path)
                     return@addSnapshotListener
                 }
+                val nowMs = System.currentTimeMillis()
+                var freshestInvite: IncomingRoomInvite? = null
+
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     val roomCode = doc.getString("roomCode") ?: return@mapNotNull null
                     val createdByEmail = doc.getString("createdByEmail")?.trim()?.lowercase().orEmpty()
@@ -298,6 +506,12 @@ class GoogleSyncManager(private val appContext: Context) {
                     val activeByEmail = doc.getString("activeByEmail")?.trim()?.lowercase().orEmpty()
                     val activeByName = doc.getString("activeByName")?.trim().orEmpty()
                     val activeAtMs = doc.getLong("activeAtMs") ?: 0L
+
+                    val inviteId = doc.getString("inviteId")?.trim().orEmpty()
+                    val inviteByEmail = doc.getString("inviteByEmail")?.trim()?.lowercase().orEmpty()
+                    val inviteByName = doc.getString("inviteByName")?.trim().orEmpty()
+                    val inviteAtMs = doc.getLong("inviteAtMs") ?: 0L
+                    val inviteStatus = doc.getString("inviteStatus")?.trim().orEmpty()
 
                     val friendEmail = if (createdByEmail == myEmail) otherEmail else createdByEmail
                     if (friendEmail.isBlank()) return@mapNotNull null
@@ -309,6 +523,27 @@ class GoogleSyncManager(private val appContext: Context) {
                         createdByName.ifBlank { friendEmail.substringBefore("@") }
                     }
                     val label = if (friendIsActive && activeByName.isNotBlank()) activeByName else baseLabel
+
+                    val isFreshRing = inviteStatus == "ringing" &&
+                        inviteId.isNotBlank() &&
+                        inviteByEmail == friendEmail &&
+                        inviteAtMs > 0L &&
+                        (nowMs - inviteAtMs) <= INVITE_TTL_MS &&
+                        !handledInviteIds.contains(inviteId) &&
+                        activeRoomCode != roomCode
+                    if (isFreshRing) {
+                        val candidate = IncomingRoomInvite(
+                            inviteId = inviteId,
+                            roomCode = roomCode,
+                            fromEmail = friendEmail,
+                            fromName = inviteByName.ifBlank { label },
+                            inviteAtMs = inviteAtMs,
+                        )
+                        if (freshestInvite == null || candidate.inviteAtMs > freshestInvite!!.inviteAtMs) {
+                            freshestInvite = candidate
+                        }
+                    }
+
                     SavedFriendPair(
                         id = doc.id,
                         friendEmail = friendEmail,
@@ -321,7 +556,92 @@ class GoogleSyncManager(private val appContext: Context) {
                         .thenBy { it.friendLabel.lowercase() },
                 ) ?: emptyList()
                 _friends.value = list
+
+                val prevInvite = _incomingInvite.value
+                _incomingInvite.value = freshestInvite
+                if (freshestInvite != null) {
+                    if (notifiedInviteIds.add(freshestInvite!!.inviteId)) {
+                        if (notifiedInviteIds.size > 100) {
+                            notifiedInviteIds.clear()
+                            notifiedInviteIds.add(freshestInvite!!.inviteId)
+                        }
+                        RoomInviteNotifier.showIncomingInviteNotification(appContext, freshestInvite!!)
+                    }
+                } else if (prevInvite != null) {
+                    RoomInviteNotifier.cancelNotification(appContext, prevInvite.roomCode)
+                }
             }
+    }
+
+    fun sendRoomInvite(roomCode: String, myName: String) {
+        val acc = _account.value
+        val firestore = db ?: return
+        val cleanCode = roomCode.trim().uppercase()
+        if (!acc.signedIn || acc.email.isBlank() || cleanCode.length != 12) return
+        val safeName = myName.trim()
+            .ifBlank { acc.displayName }
+            .ifBlank { acc.email.substringBefore("@") }
+            .take(MAX_LABEL_LEN)
+            .ifBlank { "Friend" }
+        val now = System.currentTimeMillis()
+        val inviteId = "inv-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
+        scope.launch {
+            try {
+                firestore.collection("pairInvites")
+                    .document(cleanCode)
+                    .update(
+                        mapOf(
+                            "inviteId" to inviteId,
+                            "inviteByEmail" to acc.email,
+                            "inviteByName" to safeName,
+                            "inviteAtMs" to now,
+                            "inviteStatus" to "ringing",
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "pairInvites/$cleanCode")
+            }
+        }
+    }
+
+    fun respondToRoomInvite(
+        roomCode: String,
+        friendEmail: String,
+        inviteId: String,
+        myName: String,
+        accepted: Boolean,
+    ) {
+        val cleanCode = roomCode.trim().uppercase()
+        if (inviteId.isNotBlank()) handledInviteIds.add(inviteId)
+        val cur = _incomingInvite.value
+        if (cur != null && (cur.roomCode == cleanCode || (inviteId.isNotBlank() && cur.inviteId == inviteId))) {
+            _incomingInvite.value = null
+        }
+        RoomInviteNotifier.cancelNotification(appContext, cleanCode)
+
+        val acc = _account.value
+        val firestore = db ?: return
+        if (!acc.signedIn || acc.uid.isBlank() || acc.email.isBlank() || cleanCode.length != 12) return
+        val safeName = myName.trim()
+            .ifBlank { acc.displayName }
+            .ifBlank { acc.email.substringBefore("@") }
+            .take(MAX_LABEL_LEN)
+            .ifBlank { "Friend" }
+
+        scope.launch {
+            writeInviteResponseAndChatMessage(
+                firestore = firestore,
+                uid = acc.uid,
+                myEmail = acc.email,
+                myName = safeName,
+                roomCode = cleanCode,
+                friendEmail = friendEmail.trim().lowercase(),
+                accepted = accepted,
+            )
+        }
     }
 
     fun updateProfileDisplayName(newName: String) {
@@ -444,6 +764,8 @@ class GoogleSyncManager(private val appContext: Context) {
         detachFriendsListener()
         auth?.signOut()
         _friends.value = emptyList()
+        _incomingInvite.value?.let { RoomInviteNotifier.cancelNotification(appContext, it.roomCode) }
+        _incomingInvite.value = null
         _account.value = GoogleAccountState(configured = auth != null, signedIn = false)
         if (activity != null) {
             scope.launch {
@@ -579,6 +901,7 @@ class GoogleSyncManager(private val appContext: Context) {
     }
 
     fun close() {
+        RoomInviteNotifier.onRemoteInviteCancelled = null
         detachFriendsListener()
         authListener?.let { auth?.removeAuthStateListener(it) }
         authListener = null

@@ -1,0 +1,360 @@
+package com.watchparty.app
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import android.util.Log
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+data class IncomingRoomInvite(
+    val inviteId: String,
+    val roomCode: String,
+    val fromEmail: String,
+    val fromName: String,
+    val inviteAtMs: Long,
+)
+
+object RoomInviteNotifier {
+    private const val TAG = "WatchPartyInviteNotif"
+    const val CHANNEL_ID = "watchparty_room_invites_v1"
+    const val ACTION_JOIN_INVITE = "com.watchparty.app.ACTION_JOIN_INVITE"
+    const val ACTION_CANCEL_INVITE = "com.watchparty.app.ACTION_CANCEL_INVITE"
+    const val EXTRA_ROOM_CODE = "invite_room_code"
+    const val EXTRA_FROM_EMAIL = "invite_from_email"
+    const val EXTRA_FROM_NAME = "invite_from_name"
+    const val EXTRA_INVITE_ID = "invite_id"
+    const val EXTRA_NOTIF_ID = "invite_notif_id"
+
+    /** Optional in-process listener so tapping Cancel on the notification also updates live UI immediately. */
+    @Volatile
+    var onRemoteInviteCancelled: ((roomCode: String, inviteId: String) -> Unit)? = null
+
+    fun notificationIdForRoom(roomCode: String): Int =
+        40_000 + (roomCode.hashCode() and 0x7FFF)
+
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_REQUEST)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Room Invites",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Watch Party friend join notifications"
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 240L, 140L, 240L)
+            enableLights(true)
+            lightColor = 0xFF00A884.toInt()
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setSound(soundUri, audioAttrs)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    fun showIncomingInviteNotification(context: Context, invite: IncomingRoomInvite) {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                appCtx,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        ensureChannel(appCtx)
+        val notifId = notificationIdForRoom(invite.roomCode)
+        val sender = invite.fromName.trim().ifBlank { "Friend" }
+
+        val joinIntent = Intent(appCtx, MainActivity::class.java).apply {
+            action = ACTION_JOIN_INVITE
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ROOM_CODE, invite.roomCode)
+            putExtra(EXTRA_FROM_EMAIL, invite.fromEmail)
+            putExtra(EXTRA_FROM_NAME, sender)
+            putExtra(EXTRA_INVITE_ID, invite.inviteId)
+            putExtra(EXTRA_NOTIF_ID, notifId)
+        }
+        val joinPi = PendingIntent.getActivity(
+            appCtx,
+            notifId * 2,
+            joinIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val cancelIntent = Intent(appCtx, InviteActionReceiver::class.java).apply {
+            action = ACTION_CANCEL_INVITE
+            putExtra(EXTRA_ROOM_CODE, invite.roomCode)
+            putExtra(EXTRA_FROM_EMAIL, invite.fromEmail)
+            putExtra(EXTRA_FROM_NAME, sender)
+            putExtra(EXTRA_INVITE_ID, invite.inviteId)
+            putExtra(EXTRA_NOTIF_ID, notifId)
+        }
+        val cancelPi = PendingIntent.getBroadcast(
+            appCtx,
+            notifId * 2 + 1,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(0xFF00A884.toInt())
+            .setContentTitle("$sender ne Watch Party invite bheja")
+            .setContentText("Join dabao aur direct room chat me aao")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setTimeoutAfter(120_000L)
+            .setContentIntent(joinPi)
+            .addAction(0, "Join", joinPi)
+            .addAction(0, "Cancel", cancelPi)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(appCtx).notify(notifId, notification)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to post invite notification", t)
+        }
+    }
+
+    fun cancelNotification(context: Context, roomCode: String) {
+        if (roomCode.isBlank()) return
+        try {
+            NotificationManagerCompat.from(context.applicationContext)
+                .cancel(notificationIdForRoom(roomCode))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun cancelNotificationById(context: Context, notifId: Int) {
+        if (notifId <= 0) return
+        try {
+            NotificationManagerCompat.from(context.applicationContext).cancel(notifId)
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+class InviteActionReceiver : BroadcastReceiver() {
+
+    companion object {
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != RoomInviteNotifier.ACTION_CANCEL_INVITE) return
+        val roomCode = intent.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
+        val fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
+        val inviteId = intent.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
+        val notifId = intent.getIntExtra(
+            RoomInviteNotifier.EXTRA_NOTIF_ID,
+            if (roomCode.isNotBlank()) RoomInviteNotifier.notificationIdForRoom(roomCode) else 0,
+        )
+
+        RoomInviteNotifier.cancelNotificationById(context, notifId)
+        if (roomCode.isNotBlank()) {
+            RoomInviteNotifier.cancelNotification(context, roomCode)
+        }
+        RoomInviteNotifier.onRemoteInviteCancelled?.invoke(roomCode, inviteId)
+
+        if (roomCode.isBlank()) return
+        val appCtx = context.applicationContext
+        val pendingResult = goAsync()
+        receiverScope.launch {
+            try {
+                GoogleSyncManager.respondToInviteStandalone(
+                    context = appCtx,
+                    roomCode = roomCode,
+                    friendEmail = fromEmail,
+                    accepted = false,
+                )
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
+
+@Composable
+fun IncomingInviteBanner(
+    invite: IncomingRoomInvite?,
+    darkTheme: Boolean,
+    onJoin: (IncomingRoomInvite) -> Unit,
+    onCancel: (IncomingRoomInvite) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = invite != null,
+        enter = slideInVertically(
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        ) { -it - 40 } + fadeIn(),
+        exit = slideOutVertically { -it - 40 } + fadeOut(),
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        val current = invite ?: return@AnimatedVisibility
+        val cardShape = RoundedCornerShape(22.dp)
+        val bgColor = if (darkTheme) Color(0xF5141E22) else Color(0xFAFFFFFF)
+        val borderColor = Wa.Green.copy(alpha = if (darkTheme) 0.55f else 0.45f)
+        val titleColor = if (darkTheme) Wa.DarkText else Wa.Ink
+        val subtitleColor = if (darkTheme) Wa.DarkMuted else Wa.Muted
+        val cancelBg = if (darkTheme) Color(0xFF233036) else Color(0xFFF1F4F6)
+        val cancelText = if (darkTheme) Color(0xFFE0A3A3) else Color(0xFFC62828)
+
+        val initials = current.fromName
+            .trim()
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifBlank { "WP" }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(14.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.25f))
+                .clip(cardShape)
+                .background(bgColor)
+                .border(1.dp, borderColor, cardShape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(HyperSquircleShape)
+                        .background(Wa.Green),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = initials,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${current.fromName} ne invite bheja",
+                        color = titleColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Watch Party room me aao — direct chat khulega",
+                        color = subtitleColor,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cancelBg)
+                        .hyperClickable(onClick = { onCancel(current) }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = cancelText,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Wa.Green)
+                        .hyperClickable(onClick = { onJoin(current) }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Join Chat",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+        }
+    }
+}

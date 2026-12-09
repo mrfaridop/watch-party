@@ -78,7 +78,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'roomCode', 'memberEmails', 'createdByUid', 'createdByEmail',
           'createdByName', 'otherEmail', 'activeByEmail', 'activeByName',
-          'activeAtMs', 'createdAt', 'updatedAt'
+          'activeAtMs', 'inviteId', 'inviteByEmail', 'inviteByName',
+          'inviteAtMs', 'inviteStatus', 'inviteResponseByName',
+          'inviteResponseAtMs', 'createdAt', 'updatedAt'
         ])
         && data.roomCode is string
         && data.roomCode.size() == 12
@@ -100,6 +102,13 @@ service cloud.firestore {
         && (!('activeByEmail' in data) || (data.activeByEmail is string && data.activeByEmail.size() <= 160))
         && (!('activeByName' in data) || (data.activeByName is string && data.activeByName.size() <= 48))
         && (!('activeAtMs' in data) || (data.activeAtMs is int && data.activeAtMs >= 0))
+        && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 64 && (data.inviteId.size() == 0 || data.inviteId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('inviteByEmail' in data) || (data.inviteByEmail is string && data.inviteByEmail.size() <= 160))
+        && (!('inviteByName' in data) || (data.inviteByName is string && data.inviteByName.size() <= 48))
+        && (!('inviteAtMs' in data) || (data.inviteAtMs is int && data.inviteAtMs >= 0))
+        && (!('inviteStatus' in data) || (data.inviteStatus is string && data.inviteStatus in ['', 'ringing', 'joined', 'cancelled']))
+        && (!('inviteResponseByName' in data) || (data.inviteResponseByName is string && data.inviteResponseByName.size() <= 48))
+        && (!('inviteResponseAtMs' in data) || (data.inviteResponseAtMs is int && data.inviteResponseAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -333,10 +342,32 @@ service cloud.firestore {
         && incoming().otherEmail == existing().otherEmail
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (incoming().activeByEmail == '' || incoming().activeByEmail == myEmail())
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'activeByEmail', 'activeByName', 'activeAtMs', 'updatedAt'
-        ]);
+        && (
+          // Action: Update live room presence badge
+          (
+            (incoming().activeByEmail == '' || incoming().activeByEmail == myEmail())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'activeByEmail', 'activeByName', 'activeAtMs', 'updatedAt'
+            ])
+          ) ||
+          // Action: Ring friend with room join invite notification
+          (
+            incoming().inviteByEmail == myEmail()
+            && incoming().inviteStatus == 'ringing'
+            && incoming().inviteId is string
+            && incoming().inviteId.size() >= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'inviteId', 'inviteByEmail', 'inviteByName', 'inviteAtMs', 'inviteStatus', 'updatedAt'
+            ])
+          ) ||
+          // Action: Friend joins or cancels the room invite
+          (
+            incoming().inviteStatus in ['joined', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'inviteStatus', 'inviteResponseByName', 'inviteResponseAtMs', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isSignedIn()
         && isValidId(pairId)

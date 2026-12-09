@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -29,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntOffset
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class MainActivity : ComponentActivity() {
 
     private val pipModeFlow = MutableStateFlow(false)
+    private val pendingInviteJoinFlow = MutableStateFlow<IncomingRoomInvite?>(null)
 
     @Volatile
     private var pipEligible = false
@@ -50,6 +53,33 @@ class MainActivity : ComponentActivity() {
     private var askedNotifPerm = false
     private val notifPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private fun handleInviteIntent(intent: Intent?) {
+        if (intent?.action != RoomInviteNotifier.ACTION_JOIN_INVITE) return
+        val roomCode = intent.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
+        val fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
+        val fromName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().trim().ifBlank { "Friend" }
+        val inviteId = intent.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
+        val notifId = intent.getIntExtra(RoomInviteNotifier.EXTRA_NOTIF_ID, 0)
+        if (notifId > 0) RoomInviteNotifier.cancelNotificationById(this, notifId)
+        if (roomCode.length == 12) {
+            RoomInviteNotifier.cancelNotification(this, roomCode)
+            pendingInviteJoinFlow.value = IncomingRoomInvite(
+                inviteId = inviteId,
+                roomCode = roomCode,
+                fromEmail = fromEmail,
+                fromName = fromName,
+                inviteAtMs = System.currentTimeMillis(),
+            )
+        }
+        intent.action = Intent.ACTION_MAIN
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleInviteIntent(intent)
+    }
 
     private fun enableHighRefreshRateIfSupported() {
         try {
@@ -148,12 +178,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableHighRefreshRateIfSupported()
+        RoomInviteNotifier.ensureChannel(this)
+        handleInviteIntent(intent)
 
         setContent {
             val vm: MainViewModel = viewModel()
             val screen by vm.screen.collectAsState()
             val activeRoom by vm.activeRoom.collectAsState()
             val currentVideoId by vm.currentVideoId.collectAsState()
+            val googleAccount by vm.googleAccount.collectAsState()
+            val incomingInvite by vm.incomingInvite.collectAsState()
+            val openChatNonce by vm.openChatNonce.collectAsState()
+            val pendingInviteJoin by pendingInviteJoinFlow.collectAsState()
             val inPipMode by pipModeFlow.collectAsState()
 
             val controller = activeRoom?.let { room ->
@@ -174,12 +210,27 @@ class MainActivity : ComponentActivity() {
                 RoomSyncEffects(controller)
             }
 
+            LaunchedEffect(openChatNonce, controller) {
+                if (openChatNonce > 0 && controller != null) {
+                    controller.isFullscreen = false
+                    controller.tab = 1
+                }
+            }
+
+            LaunchedEffect(pendingInviteJoin, googleAccount.signedIn, googleAccount.email) {
+                val invite = pendingInviteJoin ?: return@LaunchedEffect
+                if (googleAccount.signedIn && googleAccount.email.isNotBlank()) {
+                    pendingInviteJoinFlow.value = null
+                    vm.acceptIncomingInvite(invite)
+                }
+            }
+
             val aspectW = controller?.videoAspectNum ?: 16
             val aspectH = controller?.videoAspectDen ?: 9
             val onVideoScreen = screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1
-            LaunchedEffect(activeRoom, onVideoScreen, currentVideoId, aspectW, aspectH) {
+            LaunchedEffect(activeRoom, onVideoScreen, currentVideoId, aspectW, aspectH, googleAccount.signedIn) {
                 updateAutoPipParam(onVideoScreen, aspectW, aspectH)
-                if (activeRoom != null && currentVideoId.isNotBlank()) {
+                if (googleAccount.signedIn || (activeRoom != null && currentVideoId.isNotBlank())) {
                     ensureNotificationPermissionIfNeeded()
                 }
             }
@@ -197,60 +248,72 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 } else {
-                    AnimatedContent(
-                        targetState = screen,
-                        contentKey = { if (it is Screen.Room) "room-${it.code}" else "home" },
-                        transitionSpec = {
-                            val slideSpring = spring<IntOffset>(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            )
-                            val scaleSpring = spring<Float>(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            )
-                            if (targetState is Screen.Room) {
-                                (slideInHorizontally(slideSpring) { it / 4 } +
-                                    fadeIn(tween(220)) +
-                                    scaleIn(scaleSpring, initialScale = 0.96f))
-                                    .togetherWith(
-                                        slideOutHorizontally(slideSpring) { -it / 6 } +
-                                            fadeOut(tween(180)) +
-                                            scaleOut(scaleSpring, targetScale = 0.97f),
-                                    )
-                            } else {
-                                (slideInHorizontally(slideSpring) { -it / 5 } +
-                                    fadeIn(tween(220)) +
-                                    scaleIn(scaleSpring, initialScale = 0.97f))
-                                    .togetherWith(
-                                        slideOutHorizontally(slideSpring) { it / 4 } +
-                                            fadeOut(tween(180)) +
-                                            scaleOut(scaleSpring, targetScale = 0.96f),
-                                    )
-                            }
-                        },
-                        label = "screenTransition",
-                    ) { s ->
-                        when (s) {
-                            is Screen.Home -> HomeScreen(
-                                vm = vm,
-                                activeRoom = activeRoom,
-                                activeController = controller,
-                            )
-                            is Screen.Room -> {
-                                val c = controller
-                                if (c != null) {
-                                    RoomScreen(
-                                        vm = vm,
-                                        controller = c,
-                                        roomTitle = s.title,
-                                        inPipMode = inPipMode,
-                                        onEnterPip = { tryEnterPipMode() },
-                                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AnimatedContent(
+                            targetState = screen,
+                            contentKey = { if (it is Screen.Room) "room-${it.code}" else "home" },
+                            transitionSpec = {
+                                val slideSpring = spring<IntOffset>(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )
+                                val scaleSpring = spring<Float>(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )
+                                if (targetState is Screen.Room) {
+                                    (slideInHorizontally(slideSpring) { it / 4 } +
+                                        fadeIn(tween(220)) +
+                                        scaleIn(scaleSpring, initialScale = 0.96f))
+                                        .togetherWith(
+                                            slideOutHorizontally(slideSpring) { -it / 6 } +
+                                                fadeOut(tween(180)) +
+                                                scaleOut(scaleSpring, targetScale = 0.97f),
+                                        )
                                 } else {
-                                    HomeScreen(vm = vm)
+                                    (slideInHorizontally(slideSpring) { -it / 5 } +
+                                        fadeIn(tween(220)) +
+                                        scaleIn(scaleSpring, initialScale = 0.97f))
+                                        .togetherWith(
+                                            slideOutHorizontally(slideSpring) { it / 4 } +
+                                                fadeOut(tween(180)) +
+                                                scaleOut(scaleSpring, targetScale = 0.96f),
+                                        )
+                                }
+                            },
+                            label = "screenTransition",
+                        ) { s ->
+                            when (s) {
+                                is Screen.Home -> HomeScreen(
+                                    vm = vm,
+                                    activeRoom = activeRoom,
+                                    activeController = controller,
+                                )
+                                is Screen.Room -> {
+                                    val c = controller
+                                    if (c != null) {
+                                        RoomScreen(
+                                            vm = vm,
+                                            controller = c,
+                                            roomTitle = s.title,
+                                            inPipMode = inPipMode,
+                                            onEnterPip = { tryEnterPipMode() },
+                                        )
+                                    } else {
+                                        HomeScreen(vm = vm)
+                                    }
                                 }
                             }
+                        }
+
+                        if (!inPipMode) {
+                            IncomingInviteBanner(
+                                invite = incomingInvite,
+                                darkTheme = screen is Screen.Room,
+                                onJoin = { invite -> vm.acceptIncomingInvite(invite) },
+                                onCancel = { invite -> vm.declineIncomingInvite(invite) },
+                                modifier = Modifier.align(Alignment.TopCenter),
+                            )
                         }
                     }
                 }

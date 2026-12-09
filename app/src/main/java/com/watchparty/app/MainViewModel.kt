@@ -74,6 +74,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val googleSync = GoogleSyncManager(app.applicationContext)
     val googleAccount: StateFlow<GoogleAccountState> = googleSync.account
     val savedFriends: StateFlow<List<SavedFriendPair>> = googleSync.friends
+    val incomingInvite: StateFlow<IncomingRoomInvite?> = googleSync.incomingInvite
+
+    private val _openChatNonce = MutableStateFlow(0)
+    val openChatNonce: StateFlow<Int> = _openChatNonce.asStateFlow()
 
     private val updateManager = AppUpdateManager(app.applicationContext)
     val updateState: StateFlow<AppUpdateState> = updateManager.state
@@ -178,6 +182,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         val existing = _activeRoom.value
         if (existing != null && existing.code == cleanCode && client != null) {
+            googleSync.setActiveRoomCode(cleanCode)
             val reopened = existing.copy(name = cleanName, title = title.ifBlank { existing.title })
             _activeRoom.value = reopened
             _screen.value = reopened
@@ -246,6 +251,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         c.start()
 
         val room = Screen.Room(cleanCode, cleanName, title.ifBlank { "Watch Party" })
+        googleSync.setActiveRoomCode(cleanCode)
         _activeRoom.value = room
         _screen.value = room
     }
@@ -352,13 +358,77 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun joinGoogleFriendRoom(friend: SavedFriendPair, name: String) {
         val acc = googleAccount.value
         if (!acc.signedIn || acc.email.isBlank()) return
-        val effectiveName = name.trim().ifBlank { acc.displayName.ifBlank { "Guest" } }
+        val effectiveName = name.trim().ifBlank { savedName.trim() }.ifBlank { acc.displayName.ifBlank { "Guest" } }
+
+        // If this friend already sent us an active invite, accept it instead of ringing back.
+        val pendingFromFriend = incomingInvite.value?.takeIf { it.roomCode == friend.roomCode }
+        if (pendingFromFriend != null) {
+            acceptIncomingInvite(pendingFromFriend, effectiveName)
+            return
+        }
+
         val members = listOf(acc.email, friend.friendEmail).sorted()
         joinRoom(
             code = friend.roomCode,
             name = effectiveName,
             memberEmails = members,
             title = friend.friendLabel.ifBlank { "Watch Party" },
+        )
+        _openChatNonce.value = _openChatNonce.value + 1
+        googleSync.sendRoomInvite(friend.roomCode, effectiveName)
+        addSystemMessage("🔔 ${friend.friendLabel.ifBlank { "Friend" }} ko room invite bheja gaya")
+    }
+
+    /** Accepts an incoming room invite (from Android notification or in-app banner), opens chat directly, and posts status to room chat. */
+    fun acceptIncomingInvite(invite: IncomingRoomInvite, name: String = savedName) {
+        val acc = googleAccount.value
+        if (!acc.signedIn || acc.email.isBlank()) return
+        val effectiveName = name.trim()
+            .ifBlank { savedName.trim() }
+            .ifBlank { acc.displayName.ifBlank { acc.email.substringBefore("@").ifBlank { "Guest" } } }
+        val friendEmail = invite.fromEmail.trim().lowercase().ifBlank {
+            savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendEmail.orEmpty()
+        }
+        val members = if (friendEmail.isNotBlank() && friendEmail != acc.email) {
+            listOf(acc.email, friendEmail).sorted()
+        } else {
+            listOf(acc.email)
+        }
+        val title = invite.fromName.trim().ifBlank {
+            savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendLabel ?: "Watch Party"
+        }
+
+        joinRoom(
+            code = invite.roomCode,
+            name = effectiveName,
+            memberEmails = members,
+            title = title,
+        )
+        _openChatNonce.value = _openChatNonce.value + 1
+        googleSync.respondToRoomInvite(
+            roomCode = invite.roomCode,
+            friendEmail = friendEmail,
+            inviteId = invite.inviteId,
+            myName = effectiveName,
+            accepted = true,
+        )
+    }
+
+    /** Declines an incoming room invite, dismisses alerts, and notifies the inviter inside room chat. */
+    fun declineIncomingInvite(invite: IncomingRoomInvite, name: String = savedName) {
+        val acc = googleAccount.value
+        val effectiveName = name.trim()
+            .ifBlank { savedName.trim() }
+            .ifBlank { acc.displayName.ifBlank { acc.email.substringBefore("@").ifBlank { "Friend" } } }
+        val friendEmail = invite.fromEmail.trim().lowercase().ifBlank {
+            savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendEmail.orEmpty()
+        }
+        googleSync.respondToRoomInvite(
+            roomCode = invite.roomCode,
+            friendEmail = friendEmail,
+            inviteId = invite.inviteId,
+            myName = effectiveName,
+            accepted = false,
         )
     }
 
@@ -378,6 +448,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playlistLoadJob?.cancel(); playlistLoadJob = null
         playlistQueueJob?.cancel(); playlistQueueJob = null
         stopClient(onCleanupDone)
+        googleSync.setActiveRoomCode(null)
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
         _activeRoom.value = null

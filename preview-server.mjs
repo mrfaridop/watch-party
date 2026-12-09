@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.48';
-const BUILD_NUM = 62;
-const RELEASE_NOTES = 'All-app bug fixes: Browse nav/keyboard insets, landscape notch cutout padding, duplicate spinner fix, chat auto-scroll beyond 300 msgs, safe MediaSession/updater hardening.';
+const VERSION = '0.3.49';
+const BUILD_NUM = 63;
+const RELEASE_NOTES = 'Room Join Invite notifications with Join & Cancel actions, direct entry into room chat on Join, and real-time Join/Cancel status messages inside room chat.';
 
 function fileSizeBytes(filePath) {
   try {

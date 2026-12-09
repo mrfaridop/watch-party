@@ -1291,17 +1291,30 @@ private fun MicVectorIcon(
 @Composable
 private fun ChatMessageRow(msg: ChatMsg) {
     if (msg.name == "System") {
+        val isJoined = msg.text.startsWith("✅")
+        val isCancelled = msg.text.startsWith("❌")
+        val pillBg = when {
+            isJoined -> Wa.Green.copy(alpha = 0.2f)
+            isCancelled -> Color(0xFFEF5350).copy(alpha = 0.2f)
+            else -> Wa.DarkLine.copy(alpha = 0.7f)
+        }
+        val pillTextColor = when {
+            isJoined -> Color(0xFF8EF0CE)
+            isCancelled -> Color(0xFFFFB4B4)
+            else -> Wa.DarkMuted
+        }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Wa.DarkLine.copy(alpha = 0.7f))
+                    .background(pillBg)
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
                 Text(
                     msg.text,
-                    color = Wa.DarkMuted,
+                    color = pillTextColor,
                     fontSize = 11.sp,
+                    fontWeight = if (isJoined || isCancelled) FontWeight.SemiBold else FontWeight.Normal,
                     fontFamily = FontFamily.SansSerif,
                     textAlign = TextAlign.Center,
                 )

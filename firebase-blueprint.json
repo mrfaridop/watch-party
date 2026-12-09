@@ -98,6 +98,40 @@
           "type": "integer",
           "description": "Optional epoch milliseconds when the member last pinged presence in the room."
         },
+        "inviteId": {
+          "type": "string",
+          "description": "Optional unique identifier for the latest room join invite notification.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "inviteByEmail": {
+          "type": "string",
+          "description": "Optional normalized lowercase email of the member who sent the latest invite.",
+          "maxLength": 160
+        },
+        "inviteByName": {
+          "type": "string",
+          "description": "Optional display name of the member who sent the latest invite.",
+          "maxLength": 48
+        },
+        "inviteAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when the latest room invite was sent."
+        },
+        "inviteStatus": {
+          "type": "string",
+          "description": "Optional status of the latest room invite.",
+          "enum": ["", "ringing", "joined", "cancelled"]
+        },
+        "inviteResponseByName": {
+          "type": "string",
+          "description": "Optional display name of the friend who joined or cancelled the invite.",
+          "maxLength": 48
+        },
+        "inviteResponseAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when the friend responded to the invite."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
