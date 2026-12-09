@@ -853,16 +853,13 @@ class RoomClient(
         if (!running) return
         val safePos = if (position.isFinite() && position >= 0.0) position else 0.0
         val cleanVid = videoId.trim().take(32)
-        if (cleanVid.isNotBlank()) currentVid = cleanVid
-        lastT = safePos
-        lastPlaying = playing
         val cleanQueue = queue?.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
             ?.distinct()
             ?.take(MAX_QUEUE_SIZE)
 
         val resolvedVid: String
         synchronized(stateLock) {
-            if (videoId.isNotBlank()) currentVid = videoId
+            if (cleanVid.isNotBlank()) currentVid = cleanVid
             lastT = safePos
             lastPlaying = playing
             if (cleanQueue != null) {

@@ -313,6 +313,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     val screen by vm.screen.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
     val syncedMusicVolume by vm.musicVolume.collectAsState()
+    val videoHistory by vm.videoHistory.collectAsState()
 
     LaunchedEffect(syncedMusicVolume) {
         controller.applySyncedMusicVolume(syncedMusicVolume)

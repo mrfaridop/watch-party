@@ -90,7 +90,7 @@ object ActivePlayerBridge {
             existingFuture.isDone &&
             runCatching { existingFuture.get() }.isFailure
         if (existingFuture == null || existingFuture.isCancelled || existingFailed) {
-            if (existingFailed) {
+            if (existingFailed && existingFuture != null) {
                 try {
                     MediaController.releaseFuture(existingFuture)
                 } catch (_: Throwable) {

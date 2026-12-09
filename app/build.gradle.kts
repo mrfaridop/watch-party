@@ -32,8 +32,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 66
-        versionName = "0.3.52"
+        versionCode = 67
+        versionName = "0.3.53"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -47,7 +47,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "Fixed Google Sign-In signing key mismatch + Full-screen Admin Dashboard, Broadcast, Maintenance, Force Update & Remote Controls.")
+        resValue("string", "wp_release_notes", "Full 16-point stability & security release: Fixed active-room 0:00 jump, Co-Admin role, Android 14+ voice FGS crash, Invite ANR, YouTube default audio & codec support, DataStore saved-name race, Policy gates & hardened Firestore rules.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

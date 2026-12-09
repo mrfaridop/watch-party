@@ -1,0 +1,145 @@
+name: Build & Publish Android APK Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure optional production keystore from secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+            cat <<EOF > keystore.properties
+          storeFile=release.keystore
+          storePassword=${KEYSTORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOF
+            echo "Using production keystore from GitHub Secrets."
+          else
+            echo "No custom KEYSTORE_* secrets set; using project signing config from app/build.gradle.kts."
+          fi
+
+      - name: Extract version & release notes
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          ver_name_m = re.search(r'versionName\s*=\s*"([^"]+)"', text)
+          ver_code_m = re.search(r'versionCode\s*=\s*(\d+)', text)
+          notes_m = re.search(r'resValue\(\s*"string"\s*,\s*"wp_release_notes"\s*,\s*"([^"]*)"\s*\)', text)
+
+          if not ver_name_m or not ver_code_m:
+              raise SystemExit("Could not parse versionName / versionCode from app/build.gradle.kts")
+
+          version_name = ver_name_m.group(1).strip()
+          version_code = ver_code_m.group(1).strip()
+          release_notes = notes_m.group(1).strip() if notes_m else "Watch Party Android release."
+
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          tag = ref_name if (ref_type == "tag" and ref_name.startswith("v")) else f"v{version_name}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"tag={tag}\n")
+              out.write("release_notes<<EOF\n")
+              out.write(f"{release_notes}\n")
+              out.write("EOF\n")
+          PY
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare release artifacts & notes
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Release APK not found at $APK_SRC" >&2
+            exit 1
+          fi
+
+          mkdir -p release-artifacts
+          VERSIONED_APK="release-artifacts/WatchParty-v${VERSION_NAME}.apk"
+          LATEST_APK="release-artifacts/WatchParty.apk"
+          cp "$APK_SRC" "$VERSIONED_APK"
+          cp "$APK_SRC" "$LATEST_APK"
+
+          APK_SIZE_MB=$(awk -v b="$(wc -c < "$VERSIONED_APK")" 'BEGIN { printf "%.2f", b / 1048576 }')
+          APK_SHA256=$(sha256sum "$VERSIONED_APK" | awk '{print $1}')
+
+          cat <<EOF > release-artifacts/release-notes.md
+          ## Watch Party v${VERSION_NAME} (Build ${VERSION_CODE})
+
+          ${RELEASE_NOTES}
+
+          ### Download Details
+          - **APK File:** \`WatchParty-v${VERSION_NAME}.apk\` (also attached as \`WatchParty.apk\`)
+          - **Size:** ${APK_SIZE_MB} MB
+          - **SHA-256:** \`${APK_SHA256}\`
+          EOF
+
+      - name: Upload workflow APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WatchParty-v${{ steps.meta.outputs.version_name }}-b${{ steps.meta.outputs.version_code }}
+          path: release-artifacts/WatchParty-v${{ steps.meta.outputs.version_name }}.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Watch Party v${{ steps.meta.outputs.version_name }} (Build ${{ steps.meta.outputs.version_code }})
+          body_path: release-artifacts/release-notes.md
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            release-artifacts/WatchParty-v${{ steps.meta.outputs.version_name }}.apk
+            release-artifacts/WatchParty.apk

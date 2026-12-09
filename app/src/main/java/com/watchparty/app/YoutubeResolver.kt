@@ -644,17 +644,19 @@ object YoutubeResolver {
     ): Boolean {
         val ok1 = AtomicBoolean(false)
         val ok2 = AtomicBoolean(false)
+        val conn1 = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>(null)
+        val conn2 = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>(null)
         val latch = CountDownLatch(2)
         val t1 = Thread({
             try {
-                ok1.set(probeUrl(url1, userAgent, useWebHeaders, isManifest = false))
+                ok1.set(probeUrl(url1, userAgent, useWebHeaders, isManifest = false, connRef = conn1))
             } finally {
                 latch.countDown()
             }
         }, "yt-probe-v").apply { isDaemon = true }
         val t2 = Thread({
             try {
-                ok2.set(probeUrl(url2, userAgent, useWebHeaders, isManifest = false))
+                ok2.set(probeUrl(url2, userAgent, useWebHeaders, isManifest = false, connRef = conn2))
             } finally {
                 latch.countDown()
             }
@@ -664,6 +666,8 @@ object YoutubeResolver {
         return try {
             val completed = latch.await(5000, TimeUnit.MILLISECONDS)
             if (!completed) {
+                try { conn1.getAndSet(null)?.disconnect() } catch (_: Throwable) {}
+                try { conn2.getAndSet(null)?.disconnect() } catch (_: Throwable) {}
                 t1.interrupt()
                 t2.interrupt()
                 false
@@ -671,6 +675,8 @@ object YoutubeResolver {
                 ok1.get() && ok2.get()
             }
         } catch (_: Throwable) {
+            try { conn1.getAndSet(null)?.disconnect() } catch (_: Throwable) {}
+            try { conn2.getAndSet(null)?.disconnect() } catch (_: Throwable) {}
             t1.interrupt()
             t2.interrupt()
             false
@@ -682,10 +688,12 @@ object YoutubeResolver {
         userAgent: String,
         useWebHeaders: Boolean,
         isManifest: Boolean,
+        connRef: java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>? = null,
     ): Boolean {
         var conn: HttpURLConnection? = null
         return try {
             conn = URL(targetUrl).openConnection() as HttpURLConnection
+            connRef?.set(conn)
             conn.instanceFollowRedirects = true
             conn.requestMethod = "GET"
             conn.connectTimeout = 3500
@@ -711,7 +719,8 @@ object YoutubeResolver {
         } catch (_: Throwable) {
             false
         } finally {
-            conn?.disconnect()
+            connRef?.set(null)
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 

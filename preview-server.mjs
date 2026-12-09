@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.52';
-const BUILD_NUM = 66;
-const RELEASE_NOTES = 'Fixed Google Sign-In signing key mismatch + Full-screen Admin Dashboard, Broadcast, Maintenance, Force Update & Remote Controls.';
+const VERSION = '0.3.53';
+const BUILD_NUM = 67;
+const RELEASE_NOTES = 'Full 16-point stability & security release: Fixed active-room 0:00 jump, Co-Admin role, Android 14+ voice FGS crash, Invite ANR, YouTube default audio & codec support, DataStore saved-name race, Policy gates & hardened Firestore rules.';
 
 function fileSizeBytes(filePath) {
   try {
