@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.49';
-const BUILD_NUM = 63;
-const RELEASE_NOTES = 'Room Join Invite notifications with Join & Cancel actions, direct entry into room chat on Join, and real-time Join/Cancel status messages inside room chat.';
+const VERSION = '0.3.50';
+const BUILD_NUM = 64;
+const RELEASE_NOTES = 'Admin Installed Devices Tracker: tracks unique signed-in devices (model, Android OS, app version, last active) with Admin-only total count & live list inside the Bell panel.';
 
 function fileSizeBytes(filePath) {
   try {

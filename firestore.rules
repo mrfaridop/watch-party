@@ -275,6 +275,47 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDeviceInstall(data) {
+      return data.keys().hasAll([
+          'installId', 'uid', 'email', 'displayName', 'deviceModel',
+          'androidVersion', 'appVersionName', 'appVersionCode',
+          'lastSeenMs', 'firstSeenAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'installId', 'uid', 'email', 'displayName', 'deviceModel',
+          'androidVersion', 'appVersionName', 'appVersionCode',
+          'lastSeenMs', 'firstSeenAt', 'updatedAt'
+        ])
+        && data.installId is string
+        && data.installId.size() >= 1
+        && data.installId.size() <= 64
+        && data.installId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && data.email == myEmail()
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 48
+        && data.deviceModel is string
+        && data.deviceModel.size() >= 1
+        && data.deviceModel.size() <= 80
+        && data.androidVersion is string
+        && data.androidVersion.size() >= 1
+        && data.androidVersion.size() <= 32
+        && data.appVersionName is string
+        && data.appVersionName.size() >= 1
+        && data.appVersionName.size() <= 32
+        && data.appVersionName.matches('^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$')
+        && data.appVersionCode is int
+        && data.appVersionCode >= 1
+        && data.appVersionCode <= 1000000
+        && data.lastSeenMs is int
+        && data.lastSeenMs >= 0
+        && data.firstSeenAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---- Private User Profiles (/users/{userId}) --------------------------
     match /users/{userId} {
       allow get: if isSignedIn()
@@ -563,6 +604,46 @@ service cloud.firestore {
       allow create: if false;
       allow update: if false;
       allow delete: if false;
+    }
+
+    // ---- Device Install Registry (/deviceInstalls/{installId}) ------------
+    match /deviceInstalls/{installId} {
+      allow get: if isSignedIn()
+        && isValidId(installId)
+        && isVerifiedUser()
+        && (isAdmin() || resource.data.uid == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(installId)
+        && isVerifiedUser()
+        && isValidDeviceInstall(incoming())
+        && incoming().installId == installId
+        && incoming().uid == request.auth.uid
+        && incoming().email == myEmail()
+        && incoming().firstSeenAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(installId)
+        && isVerifiedUser()
+        && isValidDeviceInstall(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().installId == existing().installId
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().firstSeenAt == existing().firstSeenAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'deviceModel', 'androidVersion',
+          'appVersionName', 'appVersionCode', 'lastSeenMs', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && isValidId(installId)
+        && isAdmin();
     }
   }
 }

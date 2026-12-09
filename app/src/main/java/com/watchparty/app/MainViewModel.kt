@@ -82,6 +82,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val updateManager = AppUpdateManager(app.applicationContext)
     val updateState: StateFlow<AppUpdateState> = updateManager.state
 
+    private val deviceTracker = DeviceInstallTracker(app.applicationContext)
+    val installedDevicesState: StateFlow<InstalledDevicesState> = deviceTracker.state
+
     private var client: RoomClient? = null
     private var nameSyncJob: Job? = null
     private var playlistLoadJob: Job? = null
@@ -338,6 +341,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             downloadPageUrl = downloadPageUrl,
             releaseNotes = releaseNotes,
             onDone = onDone,
+        )
+    }
+
+    fun registerDeviceInstall(displayName: String = savedName, force: Boolean = false) {
+        deviceTracker.registerDeviceIfNeeded(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            displayNameOverride = displayName,
+            force = force,
+        )
+    }
+
+    fun loadInstalledDevices() {
+        deviceTracker.loadInstalledDevices(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+        )
+    }
+
+    fun removeInstalledDevice(installId: String) {
+        deviceTracker.removeDeviceRecord(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            installId = installId,
         )
     }
 
@@ -751,6 +778,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playlistLoadJob?.cancel()
         playlistQueueJob?.cancel()
         stopClient()
+        deviceTracker.close()
         updateManager.close()
         googleSync.close()
         super.onCleared()

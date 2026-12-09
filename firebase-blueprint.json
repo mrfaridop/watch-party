@@ -437,6 +437,91 @@
         }
       },
       "required": ["uid"]
+    },
+    "DeviceInstall": {
+      "title": "DeviceInstall",
+      "description": "Per-device installation heartbeat record for Admin installed-devices analytics.",
+      "type": "object",
+      "properties": {
+        "installId": {
+          "type": "string",
+          "description": "Unique per-device installation document identifier.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID signed in on this device.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google email signed in on this device.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name configured on this device.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Device manufacturer and model name (e.g. Xiaomi 23049PCD8I).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Android OS version string (e.g. Android 14 (SDK 34)).",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "appVersionName": {
+          "type": "string",
+          "description": "Installed Watch Party versionName (e.g. 0.3.50).",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$"
+        },
+        "appVersionCode": {
+          "type": "integer",
+          "description": "Installed Watch Party integer versionCode."
+        },
+        "lastSeenMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when this device last checked in."
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this device first registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this device last checked in."
+        }
+      },
+      "required": [
+        "installId",
+        "uid",
+        "email",
+        "displayName",
+        "deviceModel",
+        "androidVersion",
+        "appVersionName",
+        "appVersionCode",
+        "lastSeenMs",
+        "firstSeenAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -487,6 +572,12 @@
         "$ref": "#/entities/AdminRole"
       },
       "description": "Read-own-only admin lookup collection."
+    },
+    "/deviceInstalls/{installId}": {
+      "schema": {
+        "$ref": "#/entities/DeviceInstall"
+      },
+      "description": "Per-device app installation records readable in bulk only by verified admins."
     }
   }
 }

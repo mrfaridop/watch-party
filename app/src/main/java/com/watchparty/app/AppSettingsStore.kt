@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
@@ -16,8 +17,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.util.UUID
 
 private val Context.watchPartyDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "watchparty_settings",
@@ -36,6 +39,9 @@ object AppSettingsStore {
 
     private val KEY_NAME = stringPreferencesKey("name")
     private val KEY_PREFERRED_QUALITY = intPreferencesKey("preferred_quality")
+    private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
+    private val KEY_LAST_CHECKIN_MS = longPreferencesKey("device_last_checkin_ms")
+    private val KEY_LAST_CHECKIN_SIG = stringPreferencesKey("device_last_checkin_sig")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -103,6 +109,52 @@ object AppSettingsStore {
                 }
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    /** Returns a stable per-install device ID persisted in Jetpack DataStore. */
+    suspend fun getOrCreateInstallId(context: Context): String {
+        init(context)
+        val app = appContext ?: context.applicationContext
+        var resolved = ""
+        try {
+            app.watchPartyDataStore.edit { prefs ->
+                val existing = prefs[KEY_INSTALL_ID]?.trim().orEmpty()
+                if (existing.length >= 8) {
+                    resolved = existing
+                } else {
+                    val fresh = UUID.randomUUID().toString().replace("-", "").take(16)
+                    prefs[KEY_INSTALL_ID] = fresh
+                    resolved = fresh
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return resolved.ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) }
+    }
+
+    suspend fun getLastCheckin(context: Context): Pair<Long, String> {
+        init(context)
+        val app = appContext ?: context.applicationContext
+        return try {
+            val prefs = app.watchPartyDataStore.data
+                .catch { err -> if (err is IOException) emit(emptyPreferences()) else throw err }
+                .first()
+            (prefs[KEY_LAST_CHECKIN_MS] ?: 0L) to prefs[KEY_LAST_CHECKIN_SIG].orEmpty()
+        } catch (_: Throwable) {
+            0L to ""
+        }
+    }
+
+    suspend fun recordCheckin(context: Context, nowMs: Long, signature: String) {
+        init(context)
+        val app = appContext ?: context.applicationContext
+        try {
+            app.watchPartyDataStore.edit { prefs ->
+                prefs[KEY_LAST_CHECKIN_MS] = nowMs
+                prefs[KEY_LAST_CHECKIN_SIG] = signature
+            }
+        } catch (_: Throwable) {
         }
     }
 }

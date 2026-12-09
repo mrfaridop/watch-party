@@ -1,0 +1,308 @@
+package com.watchparty.app
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class InstalledDeviceInfo(
+    val installId: String,
+    val uid: String,
+    val email: String,
+    val displayName: String,
+    val deviceModel: String,
+    val androidVersion: String,
+    val appVersionName: String,
+    val appVersionCode: Int,
+    val lastSeenMs: Long,
+)
+
+data class InstalledDevicesState(
+    val loading: Boolean = false,
+    val devices: List<InstalledDeviceInfo> = emptyList(),
+    val error: String? = null,
+    val lastLoadedAtMs: Long = 0L,
+)
+
+class DeviceInstallTracker(private val appContext: Context) {
+
+    companion object {
+        private const val TAG = "WatchPartyDeviceTrack"
+        private const val COLLECTION = "deviceInstalls"
+        private const val CHECKIN_MIN_INTERVAL_MS = 10 * 60_000L
+        private const val MAX_ADMIN_LIST_LIMIT = 100L
+        private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(InstalledDevicesState())
+    val state: StateFlow<InstalledDevicesState> = _state.asStateFlow()
+
+    private fun readAppVersion(): Pair<Int, String> {
+        return try {
+            val pm = appContext.packageManager
+            val pkg = appContext.packageName
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
+            }
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode
+            }.coerceIn(1, 1_000_000)
+            val rawName = info.versionName?.trim().orEmpty()
+            val safeName = if (SEMVER_REGEX.matches(rawName)) rawName.take(32) else "0.0.1"
+            code to safeName
+        } catch (_: Throwable) {
+            1 to "0.0.1"
+        }
+    }
+
+    private fun buildDeviceModelLabel(): String {
+        val mfg = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        val combined = when {
+            mfg.isBlank() && model.isBlank() -> "Android Device"
+            mfg.isBlank() -> model
+            model.isBlank() -> mfg
+            model.startsWith(mfg, ignoreCase = true) -> model
+            else -> "$mfg $model"
+        }
+        return combined
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            .take(80)
+            .ifBlank { "Android Device" }
+    }
+
+    private fun buildAndroidVersionLabel(): String {
+        val rel = Build.VERSION.RELEASE?.trim().orEmpty().ifBlank { "?" }
+        return "Android $rel (SDK ${Build.VERSION.SDK_INT})".take(32)
+    }
+
+    /**
+     * Registers or refreshes this phone's install record in `/deviceInstalls/{installId}`.
+     * Throttled to at most once every 10 minutes unless version/name/account changed.
+     */
+    fun registerDeviceIfNeeded(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        displayNameOverride: String = "",
+        force: Boolean = false,
+    ) {
+        if (firestore == null || auth == null) return
+        val user = auth.currentUser ?: return
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (email.isBlank() || user.uid.isBlank()) return
+
+        scope.launch {
+            try {
+                val (verCode, verName) = readAppVersion()
+                val safeName = displayNameOverride.trim()
+                    .ifBlank { AppSettingsStore.getSavedName(appContext).trim() }
+                    .ifBlank { user.displayName?.trim().orEmpty() }
+                    .ifBlank { email.substringBefore("@") }
+                    .take(48)
+                    .ifBlank { "User" }
+                val deviceModel = buildDeviceModelLabel()
+                val androidVer = buildAndroidVersionLabel()
+                val now = System.currentTimeMillis()
+                val sig = "${user.uid}|$verCode|$verName|$safeName"
+
+                if (!force) {
+                    val (lastMs, lastSig) = AppSettingsStore.getLastCheckin(appContext)
+                    if (lastSig == sig && (now - lastMs) in 0 until CHECKIN_MIN_INTERVAL_MS) {
+                        return@launch
+                    }
+                }
+
+                val installShort = AppSettingsStore.getOrCreateInstallId(appContext)
+                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+                    .take(20)
+                    .ifBlank { "device" }
+                val uidShort = user.uid
+                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+                    .take(12)
+                    .ifBlank { "u" }
+                val docId = "dev-${installShort}-${uidShort}".take(64)
+                val docRef = firestore.collection(COLLECTION).document(docId)
+
+                val snap = try {
+                    docRef.get().await()
+                } catch (_: Throwable) {
+                    null
+                }
+
+                if (snap == null || !snap.exists()) {
+                    val payload = hashMapOf<String, Any>(
+                        "installId" to docId,
+                        "uid" to user.uid,
+                        "email" to email,
+                        "displayName" to safeName,
+                        "deviceModel" to deviceModel,
+                        "androidVersion" to androidVer,
+                        "appVersionName" to verName,
+                        "appVersionCode" to verCode,
+                        "lastSeenMs" to now,
+                        "firstSeenAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    docRef.set(payload).await()
+                } else {
+                    docRef.update(
+                        mapOf(
+                            "displayName" to safeName,
+                            "deviceModel" to deviceModel,
+                            "androidVersion" to androidVer,
+                            "appVersionName" to verName,
+                            "appVersionCode" to verCode,
+                            "lastSeenMs" to now,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+                AppSettingsStore.recordCheckin(appContext, now, sig)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.WRITE, COLLECTION)
+            }
+        }
+    }
+
+    /** Admin-only bounded one-time query to inspect all installed devices. */
+    fun loadInstalledDevices(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+    ) {
+        if (firestore == null || auth == null || auth.currentUser == null) {
+            _state.value = _state.value.copy(loading = false, error = "Pehle Google login karo.")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        scope.launch {
+            try {
+                val snap = firestore.collection(COLLECTION)
+                    .orderBy("lastSeenMs", Query.Direction.DESCENDING)
+                    .limit(MAX_ADMIN_LIST_LIMIT)
+                    .get()
+                    .await()
+                val list = snap.documents.mapNotNull { doc ->
+                    val id = doc.getString("installId")?.takeIf { it.isNotBlank() } ?: doc.id
+                    val uid = doc.getString("uid").orEmpty()
+                    val email = doc.getString("email").orEmpty()
+                    val name = doc.getString("displayName")?.takeIf { it.isNotBlank() } ?: "User"
+                    val model = doc.getString("deviceModel")?.takeIf { it.isNotBlank() } ?: "Android Device"
+                    val os = doc.getString("androidVersion")?.takeIf { it.isNotBlank() } ?: "Android"
+                    val verName = doc.getString("appVersionName")?.takeIf { it.isNotBlank() } ?: "?"
+                    val verCode = (doc.getLong("appVersionCode") ?: 0L).toInt()
+                    val lastSeen = doc.getLong("lastSeenMs") ?: 0L
+                    InstalledDeviceInfo(
+                        installId = id,
+                        uid = uid,
+                        email = email,
+                        displayName = name,
+                        deviceModel = model,
+                        androidVersion = os,
+                        appVersionName = verName,
+                        appVersionCode = verCode,
+                        lastSeenMs = lastSeen,
+                    )
+                }
+                _state.value = InstalledDevicesState(
+                    loading = false,
+                    devices = list,
+                    error = null,
+                    lastLoadedAtMs = System.currentTimeMillis(),
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.LIST, COLLECTION)
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = "Devices load nahi ho paye: ${t.message?.take(90) ?: "error"}",
+                )
+            }
+        }
+    }
+
+    /** Admin-only removal of an old/uninstalled device record. */
+    fun removeDeviceRecord(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        installId: String,
+    ) {
+        if (firestore == null || auth == null || installId.isBlank()) return
+        scope.launch {
+            try {
+                firestore.collection(COLLECTION).document(installId).delete().await()
+                _state.value = _state.value.copy(
+                    devices = _state.value.devices.filterNot { it.installId == installId },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.DELETE, "$COLLECTION/$installId")
+            }
+        }
+    }
+
+    private fun logFirestoreError(
+        auth: FirebaseAuth,
+        error: Throwable,
+        operationType: FirestoreOperationType,
+        path: String,
+    ) {
+        val user = auth.currentUser
+        val providers = JSONArray()
+        user?.providerData?.forEach { p ->
+            providers.put(
+                JSONObject().apply {
+                    put("providerId", p.providerId)
+                    put("email", p.email)
+                },
+            )
+        }
+        val errInfo = JSONObject().apply {
+            put("error", error.message ?: error.toString())
+            put("operationType", operationType.wire)
+            put("path", path)
+            put(
+                "authInfo",
+                JSONObject().apply {
+                    put("userId", user?.uid)
+                    put("email", user?.email)
+                    put("emailVerified", user?.isEmailVerified)
+                    put("isAnonymous", user?.isAnonymous)
+                    put("providerInfo", providers)
+                },
+            )
+        }
+        Log.e(TAG, "Firestore Error: $errInfo")
+    }
+
+    fun close() {
+        scope.cancel()
+    }
+}

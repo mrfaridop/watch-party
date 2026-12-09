@@ -225,6 +225,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
+                if (googleAccount.signedIn && googleAccount.uid.isNotBlank()) {
+                    vm.registerDeviceInstall()
+                }
+            }
+
             val aspectW = controller?.videoAspectNum ?: 16
             val aspectH = controller?.videoAspectDen ?: 9
             val onVideoScreen = screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1

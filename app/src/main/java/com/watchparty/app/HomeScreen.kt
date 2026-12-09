@@ -120,6 +120,7 @@ fun HomeScreen(
     val videoQueue by vm.videoQueue.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
     val updateState by vm.updateState.collectAsState()
+    val installedDevicesState by vm.installedDevicesState.collectAsState()
 
     val hasActiveMedia = activeRoom != null && (
         currentVideoId.isNotBlank() ||
@@ -285,12 +286,15 @@ fun HomeScreen(
     if (showUpdateDialog) {
         AppUpdateDialog(
             state = updateState,
+            devicesState = installedDevicesState,
             onDismiss = { showUpdateDialog = false },
             onCheckNow = {
                 vm.checkForUpdates(manual = true) { _, msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             },
+            onRefreshDevices = { vm.loadInstalledDevices() },
+            onRemoveDevice = { installId -> vm.removeInstalledDevice(installId) },
             onDownloadAndInstall = { rel ->
                 vm.startAppUpdateDownload(context, rel)
             },
@@ -663,11 +667,25 @@ private fun HomeUpdateBanner(
 private fun formatMb(bytes: Long): String =
     String.format(Locale.US, "%.1f MB", bytes.toDouble() / (1024.0 * 1024.0))
 
+private fun formatRelativeSeen(lastSeenMs: Long, nowMs: Long): String {
+    if (lastSeenMs <= 0L) return "Unknown"
+    val diffSec = ((nowMs - lastSeenMs).coerceAtLeast(0L)) / 1000L
+    return when {
+        diffSec < 90L -> "Just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "${diffSec / 3600L}h ago"
+        else -> "${diffSec / 86_400L}d ago"
+    }
+}
+
 @Composable
 private fun AppUpdateDialog(
     state: AppUpdateState,
+    devicesState: InstalledDevicesState,
     onDismiss: () -> Unit,
     onCheckNow: () -> Unit,
+    onRefreshDevices: () -> Unit,
+    onRemoveDevice: (String) -> Unit,
     onDownloadAndInstall: (AppReleaseInfo) -> Unit,
     onInstallReady: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -676,7 +694,13 @@ private fun AppUpdateDialog(
 ) {
     val context = LocalContext.current
     val release = state.latestRelease
+    var showDevicesPanel by remember { mutableStateOf(false) }
     var showAdminForm by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isAdmin) {
+        if (state.isAdmin && devicesState.lastLoadedAtMs == 0L && !devicesState.loading) {
+            onRefreshDevices()
+        }
+    }
     var draftBuild by remember(release, state.currentVersionCode) {
         mutableStateOf((maxOf(release?.versionCode ?: 0, state.currentVersionCode)).toString())
     }
@@ -902,6 +926,186 @@ private fun AppUpdateDialog(
                 }
 
                 if (state.isAdmin) {
+                    HorizontalDivider(color = Wa.DarkLine)
+
+                    // ---- Admin Installed Devices Tracker ----
+                    val nowTs = remember(devicesState.lastLoadedAtMs, devicesState.devices) {
+                        System.currentTimeMillis()
+                    }
+                    val totalDevices = devicesState.devices.size
+                    val active24h = devicesState.devices.count {
+                        it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 86_400_000L
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                showDevicesPanel = !showDevicesPanel
+                                if (showDevicesPanel && devicesState.lastLoadedAtMs == 0L && !devicesState.loading) {
+                                    onRefreshDevices()
+                                }
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Installed Devices (Admin)",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (devicesState.loading && devicesState.lastLoadedAtMs == 0L) {
+                                    "Counting installed phones…"
+                                } else {
+                                    "Total: $totalDevices · Active 24h: $active24h"
+                                },
+                                color = Wa.Green,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = if (showDevicesPanel) "Hide" else "View",
+                            color = Wa.Green,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    if (showDevicesPanel) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Wa.DarkCard)
+                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "$totalDevices device(s) registered",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !devicesState.loading) { onRefreshDevices() }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (devicesState.loading) {
+                                        CircularProgressIndicator(
+                                            color = Wa.Green,
+                                            strokeWidth = 1.8.dp,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                    }
+                                    Text(
+                                        text = if (devicesState.loading) "Refreshing…" else "Refresh",
+                                        color = Wa.Green,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+
+                            devicesState.error?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = Color(0xFFFFB4B4),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                )
+                            }
+
+                            if (!devicesState.loading && devicesState.devices.isEmpty() && devicesState.error == null) {
+                                Text(
+                                    text = "Abhi koi device register nahi hui (naye update ke baad jaise hi users app kholenge, yahan dikhenge).",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                )
+                            } else {
+                                devicesState.devices.forEach { dev ->
+                                    val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Wa.DarkHeader)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isRecent) Wa.Green else Wa.DarkMuted.copy(alpha = 0.5f)),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = dev.displayName,
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                Text(
+                                                    text = "v${dev.appVersionName}",
+                                                    color = Wa.Green,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                            Text(
+                                                text = "${dev.deviceModel} · ${dev.androidVersion}",
+                                                color = Wa.DarkText.copy(alpha = 0.85f),
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${dev.email} · ${formatRelativeSeen(dev.lastSeenMs, nowTs)}",
+                                                color = Wa.DarkMuted,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove device record",
+                                            tint = Wa.DarkMuted,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onRemoveDevice(dev.installId) }
+                                                .padding(3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = Wa.DarkLine)
                     Row(
                         modifier = Modifier
