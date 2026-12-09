@@ -1099,16 +1099,28 @@ object YoutubeResolver {
             } catch (_: Throwable) {}
         }
         val out = LinkedHashSet<String>()
-        opus251?.let { out.add(it) }
-        if (opus251 == null && bestOpusUrl != null && bestOpusBitrate >= 96_000L) {
-            out.add(bestOpusUrl)
+        if (preferOpusHigh) {
+            opus251?.let { out.add(it) }
+            if (opus251 == null && bestOpusUrl != null && bestOpusBitrate >= 96_000L) {
+                out.add(bestOpusUrl)
+            }
+            aac140?.let { out.add(it) }
+        } else {
+            aac140?.let { out.add(it) }
+            opus251?.let { out.add(it) }
+            if (opus251 == null && bestOpusUrl != null && bestOpusBitrate >= 96_000L) {
+                out.add(bestOpusUrl)
+            }
         }
-        aac140?.let { out.add(it) }
         if (bestAnyUrl != null && bestAnyBitrate > 0L) {
             out.add(bestAnyUrl)
         }
         return out.toList()
     }
+
+    /** Remote Admin feature flag: defaults to Opus High (48 kHz itag 251) priority. */
+    @Volatile
+    var preferOpusHigh: Boolean = true
 
     private fun parseHeight(label: String?): Int {
         if (label.isNullOrBlank()) return 0

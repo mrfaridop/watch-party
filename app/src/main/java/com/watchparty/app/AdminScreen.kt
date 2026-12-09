@@ -1,0 +1,1297 @@
+package com.watchparty.app
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private enum class DeviceFilter(val label: String) {
+    ALL("All"),
+    ACTIVE_24H("Active 24h"),
+    OUTDATED("Outdated"),
+    BLOCKED("Blocked"),
+    ADMINS("Admins"),
+}
+
+private fun formatAdminRelativeSeen(lastSeenMs: Long, nowMs: Long): String {
+    if (lastSeenMs <= 0L) return "Unknown"
+    val diffSec = ((nowMs - lastSeenMs).coerceAtLeast(0L)) / 1000L
+    return when {
+        diffSec < 90L -> "Just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "${diffSec / 3600L}h ago"
+        else -> "${diffSec / 86_400L}d ago"
+    }
+}
+
+@Composable
+fun AdminScreen(
+    vm: MainViewModel,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val updateState by vm.updateState.collectAsState()
+    val devicesState by vm.installedDevicesState.collectAsState()
+    val adminState by vm.adminControlState.collectAsState()
+    val googleAccount by vm.googleAccount.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(DeviceFilter.ALL) }
+    var blockTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
+    var blockReasonDraft by remember { mutableStateOf("Policy violation") }
+
+    BackHandler { onBack() }
+
+    LaunchedEffect(Unit) {
+        vm.refreshAllAdminData()
+    }
+
+    SystemBars(light = false, color = Wa.DarkBg)
+
+    val nowTs = remember(devicesState.lastLoadedAtMs, devicesState.devices) { System.currentTimeMillis() }
+    val blockedUids = remember(adminState.blockedUsers) { adminState.blockedUsers.map { it.uid }.toSet() }
+    val coAdminUids = remember(adminState.coAdmins) { adminState.coAdmins.map { it.uid }.toSet() }
+    val latestBuildCode = maxOf(updateState.currentVersionCode, updateState.latestRelease?.versionCode ?: 0)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Wa.DarkBg)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
+        // ---- Top Bar ----
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Wa.DarkHeader)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Wa.DarkCard)
+                    .hyperClickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Admin Dashboard",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = if (adminState.isPrimaryAdmin) {
+                        "Primary Owner · v${updateState.currentVersionName}"
+                    } else {
+                        "Co-Admin · v${updateState.currentVersionName}"
+                    },
+                    color = Wa.Green,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Wa.DarkCard)
+                    .hyperClickable(
+                        enabled = !devicesState.loading && !adminState.loadingAdminData,
+                        onClick = { vm.refreshAllAdminData() },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (devicesState.loading || adminState.loadingAdminData) {
+                    CircularProgressIndicator(
+                        color = Wa.Green,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Refresh",
+                        tint = Wa.Green,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+
+        // ---- Segmented Navigation Tabs ----
+        val tabs = listOf("Overview", "Devices", "Controls", "Updates")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Wa.DarkHeader)
+                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                val selected = selectedTab == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) Wa.Green else Wa.DarkCard)
+                        .hyperClickable(onClick = { selectedTab = idx }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) Color.White else Wa.DarkMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = Wa.DarkLine)
+
+        // ---- Tab Body ----
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (selectedTab) {
+                0 -> AdminOverviewTab(
+                    devices = devicesState.devices,
+                    nowTs = nowTs,
+                    latestBuildCode = latestBuildCode,
+                    blockedCount = adminState.blockedUsers.size,
+                    coAdminCount = adminState.coAdmins.size,
+                    settings = adminState.remoteSettings,
+                )
+
+                1 -> AdminDevicesTab(
+                    devicesState = devicesState,
+                    adminState = adminState,
+                    myUid = googleAccount.uid,
+                    nowTs = nowTs,
+                    latestBuildCode = latestBuildCode,
+                    blockedUids = blockedUids,
+                    coAdminUids = coAdminUids,
+                    searchQuery = searchQuery,
+                    onSearchChange = { searchQuery = it },
+                    activeFilter = activeFilter,
+                    onFilterChange = { activeFilter = it },
+                    onBlockClick = { dev ->
+                        blockTarget = dev
+                        blockReasonDraft = "Blocked by Admin"
+                    },
+                    onUnblockClick = { uid ->
+                        vm.unblockUser(uid) { err ->
+                            Toast.makeText(context, err ?: "User unblock ho gaya!", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onMakeCoAdmin = { dev ->
+                        vm.addCoAdmin(dev.uid, dev.email, dev.displayName) { err ->
+                            Toast.makeText(context, err ?: "${dev.displayName} ab Co-Admin hai!", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRemoveCoAdmin = { uid ->
+                        vm.removeCoAdmin(uid) { err ->
+                            Toast.makeText(context, err ?: "Co-Admin hata diya gaya.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDeleteDevice = { installId ->
+                        vm.removeInstalledDevice(installId)
+                    },
+                )
+
+                2 -> AdminControlsTab(
+                    currentSettings = adminState.remoteSettings,
+                    saving = adminState.savingSettings,
+                    currentBuildCode = updateState.currentVersionCode,
+                    onSave = { draft, regenBroadcast ->
+                        vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
+                            Toast.makeText(
+                                context,
+                                err ?: "Admin controls live save ho gaye!",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
+
+                3 -> AdminUpdatesTab(
+                    state = updateState,
+                    onPublish = { code, ver, apkUrl, pageUrl, notes ->
+                        vm.publishAppUpdate(code, ver, apkUrl, pageUrl, notes) { err ->
+                            Toast.makeText(
+                                context,
+                                err ?: "Update v$ver publish ho gaya!",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    // ---- Confirm Block Dialog ----
+    val target = blockTarget
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { blockTarget = null },
+            containerColor = Wa.DarkHeader,
+            titleContentColor = Color.White,
+            textContentColor = Wa.DarkText,
+            title = {
+                Text(
+                    text = "Block ${target.displayName}?",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${target.email}\nBlock karne par ye user rooms join ya message nahi kar payega.",
+                        color = Wa.DarkMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    WaTextField(
+                        value = blockReasonDraft,
+                        onValueChange = { blockReasonDraft = it.take(200) },
+                        placeholder = "Reason (optional)",
+                        dark = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val chosen = target
+                        blockTarget = null
+                        vm.blockUser(chosen.uid, chosen.email, chosen.displayName, blockReasonDraft) { err ->
+                            Toast.makeText(context, err ?: "${chosen.displayName} blocked!", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text("Block User", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { blockTarget = null }) {
+                    Text("Cancel", color = Wa.DarkMuted)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AdminOverviewTab(
+    devices: List<InstalledDeviceInfo>,
+    nowTs: Long,
+    latestBuildCode: Int,
+    blockedCount: Int,
+    coAdminCount: Int,
+    settings: AdminRemoteSettings,
+) {
+    val total = devices.size
+    val active24h = devices.count { it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 86_400_000L }
+    val active7d = devices.count { it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 7L * 86_400_000L }
+    val outdated = devices.count { it.appVersionCode < latestBuildCode }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        AdminStatCard("Total Devices", "$total", Wa.Green, Modifier.weight(1f))
+        AdminStatCard("Active 24h", "$active24h", Color(0xFF4FC3F7), Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        AdminStatCard("Active 7 Days", "$active7d", Color(0xFF81C784), Modifier.weight(1f))
+        AdminStatCard("Outdated Builds", "$outdated", if (outdated > 0) Color(0xFFFFB74D) else Wa.DarkMuted, Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        AdminStatCard("Blocked Users", "$blockedCount", if (blockedCount > 0) Color(0xFFFF6B6B) else Wa.DarkMuted, Modifier.weight(1f))
+        AdminStatCard("Co-Admins", "$coAdminCount", Color(0xFFBA68C8), Modifier.weight(1f))
+    }
+
+    // ---- Version Breakdown ----
+    AdminPanelCard(title = "Version Breakdown") {
+        if (devices.isEmpty()) {
+            Text(
+                text = "Abhi koi device data load nahi hua hai.",
+                color = Wa.DarkMuted,
+                fontSize = 12.sp,
+            )
+        } else {
+            val groups = devices
+                .groupBy { "v${it.appVersionName} (Build ${it.appVersionCode})" to it.appVersionCode }
+                .entries
+                .sortedByDescending { it.key.second }
+
+            groups.forEach { (key, list) ->
+                val ratio = (list.size.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val isLatest = key.second >= latestBuildCode
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = key.first,
+                            color = if (isLatest) Wa.Green else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${list.size} (${(ratio * 100).toInt()}%)",
+                            color = Wa.DarkMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        color = if (isLatest) Wa.Green else Color(0xFFFFB74D),
+                        trackColor = Wa.DarkLine,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Live App Controls Summary ----
+    AdminPanelCard(title = "Live App Status") {
+        StatusPillRow("Broadcast Banner", if (settings.broadcastEnabled) "ON" else "OFF", settings.broadcastEnabled)
+        StatusPillRow("Maintenance Mode", if (settings.maintenanceEnabled) "ACTIVE" else "OFF", settings.maintenanceEnabled, warn = true)
+        StatusPillRow(
+            "Force Update",
+            if (settings.minSupportedVersionCode > 0) "Min Build ${settings.minSupportedVersionCode}" else "OFF",
+            settings.minSupportedVersionCode > 0,
+            warn = true,
+        )
+        StatusPillRow("Audio Priority", if (settings.opusPriorityEnabled) "Opus 251 (48 kHz)" else "AAC 140", settings.opusPriorityEnabled)
+        StatusPillRow("Invite Alerts", if (settings.inviteNotificationsEnabled) "ON" else "OFF", settings.inviteNotificationsEnabled)
+        StatusPillRow("Max Queue Size", "${settings.maxQueueSize} videos", true)
+    }
+}
+
+@Composable
+private fun AdminDevicesTab(
+    devicesState: InstalledDevicesState,
+    adminState: AdminControlState,
+    myUid: String,
+    nowTs: Long,
+    latestBuildCode: Int,
+    blockedUids: Set<String>,
+    coAdminUids: Set<String>,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    activeFilter: DeviceFilter,
+    onFilterChange: (DeviceFilter) -> Unit,
+    onBlockClick: (InstalledDeviceInfo) -> Unit,
+    onUnblockClick: (String) -> Unit,
+    onMakeCoAdmin: (InstalledDeviceInfo) -> Unit,
+    onRemoveCoAdmin: (String) -> Unit,
+    onDeleteDevice: (String) -> Unit,
+) {
+    WaTextField(
+        value = searchQuery,
+        onValueChange = { onSearchChange(it.take(80)) },
+        placeholder = "Search name, Gmail, phone model…",
+        dark = true,
+        modifier = Modifier.fillMaxWidth(),
+        height = 44.dp,
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DeviceFilter.entries.forEach { f ->
+            val selected = activeFilter == f
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) Wa.Green else Wa.DarkCard)
+                    .border(1.dp, if (selected) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
+                    .hyperClickable(onClick = { onFilterChange(f) })
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = f.label,
+                    color = if (selected) Color.White else Wa.DarkMuted,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                )
+            }
+        }
+    }
+
+    devicesState.error?.let { err ->
+        Text(text = err, color = Color(0xFFFFB4B4), fontSize = 12.sp)
+    }
+
+    val query = searchQuery.trim().lowercase()
+    val filtered = remember(devicesState.devices, query, activeFilter, blockedUids, coAdminUids, latestBuildCode, nowTs) {
+        devicesState.devices.filter { dev ->
+            val matchesQuery = query.isBlank() ||
+                dev.displayName.lowercase().contains(query) ||
+                dev.email.lowercase().contains(query) ||
+                dev.deviceModel.lowercase().contains(query) ||
+                dev.appVersionName.lowercase().contains(query)
+            val matchesFilter = when (activeFilter) {
+                DeviceFilter.ALL -> true
+                DeviceFilter.ACTIVE_24H -> dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
+                DeviceFilter.OUTDATED -> dev.appVersionCode < latestBuildCode
+                DeviceFilter.BLOCKED -> dev.uid in blockedUids
+                DeviceFilter.ADMINS -> dev.email.lowercase() == "mrfaridop@gmail.com" || dev.uid in coAdminUids
+            }
+            matchesQuery && matchesFilter
+        }
+    }
+
+    Text(
+        text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)",
+        color = Wa.DarkMuted,
+        fontSize = 11.sp,
+    )
+
+    if (filtered.isEmpty()) {
+        AdminPanelCard(title = "No matching devices") {
+            Text(
+                text = "Filter ya search change karke dekho.",
+                color = Wa.DarkMuted,
+                fontSize = 12.sp,
+            )
+        }
+    } else {
+        filtered.forEach { dev ->
+            val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
+            val isBlocked = dev.uid in blockedUids
+            val isOwnerEmail = dev.email.lowercase() == "mrfaridop@gmail.com"
+            val isCoAdmin = dev.uid in coAdminUids
+            val isSelf = dev.uid == myUid
+            val isLatest = dev.appVersionCode >= latestBuildCode
+            val busy = adminState.actionBusyUid == dev.uid
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Wa.DarkCard)
+                    .border(
+                        1.dp,
+                        when {
+                            isBlocked -> Color(0xFFFF6B6B).copy(alpha = 0.55f)
+                            isOwnerEmail || isCoAdmin -> Wa.Green.copy(alpha = 0.45f)
+                            else -> Wa.DarkLine
+                        },
+                        RoundedCornerShape(14.dp),
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isBlocked -> Color(0xFFFF6B6B)
+                                    isRecent -> Wa.Green
+                                    else -> Wa.DarkMuted.copy(alpha = 0.5f)
+                                },
+                            ),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = dev.displayName,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "v${dev.appVersionName}",
+                        color = if (isLatest) Wa.Green else Color(0xFFFFB74D),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Remove record",
+                        tint = Wa.DarkMuted,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable { onDeleteDevice(dev.installId) }
+                            .padding(3.dp),
+                    )
+                }
+
+                Text(
+                    text = "${dev.deviceModel} · ${dev.androidVersion}",
+                    color = Wa.DarkText.copy(alpha = 0.88f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${dev.email} · ${formatAdminRelativeSeen(dev.lastSeenMs, nowTs)}",
+                    color = Wa.DarkMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                // Role / Action buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isOwnerEmail) {
+                        MiniBadge("Primary Owner", Wa.Green)
+                    } else {
+                        if (isCoAdmin) MiniBadge("Co-Admin", Color(0xFFBA68C8))
+                        if (isBlocked) MiniBadge("Blocked", Color(0xFFFF6B6B))
+
+                        Spacer(Modifier.weight(1f))
+
+                        if (!isSelf) {
+                            MiniActionButton(
+                                text = if (busy) "…" else if (isBlocked) "Unblock" else "Block",
+                                tint = if (isBlocked) Wa.Green else Color(0xFFFF6B6B),
+                                enabled = !busy,
+                                onClick = {
+                                    if (isBlocked) onUnblockClick(dev.uid) else onBlockClick(dev)
+                                },
+                            )
+                            if (adminState.isPrimaryAdmin) {
+                                MiniActionButton(
+                                    text = if (isCoAdmin) "Remove Admin" else "Make Admin",
+                                    tint = Color(0xFFBA68C8),
+                                    enabled = !busy,
+                                    onClick = {
+                                        if (isCoAdmin) onRemoveCoAdmin(dev.uid) else onMakeCoAdmin(dev)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Extra Blocked Users not currently in devices list ----
+    val deviceUids = remember(devicesState.devices) { devicesState.devices.map { it.uid }.toSet() }
+    val orphanBlocked = adminState.blockedUsers.filter { it.uid !in deviceUids }
+    if (orphanBlocked.isNotEmpty() && (activeFilter == DeviceFilter.ALL || activeFilter == DeviceFilter.BLOCKED)) {
+        AdminPanelCard(title = "Other Blocked Accounts (${orphanBlocked.size})") {
+            orphanBlocked.forEach { b ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(b.displayName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${b.email} · ${b.reason}", color = Wa.DarkMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    MiniActionButton(
+                        text = "Unblock",
+                        tint = Wa.Green,
+                        enabled = adminState.actionBusyUid != b.uid,
+                        onClick = { onUnblockClick(b.uid) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminControlsTab(
+    currentSettings: AdminRemoteSettings,
+    saving: Boolean,
+    currentBuildCode: Int,
+    onSave: (AdminRemoteSettings, Boolean) -> Unit,
+) {
+    var broadcastOn by remember(currentSettings) { mutableStateOf(currentSettings.broadcastEnabled) }
+    var broadcastTitle by remember(currentSettings) { mutableStateOf(currentSettings.broadcastTitle) }
+    var broadcastMsg by remember(currentSettings) { mutableStateOf(currentSettings.broadcastMessage) }
+    var maintenanceOn by remember(currentSettings) { mutableStateOf(currentSettings.maintenanceEnabled) }
+    var maintenanceMsg by remember(currentSettings) {
+        mutableStateOf(currentSettings.maintenanceMessage.ifBlank { "App maintenance chal raha hai, thodi der baad try karo." })
+    }
+    var forceUpdateOn by remember(currentSettings) { mutableStateOf(currentSettings.minSupportedVersionCode > 0) }
+    var minBuildText by remember(currentSettings, currentBuildCode) {
+        mutableStateOf(
+            if (currentSettings.minSupportedVersionCode > 0) {
+                currentSettings.minSupportedVersionCode.toString()
+            } else {
+                currentBuildCode.toString()
+            },
+        )
+    }
+    var opusOn by remember(currentSettings) { mutableStateOf(currentSettings.opusPriorityEnabled) }
+    var invitesOn by remember(currentSettings) { mutableStateOf(currentSettings.inviteNotificationsEnabled) }
+    var maxQueue by remember(currentSettings) { mutableIntStateOf(currentSettings.maxQueueSize.coerceIn(5, 50)) }
+
+    // ---- 1) Broadcast Banner ----
+    AdminPanelCard(title = "Global Broadcast Banner") {
+        AdminToggleRow(
+            title = "Show banner on Home screen",
+            subtitle = "Sabhi users ko Home screen par notice dikhega",
+            checked = broadcastOn,
+            onCheckedChange = { broadcastOn = it },
+        )
+        WaTextField(
+            value = broadcastTitle,
+            onValueChange = { broadcastTitle = it.take(80) },
+            placeholder = "Title (e.g. Naya Update Live!)",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+        )
+        WaTextField(
+            value = broadcastMsg,
+            onValueChange = { broadcastMsg = it.take(400) },
+            placeholder = "Announcement message likho…",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 48.dp,
+        )
+    }
+
+    // ---- 2) Maintenance Mode ----
+    AdminPanelCard(title = "Maintenance Mode") {
+        AdminToggleRow(
+            title = "Pause app for regular users",
+            subtitle = "Admins bypass kar sakte hain; baaki users ko notice dikhega",
+            checked = maintenanceOn,
+            onCheckedChange = { maintenanceOn = it },
+        )
+        WaTextField(
+            value = maintenanceMsg,
+            onValueChange = { maintenanceMsg = it.take(300) },
+            placeholder = "Maintenance message…",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+        )
+    }
+
+    // ---- 3) Force Update ----
+    AdminPanelCard(title = "Force Update Gate") {
+        AdminToggleRow(
+            title = "Require minimum build #",
+            subtitle = "Is build se purane users ko pehle update karna hoga",
+            checked = forceUpdateOn,
+            onCheckedChange = {
+                forceUpdateOn = it
+                if (it && (minBuildText.toIntOrNull() ?: 0) <= 0) {
+                    minBuildText = currentBuildCode.toString()
+                }
+            },
+        )
+        if (forceUpdateOn) {
+            WaTextField(
+                value = minBuildText,
+                onValueChange = { minBuildText = it.filter { c -> c.isDigit() }.take(7) },
+                placeholder = "Min Build # (e.g. $currentBuildCode)",
+                dark = true,
+                modifier = Modifier.fillMaxWidth(),
+                height = 44.dp,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        }
+    }
+
+    // ---- 4) Remote Feature Flags ----
+    AdminPanelCard(title = "Remote Feature Flags") {
+        AdminToggleRow(
+            title = "Opus High (48 kHz) Audio Priority",
+            subtitle = "ON: Opus 251 first · OFF: AAC 140 first",
+            checked = opusOn,
+            onCheckedChange = { opusOn = it },
+        )
+        HorizontalDivider(color = Wa.DarkLine)
+        AdminToggleRow(
+            title = "Room Join Invite Notifications",
+            subtitle = "Friends ko Join dabane par notification alert bhejo",
+            checked = invitesOn,
+            onCheckedChange = { invitesOn = it },
+        )
+        HorizontalDivider(color = Wa.DarkLine)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Max Shared Queue Size: $maxQueue videos",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(15, 30, 50).forEach { cap ->
+                    val chosen = maxQueue == cap
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (chosen) Wa.Green else Wa.DarkHeader)
+                            .border(1.dp, if (chosen) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
+                            .hyperClickable(onClick = { maxQueue = cap }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "$cap songs",
+                            color = if (chosen) Color.White else Wa.DarkMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    GradientButton(
+        text = if (saving) "Saving Controls…" else "Save All Controls Live",
+        enabled = !saving,
+        onClick = {
+            val broadcastChanged = broadcastOn && (
+                !currentSettings.broadcastEnabled ||
+                    broadcastTitle.trim() != currentSettings.broadcastTitle ||
+                    broadcastMsg.trim() != currentSettings.broadcastMessage
+                )
+            val parsedMinBuild = if (forceUpdateOn) {
+                (minBuildText.toIntOrNull() ?: currentBuildCode).coerceIn(1, 1_000_000)
+            } else {
+                0
+            }
+            val draft = AdminRemoteSettings(
+                broadcastEnabled = broadcastOn,
+                broadcastId = currentSettings.broadcastId,
+                broadcastTitle = broadcastTitle,
+                broadcastMessage = broadcastMsg,
+                maintenanceEnabled = maintenanceOn,
+                maintenanceMessage = maintenanceMsg,
+                minSupportedVersionCode = parsedMinBuild,
+                opusPriorityEnabled = opusOn,
+                inviteNotificationsEnabled = invitesOn,
+                maxQueueSize = maxQueue,
+            )
+            onSave(draft, broadcastChanged)
+        },
+        modifier = Modifier.fillMaxWidth(),
+        height = 46.dp,
+    )
+}
+
+@Composable
+private fun AdminUpdatesTab(
+    state: AppUpdateState,
+    onPublish: (Int, String, String, String, String) -> Unit,
+) {
+    val release = state.latestRelease
+    var draftBuild by remember(release, state.currentVersionCode) {
+        mutableStateOf((maxOf(release?.versionCode ?: 0, state.currentVersionCode)).toString())
+    }
+    var draftVer by remember(release, state.currentVersionName) {
+        mutableStateOf(release?.versionName?.ifBlank { state.currentVersionName } ?: state.currentVersionName)
+    }
+    var draftApkUrl by remember(release, state.defaultApkUrl) {
+        mutableStateOf(release?.apkUrl?.ifBlank { state.defaultApkUrl } ?: state.defaultApkUrl)
+    }
+    var draftPageUrl by remember(release, state.defaultDownloadPageUrl) {
+        mutableStateOf(release?.downloadPageUrl?.ifBlank { state.defaultDownloadPageUrl } ?: state.defaultDownloadPageUrl)
+    }
+    var draftNotes by remember(release, state.defaultReleaseNotes) {
+        mutableStateOf(release?.releaseNotes?.ifBlank { state.defaultReleaseNotes } ?: state.defaultReleaseNotes)
+    }
+
+    AdminPanelCard(title = "Publish APK Update to All Users") {
+        Text(
+            text = "Current phone build: v${state.currentVersionName} (Build ${state.currentVersionCode})",
+            color = Wa.Green,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WaTextField(
+                value = draftVer,
+                onValueChange = { draftVer = it.take(32) },
+                placeholder = "0.3.51",
+                dark = true,
+                modifier = Modifier.weight(1f),
+                height = 44.dp,
+            )
+            WaTextField(
+                value = draftBuild,
+                onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
+                placeholder = "Build #",
+                dark = true,
+                modifier = Modifier.width(104.dp),
+                height = 44.dp,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        }
+        WaTextField(
+            value = draftApkUrl,
+            onValueChange = { draftApkUrl = it.take(512) },
+            placeholder = "https://.../WatchParty.apk",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        WaTextField(
+            value = draftPageUrl,
+            onValueChange = { draftPageUrl = it.take(512) },
+            placeholder = "Download page URL (optional)",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        WaTextField(
+            value = draftNotes,
+            onValueChange = { draftNotes = it.take(600) },
+            placeholder = "Release notes…",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 48.dp,
+        )
+        GradientButton(
+            text = if (state.publishing) "Publishing…" else "Publish Update Now",
+            enabled = !state.publishing,
+            onClick = {
+                onPublish(
+                    draftBuild.toIntOrNull() ?: 0,
+                    draftVer,
+                    draftApkUrl,
+                    draftPageUrl,
+                    draftNotes,
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+        )
+    }
+}
+
+@Composable
+private fun AdminStatCard(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Wa.DarkCard)
+            .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = value,
+            color = accent,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.ExtraBold,
+        )
+        Text(
+            text = label,
+            color = Wa.DarkMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AdminPanelCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Wa.DarkCard)
+            .border(1.dp, Wa.DarkLine, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        content()
+    }
+}
+
+@Composable
+private fun StatusPillRow(
+    label: String,
+    value: String,
+    active: Boolean,
+    warn: Boolean = false,
+) {
+    val pillColor = when {
+        active && warn -> Color(0xFFFFB74D)
+        active -> Wa.Green
+        else -> Wa.DarkMuted
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, color = Wa.DarkMuted, fontSize = 12.sp)
+        Text(
+            text = value,
+            color = pillColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun AdminToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = subtitle, color = Wa.DarkMuted, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Wa.Green,
+                uncheckedThumbColor = Wa.DarkMuted,
+                uncheckedTrackColor = Wa.DarkHeader,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun MiniBadge(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.18f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun MiniActionButton(
+    text: String,
+    tint: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(tint.copy(alpha = 0.16f))
+            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .hyperClickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = text,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+// ---- Full-Screen Policy Gates (Blocked / Maintenance / Force Update) ----
+
+@Composable
+fun AccountBlockedScreen(
+    blockInfo: BlockedUserInfo,
+    onSignOut: () -> Unit,
+) {
+    SystemBars(light = false, color = Wa.DarkBg)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Wa.DarkBg)
+            .statusBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Wa.DarkCard)
+                .border(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Account Restricted", color = Color(0xFFFF6B6B), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = blockInfo.reason.ifBlank { "Aapka account Admin dwara restrict kiya gaya hai." },
+                color = Wa.DarkText,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center,
+            )
+            Text(text = blockInfo.email, color = Wa.DarkMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            GradientButton(
+                text = "Sign Out",
+                enabled = true,
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth(),
+                height = 44.dp,
+            )
+        }
+    }
+}
+
+@Composable
+fun MaintenanceGateScreen(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    SystemBars(light = false, color = Wa.DarkBg)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Wa.DarkBg)
+            .statusBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Wa.DarkCard)
+                .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Maintenance Mode", color = Color(0xFFFFB74D), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = message.ifBlank { "Watch Party abhi maintenance me hai. Thodi der baad dobara try karo." },
+                color = Wa.DarkText,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
+            GradientButton(
+                text = "Check Again",
+                enabled = true,
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+                height = 44.dp,
+            )
+        }
+    }
+}
+
+@Composable
+fun ForceUpdateGateScreen(
+    minBuild: Int,
+    updateState: AppUpdateState,
+    onDownload: (AppReleaseInfo) -> Unit,
+    onInstallReady: () -> Unit,
+    onOpenBrowser: (AppReleaseInfo) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    SystemBars(light = false, color = Wa.DarkBg)
+    val release = updateState.latestRelease
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Wa.DarkBg)
+            .statusBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Wa.DarkCard)
+                .border(1.dp, Wa.Green.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Update Required", color = Wa.Green, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Aapka version (v${updateState.currentVersionName}, Build ${updateState.currentVersionCode}) purana hai. Continue karne ke liye Build $minBuild ya naya version install karo.",
+                color = Wa.DarkText,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                textAlign = TextAlign.Center,
+            )
+            if (updateState.downloading) {
+                LinearProgressIndicator(
+                    progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
+                    color = Wa.Green,
+                    trackColor = Wa.DarkLine,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                )
+            }
+            updateState.error?.let { err ->
+                Text(text = err, color = Color(0xFFFFB4B4), fontSize = 12.sp, textAlign = TextAlign.Center)
+            }
+            when {
+                !updateState.downloadedApkPath.isNullOrBlank() -> {
+                    GradientButton(
+                        text = "Install Update",
+                        enabled = true,
+                        onClick = onInstallReady,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                    )
+                }
+                release != null -> {
+                    GradientButton(
+                        text = if (updateState.downloading) "Downloading…" else "Download v${release.versionName}",
+                        enabled = !updateState.downloading,
+                        onClick = { onDownload(release) },
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                    )
+                    TextButton(onClick = { onOpenBrowser(release) }) {
+                        Text("Open Download Page", color = Wa.Green, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                else -> {
+                    GradientButton(
+                        text = "Check Latest Release",
+                        enabled = true,
+                        onClick = onRefresh,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                    )
+                }
+            }
+        }
+    }
+}

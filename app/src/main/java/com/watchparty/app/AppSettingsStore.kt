@@ -42,6 +42,7 @@ object AppSettingsStore {
     private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
     private val KEY_LAST_CHECKIN_MS = longPreferencesKey("device_last_checkin_ms")
     private val KEY_LAST_CHECKIN_SIG = stringPreferencesKey("device_last_checkin_sig")
+    private val KEY_DISMISSED_BROADCAST_ID = stringPreferencesKey("dismissed_broadcast_id")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -53,6 +54,9 @@ object AppSettingsStore {
 
     private val _preferredQuality = MutableStateFlow(0)
     val preferredQualityFlow: StateFlow<Int> = _preferredQuality.asStateFlow()
+
+    private val _dismissedBroadcastId = MutableStateFlow("")
+    val dismissedBroadcastIdFlow: StateFlow<String> = _dismissedBroadcastId.asStateFlow()
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -68,6 +72,7 @@ object AppSettingsStore {
                     .collect { prefs ->
                         _savedName.value = prefs[KEY_NAME].orEmpty()
                         _preferredQuality.value = (prefs[KEY_PREFERRED_QUALITY] ?: 0).coerceAtLeast(0)
+                        _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
                     }
             }
         }
@@ -155,6 +160,20 @@ object AppSettingsStore {
                 prefs[KEY_LAST_CHECKIN_SIG] = signature
             }
         } catch (_: Throwable) {
+        }
+    }
+
+    fun setDismissedBroadcastId(context: Context, broadcastId: String) {
+        init(context)
+        _dismissedBroadcastId.value = broadcastId
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_DISMISSED_BROADCAST_ID] = broadcastId
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 }

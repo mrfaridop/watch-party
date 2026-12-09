@@ -19,6 +19,7 @@ import java.util.UUID
 
 sealed interface Screen {
     object Home : Screen
+    object Admin : Screen
     data class Room(val code: String, val name: String, val title: String = "Watch Party") : Screen
 }
 
@@ -84,6 +85,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val deviceTracker = DeviceInstallTracker(app.applicationContext)
     val installedDevicesState: StateFlow<InstalledDevicesState> = deviceTracker.state
+
+    private val adminControls = AdminControlManager()
+    val adminControlState: StateFlow<AdminControlState> = adminControls.state
+    val dismissedBroadcastId: StateFlow<String> = AppSettingsStore.dismissedBroadcastIdFlow
 
     private var client: RoomClient? = null
     private var nameSyncJob: Job? = null
@@ -269,9 +274,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOutGoogle(activity: Activity? = null) {
+        adminControls.clearSession()
+        googleSync.inviteNotificationsEnabled = true
         if (_activeRoom.value != null || client != null) {
             leaveRoom(onCleanupDone = { googleSync.signOut(activity) })
         } else {
+            _screen.value = Screen.Home
             googleSync.signOut(activity)
         }
     }
@@ -365,6 +373,109 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             firestore = googleSync.firestore,
             auth = googleSync.firebaseAuth,
             installId = installId,
+        )
+    }
+
+    fun openAdminDashboard() {
+        if (updateState.value.isAdmin) {
+            _screen.value = Screen.Admin
+        }
+    }
+
+    fun closeAdminDashboard() {
+        if (_screen.value is Screen.Admin) {
+            _screen.value = Screen.Home
+        }
+    }
+
+    fun refreshAppPolicy() {
+        adminControls.refreshAppPolicy(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            onInviteFlag = { enabled -> googleSync.inviteNotificationsEnabled = enabled },
+        )
+    }
+
+    fun refreshAllAdminData() {
+        refreshAppPolicy()
+        checkForUpdates(manual = false)
+        loadInstalledDevices()
+        adminControls.loadAdminLists(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+        )
+    }
+
+    fun dismissBroadcast(broadcastId: String) {
+        if (broadcastId.isNotBlank()) {
+            AppSettingsStore.setDismissedBroadcastId(appContext, broadcastId)
+        }
+    }
+
+    fun saveAdminRemoteSettings(
+        draft: AdminRemoteSettings,
+        regenerateBroadcastId: Boolean,
+        onDone: (String?) -> Unit = {},
+    ) {
+        adminControls.saveRemoteSettings(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            draft = draft,
+            regenerateBroadcastId = regenerateBroadcastId,
+            onInviteFlag = { enabled -> googleSync.inviteNotificationsEnabled = enabled },
+            onDone = onDone,
+        )
+    }
+
+    fun blockUser(
+        uid: String,
+        email: String,
+        displayName: String,
+        reason: String,
+        onDone: (String?) -> Unit = {},
+    ) {
+        adminControls.blockUser(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            uid = uid,
+            email = email,
+            displayName = displayName,
+            reason = reason,
+            onDone = onDone,
+        )
+    }
+
+    fun unblockUser(uid: String, onDone: (String?) -> Unit = {}) {
+        adminControls.unblockUser(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            uid = uid,
+            onDone = onDone,
+        )
+    }
+
+    fun addCoAdmin(
+        uid: String,
+        email: String,
+        displayName: String,
+        onDone: (String?) -> Unit = {},
+    ) {
+        adminControls.addCoAdmin(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            uid = uid,
+            email = email,
+            displayName = displayName,
+            onDone = onDone,
+        )
+    }
+
+    fun removeCoAdmin(uid: String, onDone: (String?) -> Unit = {}) {
+        adminControls.removeCoAdmin(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            uid = uid,
+            onDone = onDone,
         )
     }
 
@@ -587,9 +698,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendLoad(videoId)
     }
 
+    private fun effectiveQueueCap(): Int =
+        adminControls.state.value.remoteSettings.maxQueueSize.coerceIn(5, 50)
+
     fun addToQueue(videoId: String) {
         if (videoId.isBlank()) return
-        val updated = (_videoQueue.value + videoId).distinct().take(50)
+        val updated = (_videoQueue.value + videoId).distinct().take(effectiveQueueCap())
         _videoQueue.value = updated
         resolveVideoTitle(videoId)
         client?.sendQueue(updated)
@@ -600,7 +714,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val valid = videoIds.filter { it.length == 11 && it != current }
         if (valid.isEmpty()) return
         val merged = if (replaceExisting) valid else (_videoQueue.value + valid)
-        val updated = merged.distinct().take(50)
+        val updated = merged.distinct().take(effectiveQueueCap())
         _videoQueue.value = updated
         updated.take(12).forEach { resolveVideoTitle(it) }
         client?.sendQueue(updated)
@@ -778,6 +892,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playlistLoadJob?.cancel()
         playlistQueueJob?.cancel()
         stopClient()
+        adminControls.close()
         deviceTracker.close()
         updateManager.close()
         googleSync.close()

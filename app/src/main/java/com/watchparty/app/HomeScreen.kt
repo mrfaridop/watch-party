@@ -121,6 +121,8 @@ fun HomeScreen(
     val videoTitles by vm.videoTitles.collectAsState()
     val updateState by vm.updateState.collectAsState()
     val installedDevicesState by vm.installedDevicesState.collectAsState()
+    val adminControlState by vm.adminControlState.collectAsState()
+    val dismissedBroadcastId by vm.dismissedBroadcastId.collectAsState()
 
     val hasActiveMedia = activeRoom != null && (
         currentVideoId.isNotBlank() ||
@@ -187,6 +189,8 @@ fun HomeScreen(
                 currentVersionName = updateState.currentVersionName,
                 updateAvailable = updateState.updateAvailable,
                 checkingUpdate = updateState.checking,
+                isAdmin = updateState.isAdmin,
+                onAdminClick = { vm.openAdminDashboard() },
                 onUpdateIconClick = {
                     if (updateState.updateAvailable || updateState.isAdmin) {
                         vm.clearUpdateMessages()
@@ -202,6 +206,27 @@ fun HomeScreen(
                     }
                 },
             )
+
+            val remoteBroadcast = adminControlState.remoteSettings
+            val showBroadcast = remoteBroadcast.broadcastEnabled &&
+                remoteBroadcast.broadcastMessage.isNotBlank() &&
+                (remoteBroadcast.broadcastId.isBlank() || dismissedBroadcastId != remoteBroadcast.broadcastId)
+            AnimatedVisibility(
+                visible = showBroadcast,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column {
+                    HomeBroadcastBanner(
+                        title = remoteBroadcast.broadcastTitle.ifBlank { "Announcement" },
+                        message = remoteBroadcast.broadcastMessage,
+                        onDismiss = {
+                            vm.dismissBroadcast(remoteBroadcast.broadcastId.ifBlank { "default" })
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
 
             AnimatedVisibility(
                 visible = updateState.updateAvailable && updateState.latestRelease != null,
@@ -295,6 +320,10 @@ fun HomeScreen(
             },
             onRefreshDevices = { vm.loadInstalledDevices() },
             onRemoveDevice = { installId -> vm.removeInstalledDevice(installId) },
+            onOpenFullAdmin = {
+                showUpdateDialog = false
+                vm.openAdminDashboard()
+            },
             onDownloadAndInstall = { rel ->
                 vm.startAppUpdateDownload(context, rel)
             },
@@ -468,6 +497,8 @@ private fun HomeHeader(
     currentVersionName: String,
     updateAvailable: Boolean,
     checkingUpdate: Boolean,
+    isAdmin: Boolean,
+    onAdminClick: () -> Unit,
     onUpdateIconClick: () -> Unit,
 ) {
     Row(
@@ -498,6 +529,25 @@ private fun HomeHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (isAdmin) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Wa.Green.copy(alpha = 0.14f))
+                    .border(1.dp, Wa.Green.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .hyperClickable(pressedScale = 0.94f, onClick = onAdminClick)
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Admin",
+                    color = Wa.GreenDark,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
         }
         Box(
             modifier = Modifier
@@ -679,6 +729,60 @@ private fun formatRelativeSeen(lastSeenMs: Long, nowMs: Long): String {
 }
 
 @Composable
+private fun HomeBroadcastBanner(
+    title: String,
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .background(Color(0xFFE7F7F2))
+            .border(1.dp, Wa.Green.copy(alpha = 0.35f), shape)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(Wa.Green),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Wa.GreenDark,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = message,
+                color = Wa.Ink,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Filled.Close,
+            contentDescription = "Dismiss announcement",
+            tint = Wa.Muted,
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDismiss)
+                .padding(3.dp),
+        )
+    }
+}
+
+@Composable
 private fun AppUpdateDialog(
     state: AppUpdateState,
     devicesState: InstalledDevicesState,
@@ -686,6 +790,7 @@ private fun AppUpdateDialog(
     onCheckNow: () -> Unit,
     onRefreshDevices: () -> Unit,
     onRemoveDevice: (String) -> Unit,
+    onOpenFullAdmin: () -> Unit,
     onDownloadAndInstall: (AppReleaseInfo) -> Unit,
     onInstallReady: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -926,6 +1031,14 @@ private fun AppUpdateDialog(
                 }
 
                 if (state.isAdmin) {
+                    HorizontalDivider(color = Wa.DarkLine)
+                    GradientButton(
+                        text = "Open Full Admin Dashboard",
+                        enabled = true,
+                        onClick = onOpenFullAdmin,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 40.dp,
+                    )
                     HorizontalDivider(color = Wa.DarkLine)
 
                     // ---- Admin Installed Devices Tracker ----

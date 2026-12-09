@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.50';
-const BUILD_NUM = 64;
-const RELEASE_NOTES = 'Admin Installed Devices Tracker: tracks unique signed-in devices (model, Android OS, app version, last active) with Admin-only total count & live list inside the Bell panel.';
+const VERSION = '0.3.51';
+const BUILD_NUM = 65;
+const RELEASE_NOTES = 'Full-screen Admin Dashboard with Overview & Version Breakdown, Device Search/Filters, User Block/Unblock, Co-Admin management, Global Broadcast Banner, Maintenance Mode, Force Update gate, and Remote Feature Flags.';
 
 function fileSizeBytes(filePath) {
   try {

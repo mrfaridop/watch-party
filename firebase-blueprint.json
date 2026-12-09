@@ -426,7 +426,7 @@
     },
     "AdminRole": {
       "title": "AdminRole",
-      "description": "Server-provisioned admin marker document keyed by Firebase Auth UID.",
+      "description": "Co-admin marker document keyed by Firebase Auth UID.",
       "type": "object",
       "properties": {
         "uid": {
@@ -434,9 +434,139 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
         }
       },
       "required": ["uid"]
+    },
+    "AdminSettings": {
+      "title": "AdminSettings",
+      "description": "Global admin-controlled broadcast banner, maintenance mode, force update threshold, and remote feature flags.",
+      "type": "object",
+      "properties": {
+        "broadcastEnabled": {
+          "type": "boolean"
+        },
+        "broadcastId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "broadcastTitle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "broadcastMessage": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "maintenanceEnabled": {
+          "type": "boolean"
+        },
+        "maintenanceMessage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "minSupportedVersionCode": {
+          "type": "integer",
+          "description": "0 disables force update; positive values require users on older builds to update."
+        },
+        "opusPriorityEnabled": {
+          "type": "boolean"
+        },
+        "inviteNotificationsEnabled": {
+          "type": "boolean"
+        },
+        "maxQueueSize": {
+          "type": "integer",
+          "description": "Maximum shared room queue size between 5 and 50."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "broadcastEnabled",
+        "broadcastId",
+        "broadcastTitle",
+        "broadcastMessage",
+        "maintenanceEnabled",
+        "maintenanceMessage",
+        "minSupportedVersionCode",
+        "opusPriorityEnabled",
+        "inviteNotificationsEnabled",
+        "maxQueueSize",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Admin-managed user block entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "blockedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "reason", "blockedByUid", "createdAt"]
     },
     "DeviceInstall": {
       "title": "DeviceInstall",
@@ -565,13 +695,19 @@
       "schema": {
         "$ref": "#/entities/AppRelease"
       },
-      "description": "Read-only app release metadata document (configId == 'latestRelease') for in-app update alerts, writable only by verified admins."
+      "description": "Global read-only app configuration documents ('latestRelease' for AppRelease, 'adminSettings' for AdminSettings), writable only by verified admins."
     },
     "/admins/{adminUid}": {
       "schema": {
         "$ref": "#/entities/AdminRole"
       },
-      "description": "Read-own-only admin lookup collection."
+      "description": "Co-admin lookup collection managed exclusively by the primary owner."
+    },
+    "/blockedUsers/{blockedUid}": {
+      "schema": {
+        "$ref": "#/entities/BlockedUser"
+      },
+      "description": "Admin-managed user blocklist enforced in security rules and client UI."
     },
     "/deviceInstalls/{installId}": {
       "schema": {

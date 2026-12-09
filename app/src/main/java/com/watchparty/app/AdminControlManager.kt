@@ -1,0 +1,490 @@
+package com.watchparty.app
+
+import android.util.Log
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+data class AdminRemoteSettings(
+    val broadcastEnabled: Boolean = false,
+    val broadcastId: String = "",
+    val broadcastTitle: String = "",
+    val broadcastMessage: String = "",
+    val maintenanceEnabled: Boolean = false,
+    val maintenanceMessage: String = "",
+    val minSupportedVersionCode: Int = 0,
+    val opusPriorityEnabled: Boolean = true,
+    val inviteNotificationsEnabled: Boolean = true,
+    val maxQueueSize: Int = 50,
+)
+
+data class BlockedUserInfo(
+    val uid: String,
+    val email: String,
+    val displayName: String,
+    val reason: String,
+)
+
+data class CoAdminInfo(
+    val uid: String,
+    val email: String,
+    val displayName: String,
+)
+
+data class AdminControlState(
+    val remoteSettings: AdminRemoteSettings = AdminRemoteSettings(),
+    val myBlockInfo: BlockedUserInfo? = null,
+    val isPrimaryAdmin: Boolean = false,
+    val blockedUsers: List<BlockedUserInfo> = emptyList(),
+    val coAdmins: List<CoAdminInfo> = emptyList(),
+    val loadingAdminData: Boolean = false,
+    val savingSettings: Boolean = false,
+    val actionBusyUid: String? = null,
+    val error: String? = null,
+)
+
+class AdminControlManager {
+
+    companion object {
+        private const val TAG = "WatchPartyAdminCtrl"
+        private const val PRIMARY_ADMIN_EMAIL = "mrfaridop@gmail.com"
+        private const val CONFIG_COL = "appConfig"
+        private const val SETTINGS_DOC = "adminSettings"
+        private const val BLOCKED_COL = "blockedUsers"
+        private const val ADMINS_COL = "admins"
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(AdminControlState())
+    val state: StateFlow<AdminControlState> = _state.asStateFlow()
+
+    private fun applyRuntimeFlags(settings: AdminRemoteSettings) {
+        YoutubeResolver.preferOpusHigh = settings.opusPriorityEnabled
+    }
+
+    fun clearSession() {
+        _state.value = AdminControlState()
+        YoutubeResolver.preferOpusHigh = true
+    }
+
+    /**
+     * Loads global adminSettings and current user's block status once on launch/sign-in.
+     * Costs only 1–2 Firestore reads per session.
+     */
+    fun refreshAppPolicy(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        onInviteFlag: (Boolean) -> Unit = {},
+    ) {
+        val user = auth?.currentUser
+        if (firestore == null || auth == null || user == null) {
+            clearSession()
+            onInviteFlag(true)
+            return
+        }
+        val myEmail = user.email?.trim()?.lowercase().orEmpty()
+        val primary = myEmail == PRIMARY_ADMIN_EMAIL
+        _state.value = _state.value.copy(isPrimaryAdmin = primary)
+
+        scope.launch {
+            var loadedSettings = _state.value.remoteSettings
+            var blockInfo: BlockedUserInfo? = null
+
+            // 1) Load global adminSettings
+            try {
+                val snap = firestore.collection(CONFIG_COL).document(SETTINGS_DOC).get().await()
+                if (snap.exists()) {
+                    loadedSettings = AdminRemoteSettings(
+                        broadcastEnabled = snap.getBoolean("broadcastEnabled") ?: false,
+                        broadcastId = snap.getString("broadcastId").orEmpty().trim(),
+                        broadcastTitle = snap.getString("broadcastTitle").orEmpty().trim(),
+                        broadcastMessage = snap.getString("broadcastMessage").orEmpty().trim(),
+                        maintenanceEnabled = snap.getBoolean("maintenanceEnabled") ?: false,
+                        maintenanceMessage = snap.getString("maintenanceMessage").orEmpty().trim(),
+                        minSupportedVersionCode = (snap.getLong("minSupportedVersionCode") ?: 0L)
+                            .toInt()
+                            .coerceIn(0, 1_000_000),
+                        opusPriorityEnabled = snap.getBoolean("opusPriorityEnabled") ?: true,
+                        inviteNotificationsEnabled = snap.getBoolean("inviteNotificationsEnabled") ?: true,
+                        maxQueueSize = (snap.getLong("maxQueueSize") ?: 50L).toInt().coerceIn(5, 50),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.GET, "$CONFIG_COL/$SETTINGS_DOC")
+            }
+
+            // 2) Check whether this user is blocked (primary owner is never blocked)
+            if (!primary && user.uid.isNotBlank()) {
+                try {
+                    val bSnap = firestore.collection(BLOCKED_COL).document(user.uid).get().await()
+                    if (bSnap.exists()) {
+                        blockInfo = BlockedUserInfo(
+                            uid = bSnap.getString("uid").orEmpty().ifBlank { user.uid },
+                            email = bSnap.getString("email").orEmpty().ifBlank { myEmail },
+                            displayName = bSnap.getString("displayName").orEmpty().ifBlank { "User" },
+                            reason = bSnap.getString("reason").orEmpty().trim(),
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Missing doc or offline -> treat as not blocked.
+                }
+            }
+
+            applyRuntimeFlags(loadedSettings)
+            onInviteFlag(loadedSettings.inviteNotificationsEnabled)
+            _state.value = _state.value.copy(
+                remoteSettings = loadedSettings,
+                myBlockInfo = blockInfo,
+                isPrimaryAdmin = primary,
+            )
+        }
+    }
+
+    /** Admin-only bounded one-time fetch of blocked users and co-admins. */
+    fun loadAdminLists(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+    ) {
+        val user = auth?.currentUser
+        if (firestore == null || auth == null || user == null) return
+        val primary = user.email?.trim()?.lowercase() == PRIMARY_ADMIN_EMAIL
+        _state.value = _state.value.copy(loadingAdminData = true, error = null, isPrimaryAdmin = primary)
+
+        scope.launch {
+            var blocked = _state.value.blockedUsers
+            var admins = _state.value.coAdmins
+            var firstErr: String? = null
+
+            try {
+                val bSnap = firestore.collection(BLOCKED_COL).limit(100).get().await()
+                blocked = bSnap.documents.mapNotNull { doc ->
+                    val uid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
+                    val email = doc.getString("email").orEmpty()
+                    val name = doc.getString("displayName")?.takeIf { it.isNotBlank() } ?: "User"
+                    val reason = doc.getString("reason").orEmpty()
+                    BlockedUserInfo(uid = uid, email = email, displayName = name, reason = reason)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.LIST, BLOCKED_COL)
+                firstErr = t.message?.take(90)
+            }
+
+            if (primary) {
+                try {
+                    val aSnap = firestore.collection(ADMINS_COL).limit(50).get().await()
+                    admins = aSnap.documents.mapNotNull { doc ->
+                        val uid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
+                        val email = doc.getString("email").orEmpty()
+                        val name = doc.getString("displayName")?.takeIf { it.isNotBlank() } ?: email.substringBefore("@").ifBlank { "Admin" }
+                        CoAdminInfo(uid = uid, email = email, displayName = name)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    logFirestoreError(auth, t, FirestoreOperationType.LIST, ADMINS_COL)
+                    if (firstErr == null) firstErr = t.message?.take(90)
+                }
+            }
+
+            _state.value = _state.value.copy(
+                blockedUsers = blocked,
+                coAdmins = admins,
+                loadingAdminData = false,
+                error = firstErr,
+            )
+        }
+    }
+
+    fun saveRemoteSettings(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        draft: AdminRemoteSettings,
+        regenerateBroadcastId: Boolean,
+        onInviteFlag: (Boolean) -> Unit = {},
+        onDone: (String?) -> Unit = {},
+    ) {
+        val user = auth?.currentUser
+        if (firestore == null || auth == null || user == null) {
+            onDone("Pehle Google login karo.")
+            return
+        }
+        val cleanTitle = draft.broadcastTitle.trim().take(80)
+        val cleanMsg = draft.broadcastMessage.trim().take(400)
+        val cleanMaint = draft.maintenanceMessage.trim().take(300)
+        val cleanMinBuild = draft.minSupportedVersionCode.coerceIn(0, 1_000_000)
+        val cleanQueue = draft.maxQueueSize.coerceIn(5, 50)
+        val nextBroadcastId = when {
+            !draft.broadcastEnabled -> draft.broadcastId.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
+            regenerateBroadcastId || draft.broadcastId.isBlank() ->
+                "bc-${System.currentTimeMillis()}-${UUID.randomUUID().toString().replace("-", "").take(6)}"
+            else -> draft.broadcastId.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
+        }
+
+        val normalized = draft.copy(
+            broadcastId = nextBroadcastId,
+            broadcastTitle = cleanTitle,
+            broadcastMessage = cleanMsg,
+            maintenanceMessage = cleanMaint,
+            minSupportedVersionCode = cleanMinBuild,
+            maxQueueSize = cleanQueue,
+        )
+
+        _state.value = _state.value.copy(savingSettings = true, error = null)
+        scope.launch {
+            val path = "$CONFIG_COL/$SETTINGS_DOC"
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "broadcastEnabled" to normalized.broadcastEnabled,
+                    "broadcastId" to normalized.broadcastId,
+                    "broadcastTitle" to normalized.broadcastTitle,
+                    "broadcastMessage" to normalized.broadcastMessage,
+                    "maintenanceEnabled" to normalized.maintenanceEnabled,
+                    "maintenanceMessage" to normalized.maintenanceMessage,
+                    "minSupportedVersionCode" to normalized.minSupportedVersionCode,
+                    "opusPriorityEnabled" to normalized.opusPriorityEnabled,
+                    "inviteNotificationsEnabled" to normalized.inviteNotificationsEnabled,
+                    "maxQueueSize" to normalized.maxQueueSize,
+                    "updatedByUid" to user.uid,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                firestore.collection(CONFIG_COL).document(SETTINGS_DOC).set(payload).await()
+                applyRuntimeFlags(normalized)
+                onInviteFlag(normalized.inviteNotificationsEnabled)
+                _state.value = _state.value.copy(
+                    remoteSettings = normalized,
+                    savingSettings = false,
+                    error = null,
+                )
+                withContext(Dispatchers.Main) { onDone(null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.WRITE, path)
+                _state.value = _state.value.copy(savingSettings = false)
+                withContext(Dispatchers.Main) {
+                    onDone("Settings save nahi hui: ${t.message?.take(90) ?: "permission error"}")
+                }
+            }
+        }
+    }
+
+    fun blockUser(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        uid: String,
+        email: String,
+        displayName: String,
+        reason: String,
+        onDone: (String?) -> Unit = {},
+    ) {
+        val actor = auth?.currentUser
+        val cleanUid = uid.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) {
+            onDone("Invalid user.")
+            return
+        }
+        if (cleanUid == actor.uid || cleanEmail == PRIMARY_ADMIN_EMAIL) {
+            onDone("Primary Admin ko block nahi kar sakte.")
+            return
+        }
+        val safeName = displayName.trim().take(48).ifBlank { "User" }
+        val safeReason = reason.trim().take(200).ifBlank { "Blocked by Admin" }
+        _state.value = _state.value.copy(actionBusyUid = cleanUid)
+
+        scope.launch {
+            val path = "$BLOCKED_COL/$cleanUid"
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "uid" to cleanUid,
+                    "email" to cleanEmail,
+                    "displayName" to safeName,
+                    "reason" to safeReason,
+                    "blockedByUid" to actor.uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                firestore.collection(BLOCKED_COL).document(cleanUid).set(payload).await()
+                val entry = BlockedUserInfo(cleanUid, cleanEmail, safeName, safeReason)
+                val updated = (_state.value.blockedUsers.filterNot { it.uid == cleanUid } + entry)
+                _state.value = _state.value.copy(blockedUsers = updated, actionBusyUid = null)
+                withContext(Dispatchers.Main) { onDone(null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.CREATE, path)
+                _state.value = _state.value.copy(actionBusyUid = null)
+                withContext(Dispatchers.Main) { onDone("Block fail hua: ${t.message?.take(80) ?: "error"}") }
+            }
+        }
+    }
+
+    fun unblockUser(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        uid: String,
+        onDone: (String?) -> Unit = {},
+    ) {
+        val cleanUid = uid.trim()
+        if (firestore == null || auth == null || cleanUid.isBlank()) return
+        _state.value = _state.value.copy(actionBusyUid = cleanUid)
+
+        scope.launch {
+            val path = "$BLOCKED_COL/$cleanUid"
+            try {
+                firestore.collection(BLOCKED_COL).document(cleanUid).delete().await()
+                _state.value = _state.value.copy(
+                    blockedUsers = _state.value.blockedUsers.filterNot { it.uid == cleanUid },
+                    actionBusyUid = null,
+                )
+                withContext(Dispatchers.Main) { onDone(null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.DELETE, path)
+                _state.value = _state.value.copy(actionBusyUid = null)
+                withContext(Dispatchers.Main) { onDone("Unblock fail hua.") }
+            }
+        }
+    }
+
+    fun addCoAdmin(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        uid: String,
+        email: String,
+        displayName: String,
+        onDone: (String?) -> Unit = {},
+    ) {
+        val actor = auth?.currentUser
+        val cleanUid = uid.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) return
+        if (actor.email?.trim()?.lowercase() != PRIMARY_ADMIN_EMAIL) {
+            onDone("Sirf Primary Admin Co-Admin bana sakta hai.")
+            return
+        }
+        if (cleanUid == actor.uid) {
+            onDone("Aap pehle se Primary Admin hain.")
+            return
+        }
+        val safeName = displayName.trim().take(48).ifBlank { "Admin" }
+        _state.value = _state.value.copy(actionBusyUid = cleanUid)
+
+        scope.launch {
+            val path = "$ADMINS_COL/$cleanUid"
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "uid" to cleanUid,
+                    "email" to cleanEmail,
+                    "displayName" to safeName,
+                    "addedByUid" to actor.uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                firestore.collection(ADMINS_COL).document(cleanUid).set(payload).await()
+                val entry = CoAdminInfo(cleanUid, cleanEmail, safeName)
+                val updated = (_state.value.coAdmins.filterNot { it.uid == cleanUid } + entry)
+                _state.value = _state.value.copy(coAdmins = updated, actionBusyUid = null)
+                withContext(Dispatchers.Main) { onDone(null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.CREATE, path)
+                _state.value = _state.value.copy(actionBusyUid = null)
+                withContext(Dispatchers.Main) { onDone("Co-Admin add nahi ho paya.") }
+            }
+        }
+    }
+
+    fun removeCoAdmin(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        uid: String,
+        onDone: (String?) -> Unit = {},
+    ) {
+        val actor = auth?.currentUser
+        val cleanUid = uid.trim()
+        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) return
+        if (actor.email?.trim()?.lowercase() != PRIMARY_ADMIN_EMAIL) {
+            onDone("Sirf Primary Admin Co-Admin hata sakta hai.")
+            return
+        }
+        _state.value = _state.value.copy(actionBusyUid = cleanUid)
+
+        scope.launch {
+            val path = "$ADMINS_COL/$cleanUid"
+            try {
+                firestore.collection(ADMINS_COL).document(cleanUid).delete().await()
+                _state.value = _state.value.copy(
+                    coAdmins = _state.value.coAdmins.filterNot { it.uid == cleanUid },
+                    actionBusyUid = null,
+                )
+                withContext(Dispatchers.Main) { onDone(null) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.DELETE, path)
+                _state.value = _state.value.copy(actionBusyUid = null)
+                withContext(Dispatchers.Main) { onDone("Co-Admin remove nahi ho paya.") }
+            }
+        }
+    }
+
+    private fun logFirestoreError(
+        auth: FirebaseAuth,
+        error: Throwable,
+        operationType: FirestoreOperationType,
+        path: String,
+    ) {
+        val user = auth.currentUser
+        val providers = JSONArray()
+        user?.providerData?.forEach { p ->
+            providers.put(
+                JSONObject().apply {
+                    put("providerId", p.providerId)
+                    put("email", p.email)
+                },
+            )
+        }
+        val errInfo = JSONObject().apply {
+            put("error", error.message ?: error.toString())
+            put("operationType", operationType.wire)
+            put("path", path)
+            put(
+                "authInfo",
+                JSONObject().apply {
+                    put("userId", user?.uid)
+                    put("email", user?.email)
+                    put("emailVerified", user?.isEmailVerified)
+                    put("isAnonymous", user?.isAnonymous)
+                    put("providerInfo", providers)
+                },
+            )
+        }
+        Log.e(TAG, "Firestore Error: $errInfo")
+    }
+
+    fun close() {
+        scope.cancel()
+    }
+}

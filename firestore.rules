@@ -42,12 +42,21 @@ service cloud.firestore {
       return val is string && val.size() >= 5 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
     }
 
+    function isPrimaryAdmin() {
+      return isVerifiedUser() && myEmail() == 'mrfaridop@gmail.com';
+    }
+
     function isAdmin() {
       return isVerifiedUser()
         && (
           myEmail() == 'mrfaridop@gmail.com'
           || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         );
+    }
+
+    function isNotBlocked() {
+      return isPrimaryAdmin()
+        || !exists(/databases/$(database)/documents/blockedUsers/$(request.auth.uid));
     }
 
     function isRoomMember(roomId) {
@@ -316,6 +325,72 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdminSettings(data) {
+      return data.keys().hasAll([
+          'broadcastEnabled', 'broadcastId', 'broadcastTitle', 'broadcastMessage',
+          'maintenanceEnabled', 'maintenanceMessage', 'minSupportedVersionCode',
+          'opusPriorityEnabled', 'inviteNotificationsEnabled', 'maxQueueSize',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'broadcastEnabled', 'broadcastId', 'broadcastTitle', 'broadcastMessage',
+          'maintenanceEnabled', 'maintenanceMessage', 'minSupportedVersionCode',
+          'opusPriorityEnabled', 'inviteNotificationsEnabled', 'maxQueueSize',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.broadcastEnabled is bool
+        && data.broadcastId is string
+        && data.broadcastId.size() <= 64
+        && (data.broadcastId.size() == 0 || data.broadcastId.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.broadcastTitle is string
+        && data.broadcastTitle.size() <= 80
+        && data.broadcastMessage is string
+        && data.broadcastMessage.size() <= 400
+        && data.maintenanceEnabled is bool
+        && data.maintenanceMessage is string
+        && data.maintenanceMessage.size() <= 300
+        && data.minSupportedVersionCode is int
+        && data.minSupportedVersionCode >= 0
+        && data.minSupportedVersionCode <= 1000000
+        && data.opusPriorityEnabled is bool
+        && data.inviteNotificationsEnabled is bool
+        && data.maxQueueSize is int
+        && data.maxQueueSize >= 5
+        && data.maxQueueSize <= 50
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'addedByUid', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 48
+        && isValidId(data.addedByUid)
+        && data.addedByUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBlockedUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'reason', 'blockedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'reason', 'blockedByUid', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && data.email != 'mrfaridop@gmail.com'
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 48
+        && data.reason is string
+        && data.reason.size() <= 200
+        && isValidId(data.blockedByUid)
+        && data.blockedByUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
     // ---- Private User Profiles (/users/{userId}) --------------------------
     match /users/{userId} {
       allow get: if isSignedIn()
@@ -363,6 +438,7 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(pairId)
         && isVerifiedUser()
+        && isNotBlocked()
         && isValidPairInvite(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().createdByEmail == myEmail()
@@ -373,6 +449,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(pairId)
         && isVerifiedUser()
+        && isNotBlocked()
         && isValidPairInvite(incoming())
         && myEmail() in existing().memberEmails
         && incoming().roomCode == existing().roomCode
@@ -428,6 +505,7 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(roomId)
         && isVerifiedUser()
+        && isNotBlocked()
         && isValidRoomState(incoming())
         && incoming().roomCode == roomId
         && myEmail() in incoming().memberEmails
@@ -437,6 +515,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(roomId)
         && isVerifiedUser()
+        && isNotBlocked()
         && isValidRoomState(incoming())
         && myEmail() in existing().memberEmails
         && incoming().roomCode == existing().roomCode
@@ -523,6 +602,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(messageId)
           && isVerifiedUser()
+          && isNotBlocked()
           && isValidRoomMessage(incoming())
           && incoming().id == messageId
           && incoming().createdAt == request.time
@@ -564,32 +644,47 @@ service cloud.firestore {
       }
     }
 
-    // ---- App Update Release Metadata (/appConfig/{configId}) --------------
+    // ---- App Update & Global Admin Config (/appConfig/{configId}) ---------
     match /appConfig/{configId} {
       allow get: if isSignedIn()
         && isValidId(configId)
         && isVerifiedUser()
-        && configId == 'latestRelease';
+        && configId in ['latestRelease', 'adminSettings'];
 
       allow list: if false;
 
       allow create: if isSignedIn()
         && isValidId(configId)
-        && configId == 'latestRelease'
         && isAdmin()
-        && isValidAppRelease(incoming())
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (configId == 'latestRelease' && isValidAppRelease(incoming()))
+          || (configId == 'adminSettings' && isValidAdminSettings(incoming()))
+        );
 
       allow update: if isSignedIn()
         && isValidId(configId)
-        && configId == 'latestRelease'
         && isAdmin()
-        && isValidAppRelease(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'versionCode', 'versionName', 'apkUrl', 'downloadPageUrl',
-          'releaseNotes', 'apkSizeBytes', 'publishedByUid', 'updatedAt'
-        ]);
+        && (
+          (
+            configId == 'latestRelease'
+            && isValidAppRelease(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'versionCode', 'versionName', 'apkUrl', 'downloadPageUrl',
+              'releaseNotes', 'apkSizeBytes', 'publishedByUid', 'updatedAt'
+            ])
+          ) || (
+            configId == 'adminSettings'
+            && isValidAdminSettings(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'broadcastEnabled', 'broadcastId', 'broadcastTitle', 'broadcastMessage',
+              'maintenanceEnabled', 'maintenanceMessage', 'minSupportedVersionCode',
+              'opusPriorityEnabled', 'inviteNotificationsEnabled', 'maxQueueSize',
+              'updatedByUid', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if false;
     }
@@ -598,12 +693,50 @@ service cloud.firestore {
     match /admins/{adminUid} {
       allow get: if isSignedIn()
         && isValidId(adminUid)
-        && isOwner(adminUid);
+        && (isOwner(adminUid) || isPrimaryAdmin());
 
-      allow list: if false;
-      allow create: if false;
+      allow list: if isSignedIn()
+        && isPrimaryAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(adminUid)
+        && isPrimaryAdmin()
+        && isValidAdminRole(incoming())
+        && incoming().uid == adminUid
+        && adminUid != request.auth.uid
+        && incoming().createdAt == request.time;
+
       allow update: if false;
-      allow delete: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(adminUid)
+        && isPrimaryAdmin()
+        && adminUid != request.auth.uid;
+    }
+
+    // ---- Blocked Users (/blockedUsers/{blockedUid}) -----------------------
+    match /blockedUsers/{blockedUid} {
+      allow get: if isSignedIn()
+        && isValidId(blockedUid)
+        && isVerifiedUser()
+        && (isOwner(blockedUid) || isAdmin());
+
+      allow list: if isSignedIn()
+        && isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(blockedUid)
+        && isAdmin()
+        && isValidBlockedUser(incoming())
+        && incoming().uid == blockedUid
+        && blockedUid != request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(blockedUid)
+        && isAdmin();
     }
 
     // ---- Device Install Registry (/deviceInstalls/{installId}) ------------

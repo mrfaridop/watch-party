@@ -295,6 +295,9 @@ class GoogleSyncManager(private val appContext: Context) {
     @Volatile
     private var activeRoomCode: String? = null
 
+    @Volatile
+    var inviteNotificationsEnabled: Boolean = true
+
     private val handledInviteIds = Collections.synchronizedSet(HashSet<String>())
     private val notifiedInviteIds = Collections.synchronizedSet(HashSet<String>())
 
@@ -524,7 +527,8 @@ class GoogleSyncManager(private val appContext: Context) {
                     }
                     val label = if (friendIsActive && activeByName.isNotBlank()) activeByName else baseLabel
 
-                    val isFreshRing = inviteStatus == "ringing" &&
+                    val isFreshRing = inviteNotificationsEnabled &&
+                        inviteStatus == "ringing" &&
                         inviteId.isNotBlank() &&
                         inviteByEmail == friendEmail &&
                         inviteAtMs > 0L &&
@@ -574,6 +578,7 @@ class GoogleSyncManager(private val appContext: Context) {
     }
 
     fun sendRoomInvite(roomCode: String, myName: String) {
+        if (!inviteNotificationsEnabled) return
         val acc = _account.value
         val firestore = db ?: return
         val cleanCode = roomCode.trim().uppercase()

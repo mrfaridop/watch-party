@@ -187,6 +187,8 @@ class MainActivity : ComponentActivity() {
             val activeRoom by vm.activeRoom.collectAsState()
             val currentVideoId by vm.currentVideoId.collectAsState()
             val googleAccount by vm.googleAccount.collectAsState()
+            val updateState by vm.updateState.collectAsState()
+            val adminControlState by vm.adminControlState.collectAsState()
             val incomingInvite by vm.incomingInvite.collectAsState()
             val openChatNonce by vm.openChatNonce.collectAsState()
             val pendingInviteJoin by pendingInviteJoinFlow.collectAsState()
@@ -228,6 +230,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
                 if (googleAccount.signedIn && googleAccount.uid.isNotBlank()) {
                     vm.registerDeviceInstall()
+                    vm.refreshAppPolicy()
                 }
             }
 
@@ -241,85 +244,142 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            WatchPartyTheme(darkTheme = screen is Screen.Room) {
-                if (inPipMode && screen !is Screen.Room && controller != null && currentVideoId.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black),
-                    ) {
-                        PlayerSurfaceHost(
-                            player = controller.player,
-                            modifier = Modifier.fillMaxSize(),
+            val remoteSettings = adminControlState.remoteSettings
+            val isBlockedUser = googleAccount.signedIn &&
+                adminControlState.myBlockInfo != null &&
+                !adminControlState.isPrimaryAdmin
+            val isMaintenanceLocked = googleAccount.signedIn &&
+                remoteSettings.maintenanceEnabled &&
+                !updateState.isAdmin &&
+                !adminControlState.isPrimaryAdmin
+            val isForceUpdateLocked = googleAccount.signedIn &&
+                remoteSettings.minSupportedVersionCode > 0 &&
+                updateState.currentVersionCode < remoteSettings.minSupportedVersionCode &&
+                !updateState.isAdmin &&
+                !adminControlState.isPrimaryAdmin
+
+            WatchPartyTheme(darkTheme = screen is Screen.Room || screen is Screen.Admin || isBlockedUser || isMaintenanceLocked || isForceUpdateLocked) {
+                when {
+                    isBlockedUser -> {
+                        val info = adminControlState.myBlockInfo!!
+                        AccountBlockedScreen(
+                            blockInfo = info,
+                            onSignOut = { vm.signOutGoogle(this@MainActivity) },
                         )
                     }
-                } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AnimatedContent(
-                            targetState = screen,
-                            contentKey = { if (it is Screen.Room) "room-${it.code}" else "home" },
-                            transitionSpec = {
-                                val slideSpring = spring<IntOffset>(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                )
-                                val scaleSpring = spring<Float>(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                )
-                                if (targetState is Screen.Room) {
-                                    (slideInHorizontally(slideSpring) { it / 4 } +
-                                        fadeIn(tween(220)) +
-                                        scaleIn(scaleSpring, initialScale = 0.96f))
-                                        .togetherWith(
-                                            slideOutHorizontally(slideSpring) { -it / 6 } +
-                                                fadeOut(tween(180)) +
-                                                scaleOut(scaleSpring, targetScale = 0.97f),
-                                        )
-                                } else {
-                                    (slideInHorizontally(slideSpring) { -it / 5 } +
-                                        fadeIn(tween(220)) +
-                                        scaleIn(scaleSpring, initialScale = 0.97f))
-                                        .togetherWith(
-                                            slideOutHorizontally(slideSpring) { it / 4 } +
-                                                fadeOut(tween(180)) +
-                                                scaleOut(scaleSpring, targetScale = 0.96f),
-                                        )
-                                }
+
+                    isMaintenanceLocked -> {
+                        MaintenanceGateScreen(
+                            message = remoteSettings.maintenanceMessage,
+                            onRetry = { vm.refreshAppPolicy() },
+                        )
+                    }
+
+                    isForceUpdateLocked -> {
+                        ForceUpdateGateScreen(
+                            minBuild = remoteSettings.minSupportedVersionCode,
+                            updateState = updateState,
+                            onDownload = { rel -> vm.startAppUpdateDownload(this@MainActivity, rel) },
+                            onInstallReady = { vm.installDownloadedUpdate(this@MainActivity) },
+                            onOpenBrowser = { rel -> vm.openUpdateInBrowser(this@MainActivity, rel) },
+                            onRefresh = {
+                                vm.checkForUpdates(manual = true)
+                                vm.refreshAppPolicy()
                             },
-                            label = "screenTransition",
-                        ) { s ->
-                            when (s) {
-                                is Screen.Home -> HomeScreen(
-                                    vm = vm,
-                                    activeRoom = activeRoom,
-                                    activeController = controller,
-                                )
-                                is Screen.Room -> {
-                                    val c = controller
-                                    if (c != null) {
-                                        RoomScreen(
-                                            vm = vm,
-                                            controller = c,
-                                            roomTitle = s.title,
-                                            inPipMode = inPipMode,
-                                            onEnterPip = { tryEnterPipMode() },
-                                        )
+                        )
+                    }
+
+                    inPipMode && screen !is Screen.Room && controller != null && currentVideoId.isNotBlank() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                        ) {
+                            PlayerSurfaceHost(
+                                player = controller.player,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AnimatedContent(
+                                targetState = screen,
+                                contentKey = {
+                                    when (it) {
+                                        is Screen.Room -> "room-${it.code}"
+                                        is Screen.Admin -> "admin"
+                                        is Screen.Home -> "home"
+                                    }
+                                },
+                                transitionSpec = {
+                                    val slideSpring = spring<IntOffset>(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    )
+                                    val scaleSpring = spring<Float>(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    )
+                                    if (targetState !is Screen.Home) {
+                                        (slideInHorizontally(slideSpring) { it / 4 } +
+                                            fadeIn(tween(220)) +
+                                            scaleIn(scaleSpring, initialScale = 0.96f))
+                                            .togetherWith(
+                                                slideOutHorizontally(slideSpring) { -it / 6 } +
+                                                    fadeOut(tween(180)) +
+                                                    scaleOut(scaleSpring, targetScale = 0.97f),
+                                            )
                                     } else {
-                                        HomeScreen(vm = vm)
+                                        (slideInHorizontally(slideSpring) { -it / 5 } +
+                                            fadeIn(tween(220)) +
+                                            scaleIn(scaleSpring, initialScale = 0.97f))
+                                            .togetherWith(
+                                                slideOutHorizontally(slideSpring) { it / 4 } +
+                                                    fadeOut(tween(180)) +
+                                                    scaleOut(scaleSpring, targetScale = 0.96f),
+                                            )
+                                    }
+                                },
+                                label = "screenTransition",
+                            ) { s ->
+                                when (s) {
+                                    is Screen.Home -> HomeScreen(
+                                        vm = vm,
+                                        activeRoom = activeRoom,
+                                        activeController = controller,
+                                    )
+                                    is Screen.Admin -> AdminScreen(
+                                        vm = vm,
+                                        onBack = { vm.closeAdminDashboard() },
+                                    )
+                                    is Screen.Room -> {
+                                        val c = controller
+                                        if (c != null) {
+                                            RoomScreen(
+                                                vm = vm,
+                                                controller = c,
+                                                roomTitle = s.title,
+                                                inPipMode = inPipMode,
+                                                onEnterPip = { tryEnterPipMode() },
+                                            )
+                                        } else {
+                                            HomeScreen(vm = vm)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        if (!inPipMode) {
-                            IncomingInviteBanner(
-                                invite = incomingInvite,
-                                darkTheme = screen is Screen.Room,
-                                onJoin = { invite -> vm.acceptIncomingInvite(invite) },
-                                onCancel = { invite -> vm.declineIncomingInvite(invite) },
-                                modifier = Modifier.align(Alignment.TopCenter),
-                            )
+                            if (!inPipMode && screen !is Screen.Admin) {
+                                IncomingInviteBanner(
+                                    invite = incomingInvite,
+                                    darkTheme = screen is Screen.Room,
+                                    onJoin = { invite -> vm.acceptIncomingInvite(invite) },
+                                    onCancel = { invite -> vm.declineIncomingInvite(invite) },
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                )
+                            }
                         }
                     }
                 }
