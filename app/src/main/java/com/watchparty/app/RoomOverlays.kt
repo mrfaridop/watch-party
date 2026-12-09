@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1589,35 +1591,56 @@ internal fun QueueStrip(
     videoTitles: Map<String, String>,
     onPlayFromQueue: (String) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
+    onClearQueue: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
-        Text(
-            text = "Up next (${videoQueue.size}):",
-            color = Wa.DarkMuted,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.SansSerif,
-        )
-        Spacer(Modifier.height(4.dp))
         Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Up next (${videoQueue.size}):",
+                color = Wa.DarkMuted,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.SansSerif,
+            )
+            if (videoQueue.size > 1) {
+                Text(
+                    text = "Clear all",
+                    color = Wa.Green,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.SansSerif,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onClearQueue() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            videoQueue.take(12).forEachIndexed { index, vid ->
+            itemsIndexed(
+                items = videoQueue,
+                key = { _, vid -> vid },
+            ) { index, vid ->
                 val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkLine.copy(alpha = 0.65f))
-                        .clickable { onPlayFromQueue(vid) }
-                        .padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                        .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -1627,12 +1650,15 @@ internal fun QueueStrip(
                         fontFamily = FontFamily.SansSerif,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 170.dp),
+                        modifier = Modifier
+                            .widthIn(max = 170.dp)
+                            .clickable { onPlayFromQueue(vid) }
+                            .padding(vertical = 3.dp),
                     )
                     Spacer(Modifier.width(4.dp))
                     Box(
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .clickable { onRemoveFromQueue(vid) },
                         contentAlignment = Alignment.Center,
@@ -1641,7 +1667,7 @@ internal fun QueueStrip(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Remove from queue",
                             tint = Wa.DarkMuted,
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 }

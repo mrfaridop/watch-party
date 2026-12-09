@@ -242,7 +242,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             onPeerJoined = { peerJoined.tryEmit(it) },
             onQueue = { queue ->
                 _videoQueue.value = queue
-                queue.take(12).forEach { resolveVideoTitle(it) }
+                queue.take(25).forEach { resolveVideoTitle(it) }
             },
             onReaction = { reactions.tryEmit(it) },
             onChatCleared = { clearedAt ->
@@ -700,15 +700,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendLoad(videoId)
     }
 
-    private fun effectiveQueueCap(): Int =
+    enum class QueueAddResult { ADDED, ALREADY_IN_QUEUE, QUEUE_FULL }
+
+    fun effectiveQueueCap(): Int =
         adminControls.state.value.remoteSettings.maxQueueSize.coerceIn(5, 50)
 
-    fun addToQueue(videoId: String) {
-        if (videoId.isBlank()) return
-        val updated = (_videoQueue.value + videoId).distinct().take(effectiveQueueCap())
+    fun addToQueue(videoId: String): QueueAddResult {
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return QueueAddResult.ALREADY_IN_QUEUE
+        val current = _videoQueue.value
+        if (cleanId in current) return QueueAddResult.ALREADY_IN_QUEUE
+        val cap = effectiveQueueCap()
+        if (current.size >= cap) return QueueAddResult.QUEUE_FULL
+        val updated = (current + cleanId).distinct().take(cap)
         _videoQueue.value = updated
-        resolveVideoTitle(videoId)
+        resolveVideoTitle(cleanId)
         client?.sendQueue(updated)
+        return QueueAddResult.ADDED
     }
 
     fun addManyToQueue(videoIds: List<String>, replaceExisting: Boolean = false) {
@@ -718,7 +726,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val merged = if (replaceExisting) valid else (_videoQueue.value + valid)
         val updated = merged.distinct().take(effectiveQueueCap())
         _videoQueue.value = updated
-        updated.take(12).forEach { resolveVideoTitle(it) }
+        updated.take(25).forEach { resolveVideoTitle(it) }
         client?.sendQueue(updated)
     }
 
@@ -810,6 +818,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val updated = _videoQueue.value.filterNot { it == videoId }
         _videoQueue.value = updated
         client?.sendQueue(updated)
+    }
+
+    fun clearQueue() {
+        if (_videoQueue.value.isEmpty()) return
+        _videoQueue.value = emptyList()
+        client?.sendQueue(emptyList())
     }
 
     /** Atomically removes a chosen video from the queue and loads it for both phones. */

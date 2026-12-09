@@ -372,8 +372,14 @@ fun RoomScreen(
                     controller.tab = 1
                 },
                 onAddToQueue = { id ->
-                    vm.addToQueue(id)
-                    vm.addVideoSystemMessage(id, "Added to queue")
+                    when (vm.addToQueue(id)) {
+                        MainViewModel.QueueAddResult.ADDED ->
+                            vm.addVideoSystemMessage(id, "Added to queue")
+                        MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
+                            vm.addSystemMessage("Song pehle se queue me hai")
+                        MainViewModel.QueueAddResult.QUEUE_FULL ->
+                            vm.addSystemMessage("Queue full hai (max ${vm.effectiveQueueCap()} songs)")
+                    }
                 },
                 onLoadPlaylist = { playlistId, seedId ->
                     vm.loadPlaylist(playlistId, seedId) { vid ->
@@ -446,6 +452,10 @@ fun RoomScreen(
                 },
                 onRemoveFromQueue = { vid ->
                     vm.removeFromQueue(vid)
+                },
+                onClearQueue = {
+                    vm.clearQueue()
+                    vm.addSystemMessage("Queue cleared")
                 },
             )
 
@@ -710,24 +720,26 @@ private fun PartyVideoCard(
     onReplay: () -> Unit,
     onPlayFromQueue: (String) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
+    onClearQueue: () -> Unit = {},
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color.Black),
     ) {
-        if (currentVideoId.isBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xFF141414), Color(0xFF0A0A0A))
-                        )
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (currentVideoId.isBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF141414), Color(0xFF0A0A0A))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
@@ -751,9 +763,8 @@ private fun PartyVideoCard(
                         fontFamily = FontFamily.SansSerif,
                     )
                 }
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxWidth()) {
+                }
+            } else {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -805,19 +816,20 @@ private fun PartyVideoCard(
                         )
                     }
                 }
-                AnimatedVisibility(
-                    visible = videoQueue.isNotEmpty(),
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth().background(Wa.DarkBg)) {
-                        QueueStrip(
-                            videoQueue = videoQueue,
-                            videoTitles = videoTitles,
-                            onPlayFromQueue = onPlayFromQueue,
-                            onRemoveFromQueue = onRemoveFromQueue,
-                        )
-                    }
+            }
+            AnimatedVisibility(
+                visible = videoQueue.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().background(Wa.DarkBg)) {
+                    QueueStrip(
+                        videoQueue = videoQueue,
+                        videoTitles = videoTitles,
+                        onPlayFromQueue = onPlayFromQueue,
+                        onRemoveFromQueue = onRemoveFromQueue,
+                        onClearQueue = onClearQueue,
+                    )
                 }
             }
         }

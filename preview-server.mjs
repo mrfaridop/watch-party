@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.53';
-const BUILD_NUM = 67;
-const RELEASE_NOTES = 'Full 16-point stability & security release: Fixed active-room 0:00 jump, Co-Admin role, Android 14+ voice FGS crash, Invite ANR, YouTube default audio & codec support, DataStore saved-name race, Policy gates & hardened Firestore rules.';
+const VERSION = '0.3.54';
+const BUILD_NUM = 68;
+const RELEASE_NOTES = 'Fixed queue add/remove bug: resolved Firestore security rules expression limit on large queues, eliminated in-flight queue sync snap-back race, upgraded QueueStrip to show all queued songs with 1-tap Clear all & larger remove button, and added GitHub APK auto-release.';
 
 function fileSizeBytes(filePath) {
   try {

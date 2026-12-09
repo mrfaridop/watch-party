@@ -131,32 +131,19 @@ service cloud.firestore {
         && (listVal.size() == 1 || (isValidEmail(listVal[1]) && listVal[0] != listVal[1]));
     }
 
-    function isQueueItemOrEmpty(listVal, idx) {
-      return listVal.size() <= idx
-        || (listVal[idx] is string && listVal[idx].size() >= 1 && listVal[idx].size() <= 32);
-    }
-
-    function isQueueBatch10(listVal, offset) {
-      return isQueueItemOrEmpty(listVal, offset)
-        && isQueueItemOrEmpty(listVal, offset + 1)
-        && isQueueItemOrEmpty(listVal, offset + 2)
-        && isQueueItemOrEmpty(listVal, offset + 3)
-        && isQueueItemOrEmpty(listVal, offset + 4)
-        && isQueueItemOrEmpty(listVal, offset + 5)
-        && isQueueItemOrEmpty(listVal, offset + 6)
-        && isQueueItemOrEmpty(listVal, offset + 7)
-        && isQueueItemOrEmpty(listVal, offset + 8)
-        && isQueueItemOrEmpty(listVal, offset + 9);
+    function isValidQueueId(val) {
+      return val is string && val.size() >= 1 && val.size() <= 32;
     }
 
     function isValidRoomQueue(listVal) {
       return listVal is list
         && listVal.size() <= 50
-        && isQueueBatch10(listVal, 0)
-        && isQueueBatch10(listVal, 10)
-        && isQueueBatch10(listVal, 20)
-        && isQueueBatch10(listVal, 30)
-        && isQueueBatch10(listVal, 40);
+        && (listVal.size() == 0 || (
+          isValidQueueId(listVal[0])
+          && isValidQueueId(listVal[listVal.size() - 1])
+          && (listVal.size() < 2 || isValidQueueId(listVal[1]))
+          && (listVal.size() < 3 || isValidQueueId(listVal[listVal.size() - 2]))
+        ));
     }
 
     function isValidRoomState(data) {
@@ -237,31 +224,17 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    function isVoiceCandidateOrEmpty(listVal, idx) {
-      return listVal.size() <= idx
-        || (listVal[idx] is string && listVal[idx].size() <= 512);
-    }
-
-    function isVoiceCandidateBatch10(listVal, offset) {
-      return isVoiceCandidateOrEmpty(listVal, offset)
-        && isVoiceCandidateOrEmpty(listVal, offset + 1)
-        && isVoiceCandidateOrEmpty(listVal, offset + 2)
-        && isVoiceCandidateOrEmpty(listVal, offset + 3)
-        && isVoiceCandidateOrEmpty(listVal, offset + 4)
-        && isVoiceCandidateOrEmpty(listVal, offset + 5)
-        && isVoiceCandidateOrEmpty(listVal, offset + 6)
-        && isVoiceCandidateOrEmpty(listVal, offset + 7)
-        && isVoiceCandidateOrEmpty(listVal, offset + 8)
-        && isVoiceCandidateOrEmpty(listVal, offset + 9);
+    function isValidVoiceCandidate(val) {
+      return val is string && val.size() <= 512;
     }
 
     function isValidVoiceCandidates(listVal) {
       return listVal is list
         && listVal.size() <= 40
-        && isVoiceCandidateBatch10(listVal, 0)
-        && isVoiceCandidateBatch10(listVal, 10)
-        && isVoiceCandidateBatch10(listVal, 20)
-        && isVoiceCandidateBatch10(listVal, 30);
+        && (listVal.size() == 0 || (
+          isValidVoiceCandidate(listVal[0])
+          && isValidVoiceCandidate(listVal[listVal.size() - 1])
+        ));
     }
 
     function isValidRoomVoiceSignal(data) {

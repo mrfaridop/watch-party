@@ -204,6 +204,8 @@ class RoomClient(
     private var lastHandledReactionId = ""
     private var lastHandledVolumeSeq = 0L
     private var lastEmittedQueue: List<String> = emptyList()
+    private var lastServerQueue: List<String> = emptyList()
+    private var inFlightQueueWrites = 0
     private val knownPeerIds = HashSet<String>()
 
     private val peerLock = Any()
@@ -459,7 +461,8 @@ class RoomClient(
         var playerCmdToEmit: PlayerCmd? = null
 
         synchronized(stateLock) {
-            if (rawQueue != lastEmittedQueue) {
+            lastServerQueue = rawQueue
+            if (inFlightQueueWrites == 0 && rawQueue != lastEmittedQueue) {
                 lastEmittedQueue = rawQueue
                 queueChangedToEmit = rawQueue
             }
@@ -857,6 +860,7 @@ class RoomClient(
             ?.distinct()
             ?.take(MAX_QUEUE_SIZE)
 
+        val trackQueueWrite = cleanQueue != null && roomReady
         val resolvedVid: String
         synchronized(stateLock) {
             if (cleanVid.isNotBlank()) currentVid = cleanVid
@@ -864,6 +868,7 @@ class RoomClient(
             lastPlaying = playing
             if (cleanQueue != null) {
                 lastEmittedQueue = cleanQueue
+                if (trackQueueWrite) inFlightQueueWrites++
             }
             resolvedVid = currentVid
         }
@@ -877,6 +882,7 @@ class RoomClient(
         }
 
         scope.launch {
+            var failed = false
             try {
                 roomWriteMutex.withLock {
                     val seq = nextSeq()
@@ -898,7 +904,20 @@ class RoomClient(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                failed = true
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            } finally {
+                if (trackQueueWrite) {
+                    var rollbackQueue: List<String>? = null
+                    synchronized(stateLock) {
+                        inFlightQueueWrites = (inFlightQueueWrites - 1).coerceAtLeast(0)
+                        if (failed && inFlightQueueWrites == 0 && lastServerQueue != lastEmittedQueue) {
+                            lastEmittedQueue = lastServerQueue
+                            rollbackQueue = lastServerQueue
+                        }
+                    }
+                    rollbackQueue?.let { q -> postMain { onQueue(q) } }
+                }
             }
         }
     }
@@ -958,14 +977,17 @@ class RoomClient(
         val clean = videoIds.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
             .distinct()
             .take(MAX_QUEUE_SIZE)
+        val readyNow = roomReady
         synchronized(stateLock) {
             lastEmittedQueue = clean
+            if (readyNow) inFlightQueueWrites++
         }
-        if (!roomReady) {
+        if (!readyNow) {
             synchronized(pendingLock) { pendingQueue = clean }
             return
         }
         scope.launch {
+            var failed = false
             try {
                 roomWriteMutex.withLock {
                     roomRef.update(
@@ -975,8 +997,21 @@ class RoomClient(
                         ),
                     ).await()
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
+                failed = true
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            } finally {
+                var rollbackQueue: List<String>? = null
+                synchronized(stateLock) {
+                    inFlightQueueWrites = (inFlightQueueWrites - 1).coerceAtLeast(0)
+                    if (failed && inFlightQueueWrites == 0 && lastServerQueue != lastEmittedQueue) {
+                        lastEmittedQueue = lastServerQueue
+                        rollbackQueue = lastServerQueue
+                    }
+                }
+                rollbackQueue?.let { q -> postMain { onQueue(q) } }
             }
         }
     }
