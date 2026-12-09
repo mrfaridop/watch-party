@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.51';
-const BUILD_NUM = 65;
-const RELEASE_NOTES = 'Full-screen Admin Dashboard with Overview & Version Breakdown, Device Search/Filters, User Block/Unblock, Co-Admin management, Global Broadcast Banner, Maintenance Mode, Force Update gate, and Remote Feature Flags.';
+const VERSION = '0.3.52';
+const BUILD_NUM = 66;
+const RELEASE_NOTES = 'Fixed Google Sign-In signing key mismatch + Full-screen Admin Dashboard, Broadcast, Maintenance, Force Update & Remote Controls.';
 
 function fileSizeBytes(filePath) {
   try {

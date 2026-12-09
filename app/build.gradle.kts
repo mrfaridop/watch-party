@@ -1,4 +1,5 @@
 import groovy.json.JsonSlurper
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -31,8 +32,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 65
-        versionName = "0.3.51"
+        versionCode = 66
+        versionName = "0.3.52"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -46,10 +47,14 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "All-app bug fixes: Browse nav/keyboard insets, landscape notch cutout padding, duplicate spinner fix, chat auto-scroll beyond 300 msgs, safe MediaSession/updater hardening.")
+        resValue("string", "wp_release_notes", "Fixed Google Sign-In signing key mismatch + Full-screen Admin Dashboard, Broadcast, Maintenance, Force Update & Remote Controls.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
+    val debugKsB64 = rootProject.file("debug.keystore.base64")
+    if ((!debugKs.exists() || debugKs.length() == 0L) && debugKsB64.exists()) {
+        debugKs.writeBytes(Base64.getMimeDecoder().decode(debugKsB64.readText()))
+    }
     signingConfigs {
         if (debugKs.exists()) {
             create("debugConfig") {
