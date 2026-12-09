@@ -193,10 +193,10 @@ internal fun VideoPlayerOverlay(
     var showSpeedSheet by remember(videoId) { mutableStateOf(false) }
 
     // Gesture feedback for Fullscreen Brightness/Volume swipe and Long-Press 2x speed
-    var swipeIndicator by remember(videoId) { mutableStateOf<String?>(null) }
-    var swipeDragging by remember { mutableStateOf(false) }
+    var swipeIndicator by remember(videoId, isFullscreen) { mutableStateOf<String?>(null) }
+    var swipeDragging by remember(videoId, isFullscreen) { mutableStateOf(false) }
     var volumeDragging by remember(videoId) { mutableStateOf(false) }
-    var suppressNextTap by remember { mutableStateOf(false) }
+    var suppressNextTap by remember(videoId, isFullscreen) { mutableStateOf(false) }
 
     LaunchedEffect(paused) {
         if (paused) controlsVisible = true
@@ -235,6 +235,7 @@ internal fun VideoPlayerOverlay(
             detectVerticalDragGestures(
                 onDragStart = {
                     swipeDragging = true
+                    onSetTempBoost2x(false)
                     brightnessLevel = activity?.window?.attributes?.screenBrightness
                         ?.takeIf { it in 0f..1f } ?: brightnessLevel
                     volumeFloat = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7).toFloat()
@@ -271,7 +272,7 @@ internal fun VideoPlayerOverlay(
                 },
             )
         }
-        .pointerInput(videoId) {
+        .pointerInput(videoId, isFullscreen) {
             detectTapGestures(
                 onPress = {
                     suppressNextTap = false
@@ -303,6 +304,7 @@ internal fun VideoPlayerOverlay(
                     if (controlsVisible) interactionTick++
                 },
                 onDoubleTap = { offset ->
+                    suppressNextTap = false
                     val w = size.width.toFloat().coerceAtLeast(1f)
                     val ratio = offset.x / w
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

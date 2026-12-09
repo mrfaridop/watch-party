@@ -476,6 +476,7 @@ class ExoYoutubePlayer(context: Context) {
                 resumeAfterRetry = exo.playWhenReady || exo.isPlaying
                 if (errorRetries < 6) {
                     errorRetries++
+                    mediaReady = false
                     val nextAttempt = errorRetries
                     val errGen = resolveGen
                     onStatus?.invoke("Stream reconnect ho rahi hai… ($nextAttempt/6)")
@@ -507,7 +508,8 @@ class ExoYoutubePlayer(context: Context) {
                 val s = currentStreams ?: return
                 if (!isAdaptiveManifestStream(s)) return
 
-                val heights = LinkedHashSet<Int>()
+                val supportedHeights = LinkedHashSet<Int>()
+                val allHeights = LinkedHashSet<Int>()
                 var currentSelectedH = 0
                 for (group in tracks.groups) {
                     if (group.type != C.TRACK_TYPE_VIDEO) continue
@@ -515,13 +517,17 @@ class ExoYoutubePlayer(context: Context) {
                         val fmt = group.getTrackFormat(i)
                         if (fmt.height > 0) {
                             val h = YoutubeResolver.normalizeHeight(fmt.height)
-                            heights.add(h)
+                            allHeights.add(h)
+                            if (group.isTrackSupported(i)) {
+                                supportedHeights.add(h)
+                            }
                             if (group.isTrackSelected(i)) {
                                 currentSelectedH = h
                             }
                         }
                     }
                 }
+                val heights = if (supportedHeights.isNotEmpty()) supportedHeights else allHeights
                 if (heights.isNotEmpty()) {
                     val sortedDesc = heights.sortedDescending()
                     val genNow = resolveGen
@@ -529,8 +535,8 @@ class ExoYoutubePlayer(context: Context) {
                         appliedInitialTrackGen = genNow
                         val pref = preferredHeight
                         if (pref > 0) {
-                            applyAdaptiveManualHeight(exo, tracks, pref)
-                            selectedHeight = sortedDesc.minByOrNull { kotlin.math.abs(it - pref) } ?: pref
+                            val matchedH = applyAdaptiveManualHeight(exo, tracks, pref)
+                            selectedHeight = if (matchedH > 0) matchedH else (sortedDesc.minByOrNull { kotlin.math.abs(it - pref) } ?: pref)
                             activeLiveHeight = selectedHeight
                         } else {
                             // True Auto ABR: clear locks & size caps so ExoPlayer switches seamlessly.
@@ -573,24 +579,32 @@ class ExoYoutubePlayer(context: Context) {
         })
     }
 
-    private fun applyAdaptiveManualHeight(exo: ExoPlayer, tracks: Tracks, targetHeight: Int): Boolean {
+    private fun applyAdaptiveManualHeight(exo: ExoPlayer, tracks: Tracks, targetHeight: Int): Int {
         var matchedGroup: Tracks.Group? = null
         var matchedIdx = -1
+        var matchedHeight = 0
         var bestDiff = Int.MAX_VALUE
+        var bestSupported = false
         for (group in tracks.groups) {
             if (group.type != C.TRACK_TYPE_VIDEO) continue
             for (i in 0 until group.length) {
                 val rawH = group.getTrackFormat(i).height
                 if (rawH <= 0) continue
-                val diff = kotlin.math.abs(YoutubeResolver.normalizeHeight(rawH) - targetHeight)
-                if (diff < bestDiff) {
+                val supported = group.isTrackSupported(i)
+                val normH = YoutubeResolver.normalizeHeight(rawH)
+                val diff = kotlin.math.abs(normH - targetHeight)
+                val betterSupport = supported && !bestSupported
+                val sameSupportAndCloser = (supported == bestSupported) && diff < bestDiff
+                if (betterSupport || sameSupportAndCloser) {
+                    bestSupported = supported
                     bestDiff = diff
                     matchedGroup = group
                     matchedIdx = i
+                    matchedHeight = normH
                 }
             }
         }
-        if (matchedGroup == null || matchedIdx < 0) return false
+        if (matchedGroup == null || matchedIdx < 0) return 0
         val override = TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIdx)
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .clearVideoSizeConstraints()
@@ -598,7 +612,7 @@ class ExoYoutubePlayer(context: Context) {
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .addOverride(override)
             .build()
-        return true
+        return matchedHeight
     }
 
     fun load(videoId: String) {
@@ -621,7 +635,8 @@ class ExoYoutubePlayer(context: Context) {
         failedSources.clear()
         retrySeq = (retrySeq + 1) % 5
         errorRetries = 0
-        retrySeekMs = 0L
+        val curMs = player?.currentPosition?.takeIf { it > 0L } ?: retrySeekMs
+        retrySeekMs = curMs
         resumeAfterRetry = true
         resolving = false
         startLoad(vid, fresh = false, attempt = retrySeq, useCache = false)
@@ -647,10 +662,13 @@ class ExoYoutubePlayer(context: Context) {
                     .build()
                 selectedHeight = 0
                 onQualitiesChanged?.invoke(availableHeights, 0, activeLiveHeight)
-            } else if (applyAdaptiveManualHeight(p, p.currentTracks, targetPref)) {
-                selectedHeight = targetPref
-                activeLiveHeight = targetPref
-                onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
+            } else {
+                val matchedHeight = applyAdaptiveManualHeight(p, p.currentTracks, targetPref)
+                if (matchedHeight > 0) {
+                    selectedHeight = matchedHeight
+                    activeLiveHeight = matchedHeight
+                    onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
+                }
             }
             return
         }
@@ -733,6 +751,8 @@ class ExoYoutubePlayer(context: Context) {
 
     private suspend fun doResolve(videoId: String, attempt: Int, useCache: Boolean, gen: Long) {
         try {
+            AppSettingsStore.awaitLoaded()
+            preferredHeight = AppSettingsStore.getPreferredQuality(appCtx)
             if (pendingTarget != videoId || resolveGen != gen) return
             val skipSnapshot = synchronized(failedSources) { failedSources.toSet() }
             var streams: YoutubeResolver.Streams? = null
@@ -819,6 +839,7 @@ class ExoYoutubePlayer(context: Context) {
                         pendingPlayState = null
                         pendingSeekMs = null
                         var startPosMs = (queuedSeek ?: retrySeekMs).coerceAtLeast(0L)
+                        retrySeekMs = 0L
                         var shouldPlay = queuedPlay ?: resumeAfterRetry
                         if (queuedPlay != null) {
                             resumeAfterRetry = queuedPlay

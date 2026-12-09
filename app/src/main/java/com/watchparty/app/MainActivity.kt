@@ -193,6 +193,21 @@ class MainActivity : ComponentActivity() {
             val openChatNonce by vm.openChatNonce.collectAsState()
             val pendingInviteJoin by pendingInviteJoinFlow.collectAsState()
             val inPipMode by pipModeFlow.collectAsState()
+            val settingsLoaded by vm.settingsLoadedFlow.collectAsState()
+
+            val remoteSettings = adminControlState.remoteSettings
+            val isAnyAdmin = updateState.isAdmin || adminControlState.isAdmin
+            val isBlockedUser = googleAccount.signedIn &&
+                adminControlState.myBlockInfo != null &&
+                !adminControlState.isPrimaryAdmin
+            val isMaintenanceLocked = googleAccount.signedIn &&
+                remoteSettings.maintenanceEnabled &&
+                !isAnyAdmin
+            val isForceUpdateLocked = googleAccount.signedIn &&
+                remoteSettings.minSupportedVersionCode > 0 &&
+                updateState.currentVersionCode < remoteSettings.minSupportedVersionCode &&
+                !isAnyAdmin
+            val gateActive = isBlockedUser || isMaintenanceLocked || isForceUpdateLocked
 
             val controller = activeRoom?.let { room ->
                 remember(room.code) {
@@ -209,7 +224,15 @@ class MainActivity : ComponentActivity() {
                 DisposableEffect(controller) {
                     onDispose { controller.destroy() }
                 }
-                RoomSyncEffects(controller)
+                if (!gateActive) {
+                    RoomSyncEffects(controller)
+                }
+            }
+
+            LaunchedEffect(gateActive, activeRoom?.code) {
+                if (gateActive && activeRoom != null) {
+                    vm.leaveRoom()
+                }
             }
 
             LaunchedEffect(openChatNonce, controller) {
@@ -219,9 +242,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(pendingInviteJoin, googleAccount.signedIn, googleAccount.email) {
+            LaunchedEffect(pendingInviteJoin, googleAccount.signedIn, googleAccount.email, settingsLoaded) {
                 val invite = pendingInviteJoin ?: return@LaunchedEffect
-                if (googleAccount.signedIn && googleAccount.email.isNotBlank()) {
+                if (googleAccount.signedIn && googleAccount.email.isNotBlank() && settingsLoaded) {
                     pendingInviteJoinFlow.value = null
                     vm.acceptIncomingInvite(invite)
                 }
@@ -236,27 +259,13 @@ class MainActivity : ComponentActivity() {
 
             val aspectW = controller?.videoAspectNum ?: 16
             val aspectH = controller?.videoAspectDen ?: 9
-            val onVideoScreen = screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1
+            val onVideoScreen = !gateActive && screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1
             LaunchedEffect(activeRoom, onVideoScreen, currentVideoId, aspectW, aspectH, googleAccount.signedIn) {
                 updateAutoPipParam(onVideoScreen, aspectW, aspectH)
                 if (googleAccount.signedIn || (activeRoom != null && currentVideoId.isNotBlank())) {
                     ensureNotificationPermissionIfNeeded()
                 }
             }
-
-            val remoteSettings = adminControlState.remoteSettings
-            val isBlockedUser = googleAccount.signedIn &&
-                adminControlState.myBlockInfo != null &&
-                !adminControlState.isPrimaryAdmin
-            val isMaintenanceLocked = googleAccount.signedIn &&
-                remoteSettings.maintenanceEnabled &&
-                !updateState.isAdmin &&
-                !adminControlState.isPrimaryAdmin
-            val isForceUpdateLocked = googleAccount.signedIn &&
-                remoteSettings.minSupportedVersionCode > 0 &&
-                updateState.currentVersionCode < remoteSettings.minSupportedVersionCode &&
-                !updateState.isAdmin &&
-                !adminControlState.isPrimaryAdmin
 
             WatchPartyTheme(darkTheme = screen is Screen.Room || screen is Screen.Admin || isBlockedUser || isMaintenanceLocked || isForceUpdateLocked) {
                 when {

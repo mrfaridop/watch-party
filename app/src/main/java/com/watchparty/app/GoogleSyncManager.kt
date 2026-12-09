@@ -30,6 +30,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -138,6 +139,7 @@ class GoogleSyncManager(private val appContext: Context) {
 
                 val myEmail = user.email?.trim()?.lowercase().orEmpty()
                 if (myEmail.isBlank()) return
+                AppSettingsStore.awaitLoaded()
                 val myName = AppSettingsStore.getSavedName(appCtx)
                     .ifBlank { user.displayName.orEmpty() }
                     .ifBlank { myEmail.substringBefore("@") }
@@ -196,9 +198,15 @@ class GoogleSyncManager(private val appContext: Context) {
 
             // 2) Ensure the room document exists before posting the chat status message.
             val roomRef = firestore.collection("rooms").document(cleanCode)
-            try {
-                val roomSnap = roomRef.get().await()
-                if (!roomSnap.exists()) {
+            val roomSnap = try {
+                roomRef.get().await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (roomSnap == null || !roomSnap.exists()) {
+                try {
                     var resolvedOther = friendEmail.trim().lowercase()
                     if (resolvedOther.isBlank()) {
                         val pairSnap = try {
@@ -236,11 +244,11 @@ class GoogleSyncManager(private val appContext: Context) {
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                     roomRef.set(initRoom).await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Room may have been created concurrently by the inviter; proceed to write message.
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // Room may have been created concurrently by the inviter; proceed to write message.
             }
 
             // 3) Post a synced System chat message so both users see Join or Cancel inside room chat.
@@ -281,6 +289,7 @@ class GoogleSyncManager(private val appContext: Context) {
     private var authListener: FirebaseAuth.AuthStateListener? = null
     private var lastBoundUid: String? = null
     private var lastBoundEmail: String? = null
+    private val listenerLock = Any()
     private val authGeneration = AtomicLong(0L)
 
     private val _account = MutableStateFlow(GoogleAccountState())
@@ -440,15 +449,17 @@ class GoogleSyncManager(private val appContext: Context) {
             scope.launch {
                 ensureUserProfile(user.uid, email, display)
                 if (authGeneration.get() == gen && auth?.currentUser?.uid == user.uid) {
-                    attachFriendsListener(email)
+                    attachFriendsListener(email, gen)
                 }
             }
         }
     }
 
     private fun detachFriendsListener() {
-        friendsListener?.remove()
-        friendsListener = null
+        synchronized(listenerLock) {
+            friendsListener?.remove()
+            friendsListener = null
+        }
     }
 
     private suspend fun ensureUserProfile(uid: String, email: String, displayName: String) {
@@ -468,8 +479,8 @@ class GoogleSyncManager(private val appContext: Context) {
                 )
                 docRef.set(payload).await()
             } else {
-                val existingName = snap.getString("displayName").orEmpty()
-                if (existingName != safeName) {
+                val existingName = snap.getString("displayName").orEmpty().trim()
+                if (existingName.isBlank()) {
                     docRef.update(
                         mapOf(
                             "displayName" to safeName,
@@ -485,16 +496,19 @@ class GoogleSyncManager(private val appContext: Context) {
         }
     }
 
-    private fun attachFriendsListener(myEmail: String) {
+    private fun attachFriendsListener(myEmail: String, expectedGen: Long) {
         val firestore = db ?: return
         val path = "pairInvites"
-        detachFriendsListener()
-        friendsListener = firestore
-            .collection("pairInvites")
-            .whereArrayContains("memberEmails", myEmail)
-            .limit(MAX_FRIENDS_QUERY)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
+        synchronized(listenerLock) {
+            if (authGeneration.get() != expectedGen) return
+            friendsListener?.remove()
+            friendsListener = firestore
+                .collection("pairInvites")
+                .whereArrayContains("memberEmails", myEmail)
+                .limit(MAX_FRIENDS_QUERY)
+                .addSnapshotListener { snapshot, error ->
+                if (authGeneration.get() != expectedGen) return@addSnapshotListener
+            if (error != null) {
                     logFirestoreError(error, FirestoreOperationType.LIST, path)
                     return@addSnapshotListener
                 }
@@ -575,6 +589,7 @@ class GoogleSyncManager(private val appContext: Context) {
                     RoomInviteNotifier.cancelNotification(appContext, prevInvite.roomCode)
                 }
             }
+        }
     }
 
     fun sendRoomInvite(roomCode: String, myName: String) {
@@ -678,7 +693,7 @@ class GoogleSyncManager(private val appContext: Context) {
             return
         }
 
-        _account.value = _account.value.copy(loading = true, error = null)
+        _account.update { it.copy(loading = true, error = null) }
 
         scope.launch {
             try {
@@ -700,19 +715,21 @@ class GoogleSyncManager(private val appContext: Context) {
                         onSuccessName(signedName.take(24))
                     }
                 }
-                _account.value = _account.value.copy(loading = false, error = null)
+                _account.update { it.copy(loading = false, error = null) }
             } catch (_: GetCredentialCancellationException) {
-                _account.value = _account.value.copy(loading = false, error = null)
+                _account.update { it.copy(loading = false, error = null) }
             } catch (t: Throwable) {
                 Log.e(TAG, "Google sign-in failed", t)
                 val msg = t.message.orEmpty()
                 if (msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true)) {
-                    _account.value = _account.value.copy(loading = false, error = null)
+                    _account.update { it.copy(loading = false, error = null) }
                 } else {
-                    _account.value = _account.value.copy(
-                        loading = false,
-                        error = "Google login fail hua: ${msg.take(120).ifBlank { "dobara try karo" }}",
-                    )
+                    _account.update {
+                        it.copy(
+                            loading = false,
+                            error = "Google login fail hua: ${msg.take(120).ifBlank { "dobara try karo" }}",
+                        )
+                    }
                 }
             }
         }

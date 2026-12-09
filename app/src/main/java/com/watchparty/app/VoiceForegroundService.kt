@@ -25,6 +25,9 @@ class VoiceForegroundService : Service() {
         private const val CHANNEL_ID = "watchparty_voice_call"
         private const val NOTIF_ID = 4102
 
+        @Volatile private var isForegroundStarted = false
+        @Volatile private var stopRequested = false
+
         fun start(context: Context) {
             val appCtx = context.applicationContext
             if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO)
@@ -32,6 +35,7 @@ class VoiceForegroundService : Service() {
             ) {
                 return
             }
+            stopRequested = false
             val intent = Intent(appCtx, VoiceForegroundService::class.java)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -45,6 +49,10 @@ class VoiceForegroundService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
+            stopRequested = true
+            if (!isForegroundStarted) {
+                return
+            }
             try {
                 appCtx.stopService(Intent(appCtx, VoiceForegroundService::class.java))
             } catch (_: Throwable) {
@@ -55,12 +63,6 @@ class VoiceForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         ensureChannel()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -72,7 +74,7 @@ class VoiceForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setContentTitle("Watch Party Voice Active")
             .setContentText("Mic active for Watch Party voice chat")
             .setOngoing(true)
@@ -81,16 +83,25 @@ class VoiceForegroundService : Service() {
             .setContentIntent(pi)
             .build()
 
+        val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
         try {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPerm) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 0
             }
             ServiceCompat.startForeground(this, NOTIF_ID, notification, fgsType)
+            isForegroundStarted = true
         } catch (_: Throwable) {
+            isForegroundStarted = false
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        if (!hasMicPerm || stopRequested) {
+            stopSelf()
         }
         return START_NOT_STICKY
     }
@@ -113,6 +124,8 @@ class VoiceForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isForegroundStarted = false
+        stopRequested = false
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {

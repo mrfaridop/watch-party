@@ -48,6 +48,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser()
+        && isNotBlocked()
         && (
           myEmail() == 'mrfaridop@gmail.com'
           || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
@@ -130,10 +131,32 @@ service cloud.firestore {
         && (listVal.size() == 1 || (isValidEmail(listVal[1]) && listVal[0] != listVal[1]));
     }
 
+    function isQueueItemOrEmpty(listVal, idx) {
+      return listVal.size() <= idx
+        || (listVal[idx] is string && listVal[idx].size() >= 1 && listVal[idx].size() <= 32);
+    }
+
+    function isQueueBatch10(listVal, offset) {
+      return isQueueItemOrEmpty(listVal, offset)
+        && isQueueItemOrEmpty(listVal, offset + 1)
+        && isQueueItemOrEmpty(listVal, offset + 2)
+        && isQueueItemOrEmpty(listVal, offset + 3)
+        && isQueueItemOrEmpty(listVal, offset + 4)
+        && isQueueItemOrEmpty(listVal, offset + 5)
+        && isQueueItemOrEmpty(listVal, offset + 6)
+        && isQueueItemOrEmpty(listVal, offset + 7)
+        && isQueueItemOrEmpty(listVal, offset + 8)
+        && isQueueItemOrEmpty(listVal, offset + 9);
+    }
+
     function isValidRoomQueue(listVal) {
       return listVal is list
         && listVal.size() <= 50
-        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 32));
+        && isQueueBatch10(listVal, 0)
+        && isQueueBatch10(listVal, 10)
+        && isQueueBatch10(listVal, 20)
+        && isQueueBatch10(listVal, 30)
+        && isQueueBatch10(listVal, 40);
     }
 
     function isValidRoomState(data) {
@@ -214,10 +237,31 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isVoiceCandidateOrEmpty(listVal, idx) {
+      return listVal.size() <= idx
+        || (listVal[idx] is string && listVal[idx].size() <= 512);
+    }
+
+    function isVoiceCandidateBatch10(listVal, offset) {
+      return isVoiceCandidateOrEmpty(listVal, offset)
+        && isVoiceCandidateOrEmpty(listVal, offset + 1)
+        && isVoiceCandidateOrEmpty(listVal, offset + 2)
+        && isVoiceCandidateOrEmpty(listVal, offset + 3)
+        && isVoiceCandidateOrEmpty(listVal, offset + 4)
+        && isVoiceCandidateOrEmpty(listVal, offset + 5)
+        && isVoiceCandidateOrEmpty(listVal, offset + 6)
+        && isVoiceCandidateOrEmpty(listVal, offset + 7)
+        && isVoiceCandidateOrEmpty(listVal, offset + 8)
+        && isVoiceCandidateOrEmpty(listVal, offset + 9);
+    }
+
     function isValidVoiceCandidates(listVal) {
       return listVal is list
         && listVal.size() <= 40
-        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 512));
+        && isVoiceCandidateBatch10(listVal, 0)
+        && isVoiceCandidateBatch10(listVal, 10)
+        && isVoiceCandidateBatch10(listVal, 20)
+        && isVoiceCandidateBatch10(listVal, 30);
     }
 
     function isValidRoomVoiceSignal(data) {
@@ -380,7 +424,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'email', 'displayName', 'reason', 'blockedByUid', 'createdAt'])
         && isValidId(data.uid)
         && isValidEmail(data.email)
-        && data.email != 'mrfaridop@gmail.com'
+        && data.email.lower() != 'mrfaridop@gmail.com'
         && data.displayName is string
         && data.displayName.size() >= 1
         && data.displayName.size() <= 48
@@ -490,6 +534,7 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(pairId)
         && isVerifiedUser()
+        && isNotBlocked()
         && myEmail() in resource.data.memberEmails;
     }
 
@@ -561,6 +606,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(peerId)
           && isVerifiedUser()
+          && isNotBlocked()
           && isValidRoomPeer(incoming())
           && incoming().clientId == peerId
           && incoming().updatedAt == request.time
@@ -570,6 +616,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(peerId)
           && isVerifiedUser()
+          && isNotBlocked()
           && isValidRoomPeer(incoming())
           && existing().uid == request.auth.uid
           && incoming().clientId == existing().clientId
@@ -628,6 +675,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(signalId)
           && isVerifiedUser()
+          && isNotBlocked()
           && isValidRoomVoiceSignal(incoming())
           && incoming().id == signalId
           && incoming().createdAt == request.time
@@ -736,7 +784,8 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(blockedUid)
-        && isAdmin();
+        && isAdmin()
+        && blockedUid != request.auth.uid;
     }
 
     // ---- Device Install Registry (/deviceInstalls/{installId}) ------------

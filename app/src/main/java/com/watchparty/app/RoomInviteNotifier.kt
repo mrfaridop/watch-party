@@ -52,6 +52,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class IncomingRoomInvite(
     val inviteId: String,
@@ -151,7 +152,7 @@ object RoomInviteNotifier {
         )
 
         val notification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setColor(0xFF00A884.toInt())
             .setContentTitle("$sender ne Watch Party invite bheja")
             .setContentText("Join dabao aur direct room chat me aao")
@@ -218,12 +219,14 @@ class InviteActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
-                GoogleSyncManager.respondToInviteStandalone(
-                    context = appCtx,
-                    roomCode = roomCode,
-                    friendEmail = fromEmail,
-                    accepted = false,
-                )
+                withTimeoutOrNull(7_000L) {
+                    GoogleSyncManager.respondToInviteStandalone(
+                        context = appCtx,
+                        roomCode = roomCode,
+                        friendEmail = fromEmail,
+                        accepted = false,
+                    )
+                }
             } finally {
                 pendingResult.finish()
             }

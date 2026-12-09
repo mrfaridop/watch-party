@@ -20,6 +20,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -167,7 +169,7 @@ class RoomClient(
     private var serverClockOffsetMs: Long? = null
 
     private var initializedVoiceSignals = false
-    private val seenSignalIds = HashSet<String>()
+    private val seenSignalIds = LinkedHashSet<String>()
     private val sentSignalDocs = Collections.synchronizedList(ArrayList<Pair<String, String>>())
 
     @Volatile
@@ -191,8 +193,13 @@ class RoomClient(
     @Volatile
     private var chatClearedAtMs = 0L
 
+    private val stateLock = Any()
+    private val roomWriteMutex = Mutex()
+    private val peerWriteMutex = Mutex()
+
     private val seqCounter = AtomicLong(System.currentTimeMillis() * 10L)
     private var initializedRoomSnap = false
+    private var initializedPeers = false
     private var lastHandledActionKey = ""
     private var lastHandledReactionId = ""
     private var lastHandledVolumeSeq = 0L
@@ -247,6 +254,7 @@ class RoomClient(
         }
         roomReady = false
         initializedVoiceSignals = false
+        initializedPeers = false
         roomListener?.remove(); roomListener = null
         peersListener?.remove(); peersListener = null
         messagesListener?.remove(); messagesListener = null
@@ -435,11 +443,6 @@ class RoomClient(
         val volumeBy = snap.getString("volumeBy").orEmpty()
         bumpSeqAbove(volumeSeq)
 
-        if (rawQueue != lastEmittedQueue) {
-            lastEmittedQueue = rawQueue
-            postMain { onQueue(rawQueue) }
-        }
-
         val now = System.currentTimeMillis()
         if (actionBy == clientId && serverUpdatedMs != null && actionAt > 0L) {
             serverClockOffsetMs = actionAt - serverUpdatedMs
@@ -447,85 +450,109 @@ class RoomClient(
         val refNow = serverNowMs()
         val actionKey = "$actionSeq:$actionBy:$action"
 
-        if (!initializedRoomSnap) {
-            initializedRoomSnap = true
-            lastHandledActionKey = actionKey
-            lastHandledReactionId = reactionId
-            lastHandledVolumeSeq = volumeSeq
-            if (hasMusicVolume) {
-                postMain { onMusicVolume(remoteVol) }
+        var queueChangedToEmit: List<String>? = null
+        var isInitial = false
+        var shouldEmitInitialVideo = false
+        var initialAdjT = 0.0
+        var shouldEmitVolume = false
+        var reactionEvent: ReactionEvent? = null
+        var playerCmdToEmit: PlayerCmd? = null
+
+        synchronized(stateLock) {
+            if (rawQueue != lastEmittedQueue) {
+                lastEmittedQueue = rawQueue
+                queueChangedToEmit = rawQueue
             }
-            if (videoId.isNotBlank() && actionBy != clientId) {
-                currentVid = videoId
-                lastPlaying = playing
-                val refMs = serverUpdatedMs ?: actionAt
-                val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
-                val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
-                lastT = adjT
-                postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
+
+            if (!initializedRoomSnap) {
+                initializedRoomSnap = true
+                isInitial = true
+                lastHandledActionKey = actionKey
+                lastHandledReactionId = reactionId
+                lastHandledVolumeSeq = volumeSeq
+                if (hasMusicVolume) {
+                    shouldEmitVolume = true
+                }
+                if (videoId.isNotBlank() && actionBy != clientId) {
+                    currentVid = videoId
+                    lastPlaying = playing
+                    val refMs = serverUpdatedMs ?: actionAt
+                    val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
+                    val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+                    lastT = adjT
+                    initialAdjT = adjT
+                    shouldEmitInitialVideo = true
+                }
+            } else {
+                if (hasMusicVolume && volumeSeq > lastHandledVolumeSeq) {
+                    lastHandledVolumeSeq = volumeSeq
+                    if (volumeBy != clientId) {
+                        shouldEmitVolume = true
+                    }
+                }
+
+                if (reactionId.isNotBlank() && reactionId != lastHandledReactionId) {
+                    lastHandledReactionId = reactionId
+                    if (reactionBy != clientId && reactionEmoji.isNotBlank()) {
+                        reactionEvent = ReactionEvent(
+                            id = reactionId,
+                            emoji = reactionEmoji,
+                            name = reactionName,
+                            mine = false,
+                            ts = now,
+                        )
+                    }
+                }
+
+                // If local cache initially had empty videoId and server later delivers an active video, always sync it.
+                if (actionKey == lastHandledActionKey) {
+                    if (videoId.isNotBlank() && currentVid.isBlank() && actionBy != clientId) {
+                        currentVid = videoId
+                        lastPlaying = playing
+                        val refMs = serverUpdatedMs ?: actionAt
+                        val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
+                        val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+                        lastT = adjT
+                        playerCmdToEmit = PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)
+                    }
+                } else {
+                    lastHandledActionKey = actionKey
+                    if (actionBy != clientId && action != "init") {
+                        if (videoId.isNotBlank()) currentVid = videoId
+                        lastPlaying = playing
+                        // Keep live latency compensation tightly bounded so phone clock skew never causes jumps.
+                        val refMs = serverUpdatedMs ?: actionAt
+                        val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 4_000L) / 1000.0) else 0.0
+                        val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+                        lastT = adjT
+
+                        playerCmdToEmit = when (action) {
+                            "load" -> if (videoId.isNotBlank()) PlayerCmd.Load(videoId, actionBy) else null
+                            "play" -> PlayerCmd.Play(adjT, now, actionBy)
+                            "pause" -> PlayerCmd.Pause(pos, now, actionBy)
+                            "seek" -> PlayerCmd.Seek(pos, now, actionBy)
+                            "prev" -> if (videoId.isNotBlank()) PlayerCmd.Previous(videoId, actionBy) else null
+                            "next" -> if (videoId.isNotBlank()) PlayerCmd.Next(videoId, actionBy) else null
+                            "sync" -> if (videoId.isNotBlank()) PlayerCmd.Sync(videoId, adjT, playing, now, actionBy) else null
+                            else -> null
+                        }
+                    }
+                }
+            }
+        }
+
+        queueChangedToEmit?.let { q -> postMain { onQueue(q) } }
+        if (shouldEmitVolume) {
+            postMain { onMusicVolume(remoteVol) }
+        }
+        if (isInitial) {
+            if (shouldEmitInitialVideo) {
+                postMain { onPlayer(PlayerCmd.Sync(videoId, initialAdjT, playing, now, actionBy)) }
             }
             return
         }
-
-        if (hasMusicVolume && volumeSeq > lastHandledVolumeSeq) {
-            lastHandledVolumeSeq = volumeSeq
-            if (volumeBy != clientId) {
-                postMain { onMusicVolume(remoteVol) }
-            }
-        }
-
-        if (reactionId.isNotBlank() && reactionId != lastHandledReactionId) {
-            lastHandledReactionId = reactionId
-            if (reactionBy != clientId && reactionEmoji.isNotBlank()) {
-                val ev = ReactionEvent(
-                    id = reactionId,
-                    emoji = reactionEmoji,
-                    name = reactionName,
-                    mine = false,
-                    ts = now,
-                )
-                postMain { onReaction(ev) }
-            }
-        }
-
-        // If local cache initially had empty videoId and server later delivers an active video, always sync it.
-        if (actionKey == lastHandledActionKey) {
-            if (videoId.isNotBlank() && currentVid.isBlank() && actionBy != clientId) {
-                currentVid = videoId
-                lastPlaying = playing
-                val refMs = serverUpdatedMs ?: actionAt
-                val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
-                val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
-                lastT = adjT
-                postMain { onPlayer(PlayerCmd.Sync(videoId, adjT, playing, now, actionBy)) }
-            }
-            return
-        }
-        lastHandledActionKey = actionKey
-        if (actionBy == clientId || action == "init") return
-
-        if (videoId.isNotBlank()) currentVid = videoId
-        lastPlaying = playing
-        // Keep live latency compensation tightly bounded so phone clock skew never causes jumps.
-        val refMs = serverUpdatedMs ?: actionAt
-        val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 4_000L) / 1000.0) else 0.0
-        val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
-        lastT = adjT
-
-        val cmd: PlayerCmd? = when (action) {
-            "load" -> if (videoId.isNotBlank()) PlayerCmd.Load(videoId, actionBy) else null
-            "play" -> PlayerCmd.Play(adjT, now, actionBy)
-            "pause" -> PlayerCmd.Pause(pos, now, actionBy)
-            "seek" -> PlayerCmd.Seek(pos, now, actionBy)
-            "prev" -> if (videoId.isNotBlank()) PlayerCmd.Previous(videoId, actionBy) else null
-            "next" -> if (videoId.isNotBlank()) PlayerCmd.Next(videoId, actionBy) else null
-            "sync" -> if (videoId.isNotBlank()) PlayerCmd.Sync(videoId, adjT, playing, now, actionBy) else null
-            else -> null
-        }
-
-        if (cmd != null) {
-            postMain { onPlayer(cmd) }
-        }
+        reactionEvent?.let { ev -> postMain { onReaction(ev) } }
+        playerCmdToEmit?.let { cmd -> postMain { onPlayer(cmd) } }
     }
 
     private fun attachPeersListener() {
@@ -645,7 +672,8 @@ class RoomClient(
                     }
                 }
 
-                emitActivePeers(newlyJoined)
+                emitActivePeers(if (initializedPeers) newlyJoined else null)
+                initializedPeers = true
             }
     }
 
@@ -714,7 +742,9 @@ class RoomClient(
                     val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
                     val text = doc.getString("text")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val ts = doc.getLong("ts") ?: System.currentTimeMillis()
-                    if (cutoff > 0L && ts <= cutoff) return@mapNotNull null
+                    val serverCreatedMs = doc.getTimestamp("createdAt")?.toDate()?.time
+                    val effectiveTs = serverCreatedMs ?: ts
+                    if (cutoff > 0L && effectiveTs <= cutoff) return@mapNotNull null
                     ChatMsg(
                         id = id,
                         name = name,
@@ -738,39 +768,43 @@ class RoomClient(
                 val now = System.currentTimeMillis()
                 try {
                     if (!created) {
-                        val writtenVoice = localVoiceActive
-                        val payload = hashMapOf<String, Any>(
-                            "clientId" to clientId,
-                            "uid" to uid,
-                            "name" to safeDisplayName,
-                            "online" to true,
-                            "voiceActive" to writtenVoice,
-                            "lastSeenMs" to now,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                        peerRef.set(payload).await()
-                        created = true
-                        if (localVoiceActive != writtenVoice) {
+                        peerWriteMutex.withLock {
+                            val writtenVoice = localVoiceActive
+                            val payload = hashMapOf<String, Any>(
+                                "clientId" to clientId,
+                                "uid" to uid,
+                                "name" to safeDisplayName,
+                                "online" to true,
+                                "voiceActive" to writtenVoice,
+                                "lastSeenMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                            peerRef.set(payload).await()
+                            created = true
+                            if (localVoiceActive != writtenVoice) {
+                                peerRef.update(
+                                    mapOf(
+                                        "name" to safeDisplayName,
+                                        "online" to true,
+                                        "voiceActive" to localVoiceActive,
+                                        "lastSeenMs" to System.currentTimeMillis(),
+                                        "updatedAt" to FieldValue.serverTimestamp(),
+                                    ),
+                                ).await()
+                            }
+                        }
+                    } else {
+                        peerWriteMutex.withLock {
                             peerRef.update(
                                 mapOf(
                                     "name" to safeDisplayName,
                                     "online" to true,
                                     "voiceActive" to localVoiceActive,
-                                    "lastSeenMs" to System.currentTimeMillis(),
+                                    "lastSeenMs" to now,
                                     "updatedAt" to FieldValue.serverTimestamp(),
                                 ),
                             ).await()
                         }
-                    } else {
-                        peerRef.update(
-                            mapOf(
-                                "name" to safeDisplayName,
-                                "online" to true,
-                                "voiceActive" to localVoiceActive,
-                                "lastSeenMs" to now,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        ).await()
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -825,37 +859,45 @@ class RoomClient(
         val cleanQueue = queue?.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
             ?.distinct()
             ?.take(MAX_QUEUE_SIZE)
-        if (cleanQueue != null) {
-            lastEmittedQueue = cleanQueue
+
+        val resolvedVid: String
+        synchronized(stateLock) {
+            if (videoId.isNotBlank()) currentVid = videoId
+            lastT = safePos
+            lastPlaying = playing
+            if (cleanQueue != null) {
+                lastEmittedQueue = cleanQueue
+            }
+            resolvedVid = currentVid
         }
 
         if (!roomReady) {
             synchronized(pendingLock) {
-                pendingPlayback = PendingPlayback(currentVid, playing, safePos, action, cleanQueue)
+                pendingPlayback = PendingPlayback(resolvedVid, playing, safePos, action, cleanQueue)
                 if (cleanQueue != null) pendingQueue = null
             }
             return
         }
 
-        val seq = nextSeq()
-        lastHandledActionKey = "$seq:$clientId:$action"
-
         scope.launch {
             try {
-                val payload = hashMapOf<String, Any>(
-                    "videoId" to currentVid,
-                    "playing" to playing,
-                    "position" to safePos,
-                    "action" to action,
-                    "actionSeq" to seq,
-                    "actionBy" to clientId,
-                    "actionAt" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-                if (cleanQueue != null) {
-                    payload["queue"] = cleanQueue
+                roomWriteMutex.withLock {
+                    val seq = nextSeq()
+                    val payload = hashMapOf<String, Any>(
+                        "videoId" to resolvedVid,
+                        "playing" to playing,
+                        "position" to safePos,
+                        "action" to action,
+                        "actionSeq" to seq,
+                        "actionBy" to clientId,
+                        "actionAt" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (cleanQueue != null) {
+                        payload["queue"] = cleanQueue
+                    }
+                    roomRef.update(payload).await()
                 }
-                roomRef.update(payload).await()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -919,19 +961,23 @@ class RoomClient(
         val clean = videoIds.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
             .distinct()
             .take(MAX_QUEUE_SIZE)
-        lastEmittedQueue = clean
+        synchronized(stateLock) {
+            lastEmittedQueue = clean
+        }
         if (!roomReady) {
             synchronized(pendingLock) { pendingQueue = clean }
             return
         }
         scope.launch {
             try {
-                roomRef.update(
-                    mapOf(
-                        "queue" to clean,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                roomWriteMutex.withLock {
+                    roomRef.update(
+                        mapOf(
+                            "queue" to clean,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
             } catch (t: Throwable) {
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
             }
@@ -972,17 +1018,21 @@ class RoomClient(
             return
         }
         val seq = nextSeq()
-        lastHandledVolumeSeq = seq
+        synchronized(stateLock) {
+            lastHandledVolumeSeq = seq
+        }
         scope.launch {
             try {
-                roomRef.update(
-                    mapOf(
-                        "musicVolume" to clamped,
-                        "volumeSeq" to seq,
-                        "volumeBy" to clientId,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                roomWriteMutex.withLock {
+                    roomRef.update(
+                        mapOf(
+                            "musicVolume" to clamped,
+                            "volumeSeq" to seq,
+                            "volumeBy" to clientId,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
             } catch (t: Throwable) {
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
             }
@@ -1031,17 +1081,19 @@ class RoomClient(
 
     fun clearChat() {
         if (!running || !roomReady) return
-        val now = System.currentTimeMillis()
+        val now = serverNowMs()
         chatClearedAtMs = now
         postMain { onChatCleared(now) }
         scope.launch {
             try {
-                roomRef.update(
-                    mapOf(
-                        "chatClearedAt" to now,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                roomWriteMutex.withLock {
+                    roomRef.update(
+                        mapOf(
+                            "chatClearedAt" to now,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
             } catch (t: Throwable) {
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
             }
@@ -1053,7 +1105,7 @@ class RoomClient(
         initializedVoiceSignals = false
         voiceSignalsListener = roomRef.collection("voiceSignals")
             .whereEqualTo("targetClientId", clientId)
-            .limit(80)
+            .limit(200)
             .addSnapshotListener { snapshot, error ->
                 if (!running) return@addSnapshotListener
                 if (error != null) {
@@ -1088,7 +1140,15 @@ class RoomClient(
                         ?.take(40)
                         ?: emptyList()
                     val isFresh = synchronized(seenSignalIds) {
-                        if (seenSignalIds.size > 500) seenSignalIds.clear()
+                        if (seenSignalIds.size > 500) {
+                            val it = seenSignalIds.iterator()
+                            var drop = 150
+                            while (it.hasNext() && drop > 0) {
+                                it.next()
+                                it.remove()
+                                drop--
+                            }
+                        }
                         seenSignalIds.add(id)
                     }
                     if (!isFresh) return@mapNotNull null
@@ -1120,29 +1180,31 @@ class RoomClient(
         val uid = auth.currentUser?.uid
         val now = System.currentTimeMillis()
         scope.launch {
-            try {
-                peerRef.update(
-                    mapOf(
-                        "voiceActive" to active,
-                        "lastSeenMs" to now,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-            } catch (_: Throwable) {
-                if (!uid.isNullOrBlank()) {
-                    try {
-                        peerRef.set(
-                            hashMapOf<String, Any>(
-                                "clientId" to clientId,
-                                "uid" to uid,
-                                "name" to safeDisplayName,
-                                "online" to true,
-                                "voiceActive" to active,
-                                "lastSeenMs" to now,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        ).await()
-                    } catch (_: Throwable) {
+            peerWriteMutex.withLock {
+                try {
+                    peerRef.update(
+                        mapOf(
+                            "voiceActive" to active,
+                            "lastSeenMs" to now,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                } catch (_: Throwable) {
+                    if (!uid.isNullOrBlank()) {
+                        try {
+                            peerRef.set(
+                                hashMapOf<String, Any>(
+                                    "clientId" to clientId,
+                                    "uid" to uid,
+                                    "name" to safeDisplayName,
+                                    "online" to true,
+                                    "voiceActive" to active,
+                                    "lastSeenMs" to now,
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                ),
+                            ).await()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }

@@ -82,6 +82,7 @@ class RoomPlaybackController(
     var videoAspectNum by mutableIntStateOf(16)
     var videoAspectDen by mutableIntStateOf(9)
     var autoVoiceAttempted = false
+    var endedAtEndWaitingLeader = false
 
     fun nowMs(): Long = SystemClock.elapsedRealtime()
 
@@ -101,6 +102,8 @@ class RoomPlaybackController(
         refPlaying = false
         playerStatus = ""
         showReplay = false
+        endedAtEndWaitingLeader = false
+        progress.userSeeking = false
         if (tempBoost2x) {
             tempBoost2x = false
             player.setPlaybackSpeed(playbackSpeed)
@@ -115,6 +118,7 @@ class RoomPlaybackController(
         intendedPlaying = true
         paused = false
         showReplay = false
+        endedAtEndWaitingLeader = false
         lastT = t
         lastPaused = false
         refT = t
@@ -141,6 +145,7 @@ class RoomPlaybackController(
         refT = t
         refAt = nowMs()
         showReplay = false
+        endedAtEndWaitingLeader = false
         player.seek(t)
     }
 
@@ -152,6 +157,8 @@ class RoomPlaybackController(
         lastPaused = true
         refPlaying = false
         showReplay = true
+        endedAtEndWaitingLeader = false
+        progress.userSeeking = false
         player.pauseAtEnd()
     }
 
@@ -180,6 +187,8 @@ class RoomPlaybackController(
 
     fun replay() {
         showReplay = false
+        endedAtEndWaitingLeader = false
+        progress.userSeeking = false
         leaderId = vm.clientId
         doPlay(0.0)
         vm.sendPlay(0.0)
@@ -377,6 +386,8 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 }
             } else if (vm.videoQueue.value.isEmpty()) {
                 controller.markVideoEnded()
+            } else {
+                controller.endedAtEndWaitingLeader = true
             }
         }
     }
@@ -403,14 +414,14 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 is PlayerCmd.Play -> {
                     controller.leaderId = cmd.by
                     controller.lastLeaderSeenAt = controller.nowMs()
-                    if (controller.paused || abs(controller.progress.position - cmd.t) > 2.5) {
+                    if (controller.paused || !controller.intendedPlaying || abs(controller.progress.position - cmd.t) > 2.5) {
                         controller.doPlay(cmd.t)
                     }
                 }
                 is PlayerCmd.Pause -> {
                     controller.leaderId = cmd.by
                     controller.lastLeaderSeenAt = controller.nowMs()
-                    if (!controller.paused || abs(controller.progress.position - cmd.t) > 2.5) {
+                    if (!controller.paused || controller.intendedPlaying || abs(controller.progress.position - cmd.t) > 2.5) {
                         controller.doPause(cmd.t)
                     }
                 }
@@ -494,11 +505,17 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         }
     }
 
+    LaunchedEffect(videoQueue.isNotEmpty(), videoHistory.isNotEmpty()) {
+        ActivePlayerBridge.notifyCommandsChanged()
+    }
+
     LaunchedEffect(controller) {
         var lastStatePushAt = 0L
         vm.peerJoined.collectLatest {
             val vid = vm.currentVideoId.value
-            if (vid.isNotBlank()) {
+            val isLeaderOrSolo = controller.leaderId.isBlank() || controller.leaderId == vm.clientId
+            val playerHasState = player.isReady() || controller.progress.duration > 0.0
+            if (vid.isNotBlank() && isLeaderOrSolo && playerHasState) {
                 val n = controller.nowMs()
                 if (n - lastStatePushAt < 5_000L) return@collectLatest
                 lastStatePushAt = n
@@ -542,6 +559,17 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 controller.nowMs() - controller.lastLeaderSeenAt > 35_000L
             if (!leaderStillInRoom || playingTimedOut) {
                 controller.leaderId = vm.clientId
+                if (controller.endedAtEndWaitingLeader) {
+                    controller.endedAtEndWaitingLeader = false
+                    val next = vm.playNextFromQueue()
+                    if (next != null) {
+                        controller.showReplay = false
+                        controller.startLocalPlayback(next)
+                        vm.addVideoSystemMessage(next, "Next from queue")
+                    } else {
+                        controller.markVideoEnded()
+                    }
+                }
             }
         }
     }
@@ -565,8 +593,18 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 controller.paused = p
                 val dur = controller.progress.duration
                 val n = controller.nowMs()
-                val dtSec = ((n - lastTickMs).coerceIn(0L, 4_000L)) / 1000.0
+                val rawGapMs = n - lastTickMs
+                val dtSec = (rawGapMs.coerceIn(0L, 4_000L)) / 1000.0
                 lastTickMs = n
+                if (rawGapMs > 4_000L) {
+                    // Coroutine stalled/backgrounded >4s; resync local reference clock instead of false seeking.
+                    controller.lastT = t
+                    if (controller.refPlaying) {
+                        controller.refT = t
+                        controller.refAt = n
+                    }
+                    return@readState
+                }
                 if (n <= controller.suppressUntil || isBuf) {
                     controller.lastT = t
                     if (isBuf && controller.refPlaying) {

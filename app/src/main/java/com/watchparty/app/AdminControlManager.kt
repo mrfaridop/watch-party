@@ -49,13 +49,16 @@ data class AdminControlState(
     val remoteSettings: AdminRemoteSettings = AdminRemoteSettings(),
     val myBlockInfo: BlockedUserInfo? = null,
     val isPrimaryAdmin: Boolean = false,
+    val isCoAdmin: Boolean = false,
     val blockedUsers: List<BlockedUserInfo> = emptyList(),
     val coAdmins: List<CoAdminInfo> = emptyList(),
     val loadingAdminData: Boolean = false,
     val savingSettings: Boolean = false,
     val actionBusyUid: String? = null,
     val error: String? = null,
-)
+) {
+    val isAdmin: Boolean get() = isPrimaryAdmin || isCoAdmin
+}
 
 class AdminControlManager {
 
@@ -98,12 +101,13 @@ class AdminControlManager {
             return
         }
         val myEmail = user.email?.trim()?.lowercase().orEmpty()
-        val primary = myEmail == PRIMARY_ADMIN_EMAIL
+        val primary = user.isEmailVerified && myEmail == PRIMARY_ADMIN_EMAIL
         _state.value = _state.value.copy(isPrimaryAdmin = primary)
 
         scope.launch {
             var loadedSettings = _state.value.remoteSettings
             var blockInfo: BlockedUserInfo? = null
+            var coAdmin = false
 
             // 1) Load global adminSettings
             try {
@@ -149,12 +153,24 @@ class AdminControlManager {
                 }
             }
 
+            // 3) Check Co-Admin role marker when verified, non-primary, and not blocked
+            if (!primary && blockInfo == null && user.isEmailVerified && user.uid.isNotBlank()) {
+                try {
+                    val aSnap = firestore.collection(ADMINS_COL).document(user.uid).get().await()
+                    coAdmin = aSnap.exists()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                }
+            }
+
             applyRuntimeFlags(loadedSettings)
             onInviteFlag(loadedSettings.inviteNotificationsEnabled)
             _state.value = _state.value.copy(
                 remoteSettings = loadedSettings,
                 myBlockInfo = blockInfo,
                 isPrimaryAdmin = primary,
+                isCoAdmin = coAdmin,
             )
         }
     }
@@ -166,7 +182,7 @@ class AdminControlManager {
     ) {
         val user = auth?.currentUser
         if (firestore == null || auth == null || user == null) return
-        val primary = user.email?.trim()?.lowercase() == PRIMARY_ADMIN_EMAIL
+        val primary = user.isEmailVerified && user.email?.trim()?.lowercase() == PRIMARY_ADMIN_EMAIL
         _state.value = _state.value.copy(loadingAdminData = true, error = null, isPrimaryAdmin = primary)
 
         scope.launch {

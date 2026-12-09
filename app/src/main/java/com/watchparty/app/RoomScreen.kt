@@ -235,8 +235,8 @@ fun RoomScreen(
     }
 
     val lastMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(lastMessageId, controller.tab) {
-        if (controller.tab == 1 && messages.isNotEmpty()) {
+    LaunchedEffect(lastMessageId, controller.tab, controller.isFullscreen, inPipMode) {
+        if (!inPipMode && !controller.isFullscreen && controller.tab == 1 && messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
     }

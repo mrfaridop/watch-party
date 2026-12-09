@@ -645,24 +645,34 @@ object YoutubeResolver {
         val ok1 = AtomicBoolean(false)
         val ok2 = AtomicBoolean(false)
         val latch = CountDownLatch(2)
-        Thread({
+        val t1 = Thread({
             try {
                 ok1.set(probeUrl(url1, userAgent, useWebHeaders, isManifest = false))
             } finally {
                 latch.countDown()
             }
-        }, "yt-probe-v").apply { isDaemon = true }.start()
-        Thread({
+        }, "yt-probe-v").apply { isDaemon = true }
+        val t2 = Thread({
             try {
                 ok2.set(probeUrl(url2, userAgent, useWebHeaders, isManifest = false))
             } finally {
                 latch.countDown()
             }
-        }, "yt-probe-a").apply { isDaemon = true }.start()
+        }, "yt-probe-a").apply { isDaemon = true }
+        t1.start()
+        t2.start()
         return try {
-            latch.await(5000, TimeUnit.MILLISECONDS)
-            ok1.get() && ok2.get()
+            val completed = latch.await(5000, TimeUnit.MILLISECONDS)
+            if (!completed) {
+                t1.interrupt()
+                t2.interrupt()
+                false
+            } else {
+                ok1.get() && ok2.get()
+            }
         } catch (_: Throwable) {
+            t1.interrupt()
+            t2.interrupt()
             false
         }
     }
@@ -678,8 +688,8 @@ object YoutubeResolver {
             conn = URL(targetUrl).openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = true
             conn.requestMethod = "GET"
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4500
+            conn.connectTimeout = 3500
+            conn.readTimeout = 3500
             conn.setRequestProperty("User-Agent", userAgent)
             if (!isManifest) {
                 conn.setRequestProperty("Range", "bytes=0-1")
@@ -976,7 +986,7 @@ object YoutubeResolver {
                 val lang = obj.optString("languageCode", "").trim().ifBlank { "und" }
                 if (baseUrl.isBlank() || !seenLangs.add(lang)) continue
                 val label = extractText(obj.optJSONObject("name"))
-                    ?: obj.optJSONObject("name")?.optString("simpleText")?.trim()
+                    ?: obj.optJSONObject("name")?.optString("simpleText")?.trim()?.takeIf { it.isNotBlank() }
                     ?: lang.uppercase(Locale.US)
                 val vttUrl = when {
                     Regex("([?&])fmt=[^&]*").containsMatchIn(baseUrl) ->
@@ -1073,11 +1083,15 @@ object YoutubeResolver {
     private fun pickAudioCandidates(formats: JSONArray?): List<String> {
         if (formats == null) return emptyList()
         var opus251: String? = null
+        var opus251IsDefault = false
         var aac140: String? = null
+        var aac140IsDefault = false
         var bestOpusUrl: String? = null
         var bestOpusBitrate = -1L
+        var bestOpusIsDefault = false
         var bestAnyUrl: String? = null
         var bestAnyBitrate = -1L
+        var bestAnyIsDefault = false
         for (i in 0 until formats.length()) {
             try {
                 val f = formats.getJSONObject(i)
@@ -1086,15 +1100,31 @@ object YoutubeResolver {
                 if (url.isBlank() || !mime.startsWith("audio/")) continue
                 val itag = f.optInt("itag", 0)
                 val bitrate = f.optLong("bitrate", 0)
-                if (itag == 251) opus251 = url
-                if (itag == 140) aac140 = url
-                if (mime.contains("opus") && bitrate > bestOpusBitrate) {
+                val audioTrack = f.optJSONObject("audioTrack")
+                val isDefault = audioTrack == null || audioTrack.optBoolean("audioIsDefault", false)
+                if (itag == 251 && (opus251 == null || (isDefault && !opus251IsDefault))) {
+                    opus251 = url
+                    opus251IsDefault = isDefault
+                }
+                if (itag == 140 && (aac140 == null || (isDefault && !aac140IsDefault))) {
+                    aac140 = url
+                    aac140IsDefault = isDefault
+                }
+                if (mime.contains("opus") && (
+                        (isDefault && !bestOpusIsDefault) ||
+                            (isDefault == bestOpusIsDefault && bitrate > bestOpusBitrate)
+                        )
+                ) {
                     bestOpusBitrate = bitrate
                     bestOpusUrl = url
+                    bestOpusIsDefault = isDefault
                 }
-                if (bitrate > bestAnyBitrate) {
+                if ((isDefault && !bestAnyIsDefault) ||
+                    (isDefault == bestAnyIsDefault && bitrate > bestAnyBitrate)
+                ) {
                     bestAnyBitrate = bitrate
                     bestAnyUrl = url
+                    bestAnyIsDefault = isDefault
                 }
             } catch (_: Throwable) {}
         }

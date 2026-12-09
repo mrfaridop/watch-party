@@ -46,6 +46,15 @@ object ActivePlayerBridge {
     internal fun unregisterService(service: PlaybackMediaService) {
         if (activeService === service) {
             activeService = null
+            controllerFuture = null
+        }
+    }
+
+    fun notifyCommandsChanged() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            activeService?.notifyCommandsChanged()
+        } else {
+            mainHandler.post { activeService?.notifyCommandsChanged() }
         }
     }
 
@@ -77,7 +86,16 @@ object ActivePlayerBridge {
 
         val appCtx = context.applicationContext
         val existingFuture = controllerFuture
-        if (existingFuture == null || existingFuture.isCancelled) {
+        val existingFailed = existingFuture != null &&
+            existingFuture.isDone &&
+            runCatching { existingFuture.get() }.isFailure
+        if (existingFuture == null || existingFuture.isCancelled || existingFailed) {
+            if (existingFailed) {
+                try {
+                    MediaController.releaseFuture(existingFuture)
+                } catch (_: Throwable) {
+                }
+            }
             try {
                 val token = SessionToken(appCtx, ComponentName(appCtx, PlaybackMediaService::class.java))
                 controllerFuture = MediaController.Builder(appCtx, token).buildAsync()
@@ -155,6 +173,16 @@ class PlaybackMediaService : MediaSessionService() {
             listeners.forEach { listener ->
                 try {
                     listener.onMediaMetadataChanged(meta)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun notifyCommandsChanged() {
+            val cmds = availableCommands
+            listeners.forEach { listener ->
+                try {
+                    listener.onAvailableCommandsChanged(cmds)
                 } catch (_: Throwable) {
                 }
             }
@@ -282,6 +310,10 @@ class PlaybackMediaService : MediaSessionService() {
 
     internal fun notifyMetadataChanged() {
         activeForwarding?.notifyMetadataChanged()
+    }
+
+    internal fun notifyCommandsChanged() {
+        activeForwarding?.notifyCommandsChanged()
     }
 
     internal fun bindCurrentPlayer() {

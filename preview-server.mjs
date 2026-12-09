@@ -40,22 +40,45 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
   };
   const range = req.headers.range;
   if (range) {
-    const match = /bytes=(\d*)-(\d*)/.exec(range);
-    if (match) {
-      const start = match[1] ? Number(match[1]) : 0;
-      const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
-      if (start <= end && start < total) {
-        headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
-        headers['Content-Length'] = String(end - start + 1);
-        res.writeHead(206, headers);
-        if (req.method === 'HEAD') {
-          res.end();
-          return;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    let start = NaN;
+    let end = NaN;
+    if (match && (match[1] !== '' || match[2] !== '')) {
+      if (match[1] === '') {
+        // Suffix byte range: bytes=-N (last N bytes)
+        const suffixLen = Number(match[2]);
+        if (Number.isFinite(suffixLen) && suffixLen > 0 && total > 0) {
+          start = Math.max(0, total - suffixLen);
+          end = total - 1;
         }
-        fs.createReadStream(filePath, { start, end }).pipe(res);
-        return;
+      } else {
+        start = Number(match[1]);
+        end = match[2] !== '' ? Math.min(Number(match[2]), total - 1) : total - 1;
       }
     }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+      res.writeHead(416, {
+        'Content-Range': `bytes */${total}`,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+    headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+    headers['Content-Length'] = String(end - start + 1);
+    res.writeHead(206, headers);
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+    return;
   }
   headers['Content-Length'] = String(total);
   res.writeHead(200, headers);
@@ -63,14 +86,21 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
     res.end();
     return;
   }
-  fs.createReadStream(filePath).pipe(res);
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500);
+    res.destroy();
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
 }
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (urlPath === '/version.json') {
-    const proto = (req.headers['x-forwarded-proto'] || 'https').toString().split(',')[0].trim();
+    const rawProto = req.headers['x-forwarded-proto'];
+    const proto = (rawProto || (req.socket?.encrypted ? 'https' : 'http')).toString().split(',')[0].trim();
     const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
     const origin = host ? `${proto}://${host}` : 'https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app';
     const payload = JSON.stringify({

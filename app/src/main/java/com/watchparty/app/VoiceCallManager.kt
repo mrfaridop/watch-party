@@ -497,6 +497,7 @@ class VoiceCallManager(
                             override fun onSetFailure(error: String?) {
                                 mainHandler.post {
                                     if (activeSessionId == sessionId && voiceEnabled) {
+                                        closePeerConnectionOnly()
                                         voiceStatus = VoiceStatus.ERROR
                                         statusMessage = "Voice offer setup fail hua"
                                     }
@@ -510,6 +511,7 @@ class VoiceCallManager(
             override fun onCreateFailure(error: String?) {
                 mainHandler.post {
                     if (activeSessionId == sessionId) {
+                        closePeerConnectionOnly()
                         voiceStatus = VoiceStatus.ERROR
                         statusMessage = "Voice offer failed"
                     }
@@ -526,9 +528,12 @@ class VoiceCallManager(
         // Deterministic glare resolution: if both sides sent offers simultaneously,
         // the smaller clientId wins and ignores the larger clientId's colliding offer.
         val currentPc = peerConnection
-        if (currentPc != null &&
+        val isMidLocalOffer = currentPc != null && (
+            currentPc.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER ||
+                (offerTimeoutJob?.isActive == true && !hasRemoteDescription)
+            )
+        if (isMidLocalOffer &&
             activeTargetClientId == signal.senderClientId &&
-            currentPc.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER &&
             myClientId < signal.senderClientId
         ) {
             return
@@ -578,6 +583,7 @@ class VoiceCallManager(
                                             override fun onSetFailure(error: String?) {
                                                 mainHandler.post {
                                                     if (activeSessionId == expectedSession && voiceEnabled) {
+                                                        closePeerConnectionOnly()
                                                         voiceStatus = VoiceStatus.ERROR
                                                         statusMessage = "Voice answer setup fail hua"
                                                     }
@@ -591,6 +597,7 @@ class VoiceCallManager(
                             override fun onCreateFailure(error: String?) {
                                 mainHandler.post {
                                     if (activeSessionId == expectedSession && voiceEnabled) {
+                                        closePeerConnectionOnly()
                                         voiceStatus = VoiceStatus.ERROR
                                         statusMessage = "Voice answer create fail hua"
                                     }
@@ -604,6 +611,7 @@ class VoiceCallManager(
             override fun onSetFailure(error: String?) {
                 mainHandler.post {
                     if (activeSessionId == expectedSession && voiceEnabled) {
+                        closePeerConnectionOnly()
                         voiceStatus = VoiceStatus.ERROR
                         statusMessage = "Voice offer apply nahi ho paya"
                     }
@@ -631,6 +639,7 @@ class VoiceCallManager(
             override fun onSetFailure(error: String?) {
                 mainHandler.post {
                     if (activeSessionId == expectedSession && voiceEnabled) {
+                        closePeerConnectionOnly()
                         voiceStatus = VoiceStatus.ERROR
                         statusMessage = "Voice answer apply nahi ho paya"
                     }
@@ -804,6 +813,7 @@ class VoiceCallManager(
             delay(6_500L)
             if (!voiceEnabled || activeSessionId != sessionId || hasRemoteDescription) return@launch
             if (offerRetryCount >= 3) {
+                closePeerConnectionOnly()
                 voiceStatus = VoiceStatus.ERROR
                 statusMessage = "Voice connect nahi ho paya — Retry dabao"
                 return@launch
@@ -835,6 +845,7 @@ class VoiceCallManager(
     ) {
         if (iceReconnectJob?.isActive == true) return
         if (iceReconnectCount >= 4) {
+            closePeerConnectionOnly()
             voiceStatus = VoiceStatus.ERROR
             statusMessage = "Voice network drop hua — Retry dabao"
             return
@@ -958,6 +969,7 @@ class VoiceCallManager(
         } catch (_: Throwable) {
         }
         audioDeviceModule = null
+        mainHandler.removeCallbacksAndMessages(null)
         scope.cancel()
     }
 

@@ -458,7 +458,7 @@
           "format": "date-time"
         }
       },
-      "required": ["uid"]
+      "required": ["uid", "email", "displayName", "addedByUid", "createdAt"]
     },
     "AdminSettings": {
       "title": "AdminSettings",
@@ -693,7 +693,10 @@
     },
     "/appConfig/{configId}": {
       "schema": {
-        "$ref": "#/entities/AppRelease"
+        "oneOf": [
+          { "$ref": "#/entities/AppRelease" },
+          { "$ref": "#/entities/AdminSettings" }
+        ]
       },
       "description": "Global read-only app configuration documents ('latestRelease' for AppRelease, 'adminSettings' for AdminSettings), writable only by verified admins."
     },

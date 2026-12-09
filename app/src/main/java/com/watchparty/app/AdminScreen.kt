@@ -1247,15 +1247,26 @@ fun ForceUpdateGateScreen(
                 textAlign = TextAlign.Center,
             )
             if (updateState.downloading) {
-                LinearProgressIndicator(
-                    progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
-                    color = Wa.Green,
-                    trackColor = Wa.DarkLine,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                )
+                if (updateState.downloadProgress >= 0f) {
+                    LinearProgressIndicator(
+                        progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
+                        color = Wa.Green,
+                        trackColor = Wa.DarkLine,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = Wa.Green,
+                        trackColor = Wa.DarkLine,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                    )
+                }
             }
             updateState.error?.let { err ->
                 Text(text = err, color = Color(0xFFFFB4B4), fontSize = 12.sp, textAlign = TextAlign.Center)

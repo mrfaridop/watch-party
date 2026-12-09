@@ -7,6 +7,7 @@ import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -117,6 +118,7 @@ class DeviceInstallTracker(private val appContext: Context) {
 
         scope.launch {
             try {
+                AppSettingsStore.awaitLoaded()
                 val (verCode, verName) = readAppVersion()
                 val safeName = displayNameOverride.trim()
                     .ifBlank { AppSettingsStore.getSavedName(appContext).trim() }
@@ -147,39 +149,51 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val docId = "dev-${installShort}-${uidShort}".take(64)
                 val docRef = firestore.collection(COLLECTION).document(docId)
 
-                val snap = try {
-                    docRef.get().await()
+                val (snap, getFailed) = try {
+                    docRef.get().await() to false
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Throwable) {
-                    null
+                    null to true
                 }
 
-                if (snap == null || !snap.exists()) {
-                    val payload = hashMapOf<String, Any>(
-                        "installId" to docId,
-                        "uid" to user.uid,
-                        "email" to email,
-                        "displayName" to safeName,
-                        "deviceModel" to deviceModel,
-                        "androidVersion" to androidVer,
-                        "appVersionName" to verName,
-                        "appVersionCode" to verCode,
-                        "lastSeenMs" to now,
-                        "firstSeenAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                    docRef.set(payload).await()
-                } else {
-                    docRef.update(
-                        mapOf(
-                            "displayName" to safeName,
-                            "deviceModel" to deviceModel,
-                            "androidVersion" to androidVer,
-                            "appVersionName" to verName,
-                            "appVersionCode" to verCode,
-                            "lastSeenMs" to now,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    ).await()
+                val createPayload = hashMapOf<String, Any>(
+                    "installId" to docId,
+                    "uid" to user.uid,
+                    "email" to email,
+                    "displayName" to safeName,
+                    "deviceModel" to deviceModel,
+                    "androidVersion" to androidVer,
+                    "appVersionName" to verName,
+                    "appVersionCode" to verCode,
+                    "lastSeenMs" to now,
+                    "firstSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                val updatePayload = mapOf(
+                    "displayName" to safeName,
+                    "deviceModel" to deviceModel,
+                    "androidVersion" to androidVer,
+                    "appVersionName" to verName,
+                    "appVersionCode" to verCode,
+                    "lastSeenMs" to now,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+
+                when {
+                    snap != null && !snap.exists() -> docRef.set(createPayload).await()
+                    snap != null && snap.exists() -> docRef.update(updatePayload).await()
+                    getFailed -> {
+                        try {
+                            docRef.update(updatePayload).await()
+                        } catch (fe: FirebaseFirestoreException) {
+                            if (fe.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                                docRef.set(createPayload).await()
+                            } else {
+                                throw fe
+                            }
+                        }
+                    }
                 }
                 AppSettingsStore.recordCheckin(appContext, now, sig)
             } catch (ce: CancellationException) {

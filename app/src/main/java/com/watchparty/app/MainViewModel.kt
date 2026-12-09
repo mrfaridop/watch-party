@@ -32,6 +32,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val savedNameFlow: StateFlow<String> = AppSettingsStore.savedNameFlow
+    val settingsLoadedFlow: StateFlow<Boolean> = AppSettingsStore.loadedFlow
 
     private val _screen = MutableStateFlow<Screen>(Screen.Home)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
@@ -275,6 +276,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signOutGoogle(activity: Activity? = null) {
         adminControls.clearSession()
+        updateManager.clearSession()
         googleSync.inviteNotificationsEnabled = true
         if (_activeRoom.value != null || client != null) {
             leaveRoom(onCleanupDone = { googleSync.signOut(activity) })
@@ -377,7 +379,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openAdminDashboard() {
-        if (updateState.value.isAdmin) {
+        if (updateState.value.isAdmin || adminControls.state.value.isAdmin) {
             _screen.value = Screen.Admin
         }
     }
@@ -837,7 +839,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val cur = _currentVideoId.value
         _videoHistory.value = hist.dropLast(1)
         val updatedQueue = if (cur.isNotBlank() && cur != prev) {
-            (listOf(cur) + _videoQueue.value).distinct().take(50).also { _videoQueue.value = it }
+            (listOf(cur) + _videoQueue.value).distinct().take(effectiveQueueCap()).also { _videoQueue.value = it }
         } else {
             _videoQueue.value
         }

@@ -105,6 +105,7 @@ fun HomeScreen(
         (activity as? LifecycleOwner) ?: (context as? LifecycleOwner)
     }
     val storedName by vm.savedNameFlow.collectAsState()
+    val settingsLoaded by vm.settingsLoadedFlow.collectAsState()
     var name by remember { mutableStateOf(storedName.ifBlank { vm.savedName }) }
     LaunchedEffect(storedName) {
         if (name.isBlank() && storedName.isNotBlank()) {
@@ -162,8 +163,8 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(googleAccount.signedIn, googleAccount.displayName) {
-        if (name.isBlank() && googleAccount.displayName.isNotBlank()) {
+    LaunchedEffect(settingsLoaded, googleAccount.signedIn, googleAccount.displayName) {
+        if (settingsLoaded && name.isBlank() && googleAccount.displayName.isNotBlank()) {
             name = googleAccount.displayName.take(24)
             vm.updateDisplayName(name)
         }
@@ -185,14 +186,15 @@ fun HomeScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 20.dp),
         ) {
+            val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
             HomeHeader(
                 currentVersionName = updateState.currentVersionName,
                 updateAvailable = updateState.updateAvailable,
                 checkingUpdate = updateState.checking,
-                isAdmin = updateState.isAdmin,
+                isAdmin = isAdminUser,
                 onAdminClick = { vm.openAdminDashboard() },
                 onUpdateIconClick = {
-                    if (updateState.updateAvailable || updateState.isAdmin) {
+                    if (updateState.updateAvailable || isAdminUser) {
                         vm.clearUpdateMessages()
                         showUpdateDialog = true
                     } else {
@@ -208,9 +210,12 @@ fun HomeScreen(
             )
 
             val remoteBroadcast = adminControlState.remoteSettings
+            val effectiveBroadcastId = remoteBroadcast.broadcastId.ifBlank {
+                "default:${remoteBroadcast.broadcastTitle.hashCode()}:${remoteBroadcast.broadcastMessage.hashCode()}"
+            }
             val showBroadcast = remoteBroadcast.broadcastEnabled &&
                 remoteBroadcast.broadcastMessage.isNotBlank() &&
-                (remoteBroadcast.broadcastId.isBlank() || dismissedBroadcastId != remoteBroadcast.broadcastId)
+                dismissedBroadcastId != effectiveBroadcastId
             AnimatedVisibility(
                 visible = showBroadcast,
                 enter = fadeIn() + expandVertically(),
@@ -221,7 +226,7 @@ fun HomeScreen(
                         title = remoteBroadcast.broadcastTitle.ifBlank { "Announcement" },
                         message = remoteBroadcast.broadcastMessage,
                         onDismiss = {
-                            vm.dismissBroadcast(remoteBroadcast.broadcastId.ifBlank { "default" })
+                            vm.dismissBroadcast(effectiveBroadcastId)
                         },
                     )
                     Spacer(Modifier.height(12.dp))
@@ -309,8 +314,9 @@ fun HomeScreen(
     }
 
     if (showUpdateDialog) {
+        val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
         AppUpdateDialog(
-            state = updateState,
+            state = if (updateState.isAdmin == isAdminUser) updateState else updateState.copy(isAdmin = isAdminUser),
             devicesState = installedDevicesState,
             onDismiss = { showUpdateDialog = false },
             onCheckNow = {

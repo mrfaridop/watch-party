@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,6 +59,11 @@ object AppSettingsStore {
     private val _dismissedBroadcastId = MutableStateFlow("")
     val dismissedBroadcastIdFlow: StateFlow<String> = _dismissedBroadcastId.asStateFlow()
 
+    private val _loaded = MutableStateFlow(false)
+    val loadedFlow: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private val initialLoaded = CompletableDeferred<Unit>()
+
     fun init(context: Context) {
         if (appContext != null) return
         synchronized(this) {
@@ -65,17 +71,28 @@ object AppSettingsStore {
             val app = context.applicationContext
             appContext = app
             scope.launch {
-                app.watchPartyDataStore.data
-                    .catch { err ->
-                        if (err is IOException) emit(emptyPreferences()) else throw err
-                    }
-                    .collect { prefs ->
-                        _savedName.value = prefs[KEY_NAME].orEmpty()
-                        _preferredQuality.value = (prefs[KEY_PREFERRED_QUALITY] ?: 0).coerceAtLeast(0)
-                        _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
-                    }
+                try {
+                    app.watchPartyDataStore.data
+                        .catch { err ->
+                            if (err is IOException) emit(emptyPreferences()) else throw err
+                        }
+                        .collect { prefs ->
+                            _savedName.value = prefs[KEY_NAME].orEmpty()
+                            _preferredQuality.value = (prefs[KEY_PREFERRED_QUALITY] ?: 0).coerceAtLeast(0)
+                            _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
+                            if (!initialLoaded.isCompleted) initialLoaded.complete(Unit)
+                            _loaded.value = true
+                        }
+                } finally {
+                    if (!initialLoaded.isCompleted) initialLoaded.complete(Unit)
+                    _loaded.value = true
+                }
             }
         }
+    }
+
+    suspend fun awaitLoaded() {
+        initialLoaded.await()
     }
 
     fun getSavedName(context: Context): String {

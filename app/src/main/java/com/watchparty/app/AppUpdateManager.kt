@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +32,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 
 data class AppReleaseInfo(
     val versionCode: Int,
@@ -75,6 +78,7 @@ class AppUpdateManager(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+    private val downloadGen = AtomicLong(0L)
     private var autoPublishedVersionCode: Int = 0
 
     private val currentVersionCode: Int
@@ -151,6 +155,43 @@ class AppUpdateManager(private val appContext: Context) {
         }
     }
 
+    private suspend fun resolveIsAdmin(
+        firestore: FirebaseFirestore?,
+        user: com.google.firebase.auth.FirebaseUser?,
+    ): Boolean {
+        if (user == null || !user.isEmailVerified) return false
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (email == ADMIN_EMAIL) return true
+        if (firestore == null || user.uid.isBlank()) return false
+        return try {
+            val blocked = try {
+                firestore.collection("blockedUsers").document(user.uid).get().await().exists()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
+            if (blocked) return false
+            firestore.collection("admins").document(user.uid).get().await().exists()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun clearSession() {
+        checkJob?.cancel()
+        autoPublishedVersionCode = 0
+        _state.update {
+            it.copy(
+                isAdmin = false,
+                checking = false,
+                publishing = false,
+            )
+        }
+    }
+
     fun checkForUpdates(
         firestore: FirebaseFirestore?,
         auth: FirebaseAuth?,
@@ -161,33 +202,40 @@ class AppUpdateManager(private val appContext: Context) {
         checkJob = scope.launch {
             val user = auth?.currentUser
             val userEmail = user?.email?.trim()?.lowercase().orEmpty()
-            val admin = user != null && user.isEmailVerified && userEmail == ADMIN_EMAIL
+            var admin = user != null && user.isEmailVerified && userEmail == ADMIN_EMAIL
 
             _state.update {
                 it.copy(
                     checking = true,
-                    isAdmin = admin,
+                    isAdmin = admin || (user != null && it.isAdmin),
                     error = if (manual) null else it.error,
                     statusMessage = if (manual) null else it.statusMessage,
                 )
             }
 
             try {
+                if (!admin && user != null) {
+                    admin = resolveIsAdmin(firestore, user)
+                    _state.update { it.copy(isAdmin = admin) }
+                }
+
                 val httpRelease = if (updateBaseUrl.startsWith("https://")) {
                     fetchReleaseFromHttp("$updateBaseUrl/version.json")
                 } else {
                     null
                 }
 
-                var firestoreRelease = if (firestore != null && user != null) {
-                    fetchReleaseFromFirestore(firestore)
-                } else {
-                    null
+                var firestoreReadOk = false
+                var firestoreRelease: AppReleaseInfo? = null
+                if (firestore != null && user != null) {
+                    val (ok, rel) = fetchReleaseFromFirestore(firestore)
+                    firestoreReadOk = ok
+                    firestoreRelease = rel
                 }
 
-                // When the owner installs and opens a newer release build, automatically sync
-                // appConfig/latestRelease in Firestore so friends immediately get the update card.
-                if (admin && user != null && firestore != null && defaultApkUrl.startsWith("https://")) {
+                // When an admin installs and opens a newer release build, automatically sync
+                // appConfig/latestRelease in Firestore (only when Firestore read succeeded).
+                if (admin && user != null && firestore != null && firestoreReadOk && defaultApkUrl.startsWith("https://")) {
                     val remoteCode = firestoreRelease?.versionCode ?: 0
                     if (currentVersionCode > remoteCode && autoPublishedVersionCode != currentVersionCode) {
                         val published = publishReleaseInternal(
@@ -315,10 +363,10 @@ class AppUpdateManager(private val appContext: Context) {
         }
     }
 
-    private suspend fun fetchReleaseFromFirestore(firestore: FirebaseFirestore): AppReleaseInfo? {
+    private suspend fun fetchReleaseFromFirestore(firestore: FirebaseFirestore): Pair<Boolean, AppReleaseInfo?> {
         return try {
             val snap = firestore.collection("appConfig").document("latestRelease").get().await()
-            if (!snap.exists()) return null
+            if (!snap.exists()) return true to null
             val versionCode = (snap.getLong("versionCode") ?: 0L).toInt()
             val versionName = snap.getString("versionName")?.trim().orEmpty()
             val apkUrl = snap.getString("apkUrl")?.trim().orEmpty()
@@ -326,9 +374,9 @@ class AppUpdateManager(private val appContext: Context) {
             val releaseNotes = snap.getString("releaseNotes")?.trim().orEmpty()
             val apkSizeBytes = (snap.getLong("apkSizeBytes") ?: 0L).coerceAtLeast(0L)
             if (versionCode <= 0 || versionName.isBlank() || !apkUrl.startsWith("https://")) {
-                return null
+                return true to null
             }
-            AppReleaseInfo(
+            true to AppReleaseInfo(
                 versionCode = versionCode,
                 versionName = versionName.take(32),
                 apkUrl = apkUrl.take(512),
@@ -340,7 +388,7 @@ class AppUpdateManager(private val appContext: Context) {
             throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Firestore appConfig/latestRelease read failed: ${t.message}")
-            null
+            false to null
         }
     }
 
@@ -403,7 +451,7 @@ class AppUpdateManager(private val appContext: Context) {
         onDone: (String?) -> Unit,
     ) {
         val user = auth?.currentUser
-        if (firestore == null || user == null || !user.isEmailVerified || user.email?.trim()?.lowercase() != ADMIN_EMAIL) {
+        if (firestore == null || user == null || !user.isEmailVerified) {
             onDone("Sirf app admin hi update publish kar sakta hai.")
             return
         }
@@ -429,6 +477,13 @@ class AppUpdateManager(private val appContext: Context) {
 
         _state.update { it.copy(publishing = true, error = null) }
         scope.launch {
+            if (!resolveIsAdmin(firestore, user)) {
+                _state.update { it.copy(publishing = false, isAdmin = false) }
+                withContext(Dispatchers.Main) {
+                    onDone("Sirf app admin hi update publish kar sakta hai.")
+                }
+                return@launch
+            }
             val saved = publishReleaseInternal(
                 firestore = firestore,
                 uid = user.uid,
@@ -472,17 +527,19 @@ class AppUpdateManager(private val appContext: Context) {
                     statusMessage = "APK ready hai — install khul raha hai…",
                 )
             }
-            triggerApkInstall(context, targetFile)
+            triggerApkInstall(appContext, targetFile)
             return
         }
 
         if (!release.apkUrl.startsWith("https://")) {
-            openDownloadInBrowser(context, release)
+            openDownloadInBrowser(appContext, release)
             return
         }
 
-        downloadJob?.cancel()
+        val prevJob = downloadJob
+        val myGen = downloadGen.incrementAndGet()
         downloadJob = scope.launch {
+            prevJob?.cancelAndJoin()
             _state.update {
                 it.copy(
                     downloading = true,
@@ -514,7 +571,7 @@ class AppUpdateManager(private val appContext: Context) {
                         )
                     }
                     withContext(Dispatchers.Main) {
-                        openDownloadInBrowser(context, release)
+                        openDownloadInBrowser(appContext, release)
                     }
                     return@launch
                 }
@@ -526,23 +583,30 @@ class AppUpdateManager(private val appContext: Context) {
 
                 var downloaded = 0L
                 var headerChecked = false
+                val headerBuf = ByteArray(4)
+                var headerLen = 0
                 var lastUiUpdateMs = 0L
 
                 BufferedInputStream(conn.inputStream, 32 * 1024).use { input ->
                     FileOutputStream(partFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
+                            ensureActive()
                             val read = input.read(buf)
                             if (read <= 0) break
                             if (!headerChecked) {
-                                headerChecked = true
-                                val isZip = read >= 4 &&
-                                    buf[0] == 0x50.toByte() &&
-                                    buf[1] == 0x4B.toByte() &&
-                                    buf[2] == 0x03.toByte() &&
-                                    buf[3] == 0x04.toByte()
-                                if (!isZip) {
-                                    throw HtmlFallbackException("Downloaded stream is not an APK")
+                                val take = minOf(read, 4 - headerLen)
+                                System.arraycopy(buf, 0, headerBuf, headerLen, take)
+                                headerLen += take
+                                if (headerLen == 4) {
+                                    headerChecked = true
+                                    val isZip = headerBuf[0] == 0x50.toByte() &&
+                                        headerBuf[1] == 0x4B.toByte() &&
+                                        headerBuf[2] == 0x03.toByte() &&
+                                        headerBuf[3] == 0x04.toByte()
+                                    if (!isZip) {
+                                        throw HtmlFallbackException("Downloaded stream is not an APK")
+                                    }
                                 }
                             }
                             output.write(buf, 0, read)
@@ -572,7 +636,7 @@ class AppUpdateManager(private val appContext: Context) {
                     }
                 }
 
-                if (downloaded < MIN_VALID_APK_BYTES) {
+                if (!headerChecked || downloaded < MIN_VALID_APK_BYTES) {
                     throw HtmlFallbackException("Downloaded file too small for APK")
                 }
 
@@ -596,7 +660,7 @@ class AppUpdateManager(private val appContext: Context) {
                 }
 
                 withContext(Dispatchers.Main) {
-                    triggerApkInstall(context, targetFile)
+                    triggerApkInstall(appContext, targetFile)
                 }
             } catch (_: HtmlFallbackException) {
                 partFile.delete()
@@ -609,27 +673,31 @@ class AppUpdateManager(private val appContext: Context) {
                     )
                 }
                 withContext(Dispatchers.Main) {
-                    openDownloadInBrowser(context, release)
+                    openDownloadInBrowser(appContext, release)
                 }
             } catch (ce: CancellationException) {
                 partFile.delete()
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        downloadProgress = 0f,
-                        statusMessage = null,
-                    )
+                if (downloadGen.get() == myGen) {
+                    _state.update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = 0f,
+                            statusMessage = null,
+                        )
+                    }
                 }
                 throw ce
             } catch (t: Throwable) {
                 partFile.delete()
                 Log.e(TAG, "APK download failed", t)
-                _state.update {
-                    it.copy(
-                        downloading = false,
-                        downloadProgress = 0f,
-                        error = "Download fail hua. Neeche 'Open in Browser' se download kar sakte ho.",
-                    )
+                if (downloadGen.get() == myGen) {
+                    _state.update {
+                        it.copy(
+                            downloading = false,
+                            downloadProgress = 0f,
+                            error = "Download fail hua. Neeche 'Open in Browser' se download kar sakte ho.",
+                        )
+                    }
                 }
             } finally {
                 conn?.disconnect()
