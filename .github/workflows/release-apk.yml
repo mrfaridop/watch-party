@@ -18,26 +18,106 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build Signed Release APK
+    name: Build & Publish Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Extract version, release notes & check prebuilt APK
+        id: meta
+        env:
+          HAS_CUSTOM_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, pathlib, re, subprocess
+
+          text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          ver_name_m = re.search(r'versionName\s*=\s*"([^"]+)"', text)
+          ver_code_m = re.search(r'versionCode\s*=\s*(\d+)', text)
+          notes_m = re.search(r'resValue\(\s*"string"\s*,\s*"wp_release_notes"\s*,\s*"([^"]*)"\s*\)', text)
+
+          if not ver_name_m or not ver_code_m:
+              raise SystemExit("Could not parse versionName / versionCode from app/build.gradle.kts")
+
+          version_name = ver_name_m.group(1).strip()
+          version_code = ver_code_m.group(1).strip()
+          release_notes = notes_m.group(1).strip() if notes_m else "Watch Party Android release."
+
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          tag = ref_name if (ref_type == "tag" and ref_name.startswith("v")) else f"v{version_name}"
+
+          use_prebuilt = False
+          has_custom_ks = os.environ.get("HAS_CUSTOM_KEYSTORE", "").lower() == "true"
+          apk_path = pathlib.Path("WatchParty.apk")
+
+          if not has_custom_ks and apk_path.is_file() and apk_path.stat().st_size > 1_000_000:
+              sdk_roots = [
+                  os.environ.get("ANDROID_HOME", ""),
+                  os.environ.get("ANDROID_SDK_ROOT", ""),
+                  "/usr/local/lib/android/sdk",
+                  "/opt/android/sdk",
+              ]
+              aapt2_candidates = []
+              for root in sdk_roots:
+                  if root:
+                      aapt2_candidates.extend(glob.glob(f"{root}/build-tools/*/aapt2"))
+              aapt2_candidates.sort()
+              if aapt2_candidates:
+                  res = subprocess.run(
+                      [aapt2_candidates[-1], "dump", "badging", str(apk_path)],
+                      text=True,
+                      capture_output=True,
+                  )
+                  first_line = (res.stdout.splitlines() or [""])[0]
+                  if (
+                      res.returncode == 0
+                      and f"versionCode='{version_code}'" in first_line
+                      and f"versionName='{version_name}'" in first_line
+                  ):
+                      use_prebuilt = True
+                      print(f"Verified prebuilt signed WatchParty.apk matches v{version_name} (Build {version_code}).")
+                  else:
+                      print(f"Prebuilt WatchParty.apk metadata mismatch ({first_line}); will rebuild from source.")
+              else:
+                  print("aapt2 not found; will rebuild from source.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"use_prebuilt={'true' if use_prebuilt else 'false'}\n")
+              out.write("release_notes<<EOF\n")
+              out.write(f"{release_notes}\n")
+              out.write("EOF\n")
+          PY
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        if: steps.meta.outputs.use_prebuilt != 'true'
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept preinstalled Android SDK licenses
+        if: steps.meta.outputs.use_prebuilt != 'true'
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          SDKMANAGER=$(ls -1 "${SDK_DIR}"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        if: steps.meta.outputs.use_prebuilt != 'true'
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Configure optional production keystore from secrets
+        if: steps.meta.outputs.use_prebuilt != 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -57,38 +137,8 @@ jobs:
             echo "No custom KEYSTORE_* secrets set; using project signing config from app/build.gradle.kts."
           fi
 
-      - name: Extract version & release notes
-        id: meta
-        run: |
-          python3 - <<'PY'
-          import os, re, pathlib
-
-          text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
-          ver_name_m = re.search(r'versionName\s*=\s*"([^"]+)"', text)
-          ver_code_m = re.search(r'versionCode\s*=\s*(\d+)', text)
-          notes_m = re.search(r'resValue\(\s*"string"\s*,\s*"wp_release_notes"\s*,\s*"([^"]*)"\s*\)', text)
-
-          if not ver_name_m or not ver_code_m:
-              raise SystemExit("Could not parse versionName / versionCode from app/build.gradle.kts")
-
-          version_name = ver_name_m.group(1).strip()
-          version_code = ver_code_m.group(1).strip()
-          release_notes = notes_m.group(1).strip() if notes_m else "Watch Party Android release."
-
-          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
-          ref_name = os.environ.get("GITHUB_REF_NAME", "")
-          tag = ref_name if (ref_type == "tag" and ref_name.startswith("v")) else f"v{version_name}"
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"version_name={version_name}\n")
-              out.write(f"version_code={version_code}\n")
-              out.write(f"tag={tag}\n")
-              out.write("release_notes<<EOF\n")
-              out.write(f"{release_notes}\n")
-              out.write("EOF\n")
-          PY
-
       - name: Build release APK
+        if: steps.meta.outputs.use_prebuilt != 'true'
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -98,8 +148,14 @@ jobs:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+          USE_PREBUILT: ${{ steps.meta.outputs.use_prebuilt }}
         run: |
-          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ "$USE_PREBUILT" = "true" ]; then
+            APK_SRC="WatchParty.apk"
+          else
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          fi
+
           if [ ! -f "$APK_SRC" ]; then
             echo "Release APK not found at $APK_SRC" >&2
             exit 1
@@ -126,19 +182,20 @@ jobs:
           EOF
 
       - name: Upload workflow APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: WatchParty-v${{ steps.meta.outputs.version_name }}-b${{ steps.meta.outputs.version_code }}
           path: release-artifacts/WatchParty-v${{ steps.meta.outputs.version_name }}.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Watch Party v${{ steps.meta.outputs.version_name }} (Build ${{ steps.meta.outputs.version_code }})
           body_path: release-artifacts/release-notes.md
-          make_latest: true
+          make_latest: 'true'
+          overwrite_files: true
           fail_on_unmatched_files: true
           files: |
             release-artifacts/WatchParty-v${{ steps.meta.outputs.version_name }}.apk
