@@ -761,12 +761,23 @@ service cloud.firestore {
         && blockedUid != request.auth.uid;
     }
 
+    function isOwnDeviceInstallId(installId) {
+      return (
+        (request.auth.uid.size() >= 12 && installId.matches('^dev-[a-zA-Z0-9_\\-]{1,24}-' + request.auth.uid[0:12] + '$'))
+        || installId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]{4,35}$')
+      );
+    }
+
     // ---- Device Install Registry (/deviceInstalls/{installId}) ------------
     match /deviceInstalls/{installId} {
       allow get: if isSignedIn()
         && isValidId(installId)
         && isVerifiedUser()
-        && (isAdmin() || resource.data.uid == request.auth.uid);
+        && (
+          isAdmin()
+          || (resource != null && resource.data.uid == request.auth.uid)
+          || (resource == null && isOwnDeviceInstallId(installId))
+        );
 
       allow list: if isSignedIn()
         && isAdmin();

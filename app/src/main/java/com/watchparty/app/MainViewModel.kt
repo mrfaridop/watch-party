@@ -378,6 +378,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun cleanDuplicateInstalledDevices() {
+        deviceTracker.removeDuplicateDeviceRecords(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+        )
+    }
+
     fun openAdminDashboard() {
         if (updateState.value.isAdmin || adminControls.state.value.isAdmin) {
             _screen.value = Screen.Admin

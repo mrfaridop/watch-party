@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.58';
-const BUILD_NUM = 72;
-const RELEASE_NOTES = 'Spotify Web Login unblocked: enabled Widevine DRM permission, anti-block EME guard, clean Chrome UA, OAuth popup sign-in, Mobile/Desktop switch, and Liked Songs plus private playlist sync inside Spotify Web alongside Quick Sync.';
+const VERSION = '0.3.59';
+const BUILD_NUM = 73;
+const RELEASE_NOTES = 'Fixed Admin Panel missing non-admin devices: updated Firestore device rules, added live 2-minute foreground heartbeat with green Online badge and filter, switched to stable per-phone device IDs, and added 1-tap duplicate cleanup.';
 
 function fileSizeBytes(filePath) {
   try {

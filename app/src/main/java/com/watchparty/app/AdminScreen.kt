@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 
 private enum class DeviceFilter(val label: String) {
     ALL("All"),
+    ONLINE("Online"),
     ACTIVE_24H("Active 24h"),
     OUTDATED("Outdated"),
     BLOCKED("Blocked"),
@@ -273,6 +274,10 @@ fun AdminScreen(
                     onDeleteDevice = { installId ->
                         vm.removeInstalledDevice(installId)
                     },
+                    onCleanDuplicates = {
+                        vm.cleanDuplicateInstalledDevices()
+                        Toast.makeText(context, "Old duplicate devices clean ho rahe hain…", Toast.LENGTH_SHORT).show()
+                    },
                 )
 
                 2 -> AdminControlsTab(
@@ -470,6 +475,7 @@ private fun AdminDevicesTab(
     onMakeCoAdmin: (InstalledDeviceInfo) -> Unit,
     onRemoveCoAdmin: (String) -> Unit,
     onDeleteDevice: (String) -> Unit,
+    onCleanDuplicates: () -> Unit,
 ) {
     WaTextField(
         value = searchQuery,
@@ -520,6 +526,7 @@ private fun AdminDevicesTab(
                 dev.appVersionName.lowercase().contains(query)
             val matchesFilter = when (activeFilter) {
                 DeviceFilter.ALL -> true
+                DeviceFilter.ONLINE -> dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
                 DeviceFilter.ACTIVE_24H -> dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
                 DeviceFilter.OUTDATED -> dev.appVersionCode < latestBuildCode
                 DeviceFilter.BLOCKED -> dev.uid in blockedUids
@@ -529,11 +536,42 @@ private fun AdminDevicesTab(
         }
     }
 
-    Text(
-        text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)",
-        color = Wa.DarkMuted,
-        fontSize = 11.sp,
-    )
+    val duplicateCount = remember(devicesState.devices) {
+        val uniqueGroups = devicesState.devices
+            .map { "${it.uid.lowercase()}|${it.deviceModel.lowercase()}" }
+            .toSet()
+            .size
+        (devicesState.devices.size - uniqueGroups).coerceAtLeast(0)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)",
+            color = Wa.DarkMuted,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (duplicateCount > 0) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFFFB74D).copy(alpha = 0.16f))
+                    .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = onCleanDuplicates)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Clean $duplicateCount duplicate${if (duplicateCount > 1) "s" else ""}",
+                    color = Color(0xFFFFB74D),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
 
     if (filtered.isEmpty()) {
         AdminPanelCard(title = "No matching devices") {
@@ -545,6 +583,7 @@ private fun AdminDevicesTab(
         }
     } else {
         filtered.forEach { dev ->
+            val isOnline = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
             val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
             val isBlocked = dev.uid in blockedUids
             val isOwnerEmail = dev.email.lowercase() == "mrfaridop@gmail.com"
@@ -581,8 +620,9 @@ private fun AdminDevicesTab(
                             .background(
                                 when {
                                     isBlocked -> Color(0xFFFF6B6B)
-                                    isRecent -> Wa.Green
-                                    else -> Wa.DarkMuted.copy(alpha = 0.5f)
+                                    isOnline -> Color(0xFF25D366)
+                                    isRecent -> Wa.Green.copy(alpha = 0.65f)
+                                    else -> Wa.DarkMuted.copy(alpha = 0.45f)
                                 },
                             ),
                     )
@@ -596,6 +636,23 @@ private fun AdminDevicesTab(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (isOnline && !isBlocked) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF25D366).copy(alpha = 0.18f))
+                                .border(1.dp, Color(0xFF25D366).copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Online",
+                                color = Color(0xFF25D366),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         text = "v${dev.appVersionName}",
                         color = if (isLatest) Wa.Green else Color(0xFFFFB74D),
@@ -622,9 +679,14 @@ private fun AdminDevicesTab(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val seenLabel = if (isOnline) {
+                    "Online · ${formatAdminRelativeSeen(dev.lastSeenMs, nowTs)}"
+                } else {
+                    formatAdminRelativeSeen(dev.lastSeenMs, nowTs)
+                }
                 Text(
-                    text = "${dev.email} · ${formatAdminRelativeSeen(dev.lastSeenMs, nowTs)}",
-                    color = Wa.DarkMuted,
+                    text = "${dev.email} · $seenLabel",
+                    color = if (isOnline) Color(0xFF25D366) else Wa.DarkMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

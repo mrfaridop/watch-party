@@ -1,8 +1,10 @@
 package com.watchparty.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
@@ -46,7 +48,8 @@ class DeviceInstallTracker(private val appContext: Context) {
     companion object {
         private const val TAG = "WatchPartyDeviceTrack"
         private const val COLLECTION = "deviceInstalls"
-        private const val CHECKIN_MIN_INTERVAL_MS = 10 * 60_000L
+        private const val CHECKIN_MIN_INTERVAL_MS = 2 * 60_000L
+        const val ONLINE_WINDOW_MS = 3 * 60_000L
         private const val MAX_ADMIN_LIST_LIMIT = 100L
         private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
     }
@@ -138,15 +141,12 @@ class DeviceInstallTracker(private val appContext: Context) {
                     }
                 }
 
-                val installShort = AppSettingsStore.getOrCreateInstallId(appContext)
+                val deviceKey = resolveStableDeviceKey()
+                val uidClean = user.uid
                     .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
-                    .take(20)
-                    .ifBlank { "device" }
-                val uidShort = user.uid
-                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
-                    .take(12)
+                    .take(40)
                     .ifBlank { "u" }
-                val docId = "dev-${installShort}-${uidShort}".take(64)
+                val docId = "${uidClean}_${deviceKey}".take(64)
                 val docRef = firestore.collection(COLLECTION).document(docId)
 
                 val (snap, getFailed) = try {
@@ -187,7 +187,10 @@ class DeviceInstallTracker(private val appContext: Context) {
                         try {
                             docRef.update(updatePayload).await()
                         } catch (fe: FirebaseFirestoreException) {
-                            if (fe.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                            if (
+                                fe.code == FirebaseFirestoreException.Code.NOT_FOUND ||
+                                fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                            ) {
                                 docRef.set(createPayload).await()
                             } else {
                                 throw fe
@@ -261,6 +264,22 @@ class DeviceInstallTracker(private val appContext: Context) {
         }
     }
 
+    @SuppressLint("HardwareIds")
+    private suspend fun resolveStableDeviceKey(): String {
+        val rawAndroidId = runCatching {
+            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull().orEmpty()
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+            .take(20)
+        if (rawAndroidId.length >= 8 && rawAndroidId != "9774d56d682e549c") {
+            return rawAndroidId
+        }
+        return AppSettingsStore.getOrCreateInstallId(appContext)
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+            .take(20)
+            .ifBlank { "device" }
+    }
+
     /** Admin-only removal of an old/uninstalled device record. */
     fun removeDeviceRecord(
         firestore: FirebaseFirestore?,
@@ -278,6 +297,41 @@ class DeviceInstallTracker(private val appContext: Context) {
                 throw ce
             } catch (t: Throwable) {
                 logFirestoreError(auth, t, FirestoreOperationType.DELETE, "$COLLECTION/$installId")
+            }
+        }
+    }
+
+    /** Admin-only 1-tap cleanup of older duplicate records sharing the same (uid, deviceModel). */
+    fun removeDuplicateDeviceRecords(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+    ) {
+        if (firestore == null || auth == null) return
+        val current = _state.value.devices
+        if (current.size <= 1) return
+        val keepIds = current
+            .groupBy { "${it.uid.lowercase()}|${it.deviceModel.lowercase()}" }
+            .values
+            .mapNotNull { group -> group.maxByOrNull { it.lastSeenMs }?.installId }
+            .toSet()
+        val staleIds = current.map { it.installId }.filterNot { it in keepIds }
+        if (staleIds.isEmpty()) return
+        scope.launch {
+            val removed = mutableSetOf<String>()
+            for (id in staleIds) {
+                try {
+                    firestore.collection(COLLECTION).document(id).delete().await()
+                    removed.add(id)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    logFirestoreError(auth, t, FirestoreOperationType.DELETE, "$COLLECTION/$id")
+                }
+            }
+            if (removed.isNotEmpty()) {
+                _state.value = _state.value.copy(
+                    devices = _state.value.devices.filterNot { it.installId in removed },
+                )
             }
         }
     }

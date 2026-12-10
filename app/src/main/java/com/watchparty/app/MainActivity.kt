@@ -37,11 +37,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
 
     private val pipModeFlow = MutableStateFlow(false)
+    private val isForegroundFlow = MutableStateFlow(false)
     private val pendingInviteJoinFlow = MutableStateFlow<IncomingRoomInvite?>(null)
 
     @Volatile
@@ -79,6 +81,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleInviteIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isForegroundFlow.value = true
+    }
+
+    override fun onPause() {
+        isForegroundFlow.value = false
+        super.onPause()
     }
 
     private fun enableHighRefreshRateIfSupported() {
@@ -250,10 +262,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
-                if (googleAccount.signedIn && googleAccount.uid.isNotBlank()) {
+            val isForeground by isForegroundFlow.collectAsState()
+
+            LaunchedEffect(googleAccount.signedIn, googleAccount.uid, isForeground) {
+                if (googleAccount.signedIn && googleAccount.uid.isNotBlank() && isForeground) {
                     vm.registerDeviceInstall()
                     vm.refreshAppPolicy()
+                    while (true) {
+                        delay(130_000L)
+                        vm.registerDeviceInstall()
+                    }
                 }
             }
 
