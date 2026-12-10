@@ -64,6 +64,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _videoTitles = MutableStateFlow<Map<String, String>>(emptyMap())
     val videoTitles: StateFlow<Map<String, String>> = _videoTitles.asStateFlow()
 
+    /** Tracks which resolved videoIds originated from Spotify so UI & audio presets switch automatically. */
+    private val _spotifyVideoIds = MutableStateFlow<Set<String>>(emptySet())
+    val spotifyVideoIds: StateFlow<Set<String>> = _spotifyVideoIds.asStateFlow()
+
     /** Synced music volume (0.0..1.0) shared between both devices in the room. */
     private val _musicVolume = MutableStateFlow(1.0f)
     val musicVolume: StateFlow<Float> = _musicVolume.asStateFlow()
@@ -151,6 +155,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun markSpotifyVideo(videoId: String) {
+        val clean = videoId.trim()
+        if (clean.isBlank()) return
+        _spotifyVideoIds.update { if (clean in it) it else it + clean }
+    }
+
+    fun markSpotifyVideos(videoIds: Collection<String>) {
+        val clean = videoIds.map { it.trim() }.filter { it.isNotBlank() }
+        if (clean.isEmpty()) return
+        _spotifyVideoIds.update { it + clean }
+    }
+
+    fun markYoutubeVideo(videoId: String) {
+        val clean = videoId.trim()
+        if (clean.isBlank()) return
+        _spotifyVideoIds.update { if (clean in it) it - clean else it }
+    }
+
+    fun markYoutubeVideos(videoIds: Collection<String>) {
+        val clean = videoIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        if (clean.isEmpty()) return
+        _spotifyVideoIds.update { it - clean }
+    }
+
     fun displayTitle(videoId: String): String =
         _videoTitles.value[videoId]?.takeIf { it.isNotBlank() } ?: videoId
 
@@ -208,6 +236,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _currentVideoId.value = ""
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
+        _spotifyVideoIds.value = emptySet()
         _musicVolume.value = 1.0f
         _connection.value = "Connecting…"
 
@@ -748,6 +777,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val targetRoomCode = _activeRoom.value?.code ?: return
         if (!seedVideoId.isNullOrBlank() && seedVideoId.length == 11) {
+            markYoutubeVideo(seedVideoId)
             loadVideo(seedVideoId)
             onPlayVideo(seedVideoId)
             addSystemMessage("Playlist load ho rahi hai…")
@@ -775,6 +805,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         cacheVideoTitle(item.videoId, item.title)
                     }
                 }
+                markYoutubeVideos(result.items.map { it.videoId })
                 val firstId = result.items.first().videoId
                 val restIds = result.items.drop(1).map { it.videoId }
                 if (seedVideoId.isNullOrBlank() || firstId != seedVideoId) {
@@ -814,6 +845,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 val ids = result.items.map { it.videoId }
+                markYoutubeVideos(ids)
                 addManyToQueue(ids, replaceExisting = false)
                 val label = result.title?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
                 addSystemMessage("Added to queue: $label (${ids.size} songs)")
@@ -909,6 +941,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         withContext(Dispatchers.Main) {
             if (_activeRoom.value?.code != targetRoomCode) return@withContext
+            markSpotifyVideo(firstMatch.videoId)
             cacheVideoTitle(firstMatch.videoId, firstMatch.displayTitle)
             loadVideo(firstMatch.videoId)
             onPlayVideo(firstMatch.videoId)
@@ -926,6 +959,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .filter { it.videoId != firstMatch.videoId }
             withContext(Dispatchers.Main) {
                 if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                markSpotifyVideos(matchedRest.map { it.videoId })
                 matchedRest.forEach { cacheVideoTitle(it.videoId, it.displayTitle) }
                 if (matchedRest.isNotEmpty()) {
                     addManyToQueue(matchedRest.map { it.videoId }, replaceExisting = true)
@@ -1010,6 +1044,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
                     return@withContext
                 }
+                markSpotifyVideo(matched.videoId)
                 cacheVideoTitle(matched.videoId, matched.displayTitle)
                 when (addToQueue(matched.videoId)) {
                     QueueAddResult.ADDED ->
@@ -1030,6 +1065,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 addSystemMessage("Spotify playlist queue me add nahi ho payi")
                 return@withContext
             }
+            markSpotifyVideos(matched.map { it.videoId })
             matched.forEach { cacheVideoTitle(it.videoId, it.displayTitle) }
             addManyToQueue(matched.map { it.videoId }, replaceExisting = false)
             val label = collectionTitle?.takeIf { it.isNotBlank() } ?: "Spotify Playlist"
@@ -1053,6 +1089,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
                     return@withContext
                 }
+                markSpotifyVideo(matched.videoId)
                 cacheVideoTitle(matched.videoId, matched.displayTitle)
                 loadVideo(matched.videoId)
                 onPlayVideo(matched.videoId)
@@ -1073,6 +1110,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
                     return@withContext
                 }
+                markSpotifyVideo(matched.videoId)
                 cacheVideoTitle(matched.videoId, matched.displayTitle)
                 when (addToQueue(matched.videoId)) {
                     QueueAddResult.ADDED ->
@@ -1096,6 +1134,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             song.title
         }
+        markSpotifyVideo(song.videoId)
         cacheVideoTitle(song.videoId, label.take(120))
         loadVideo(song.videoId)
         onPlayVideo(song.videoId)
@@ -1109,6 +1148,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             song.title
         }
+        markSpotifyVideo(song.videoId)
         cacheVideoTitle(song.videoId, label.take(120))
         when (addToQueue(song.videoId)) {
             QueueAddResult.ADDED -> addSystemMessage("Added to queue: ${label.take(90)}")

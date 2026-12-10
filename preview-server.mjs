@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.59';
-const BUILD_NUM = 73;
-const RELEASE_NOTES = 'Fixed Admin Panel missing non-admin devices: updated Firestore device rules, added live 2-minute foreground heartbeat with green Online badge and filter, switched to stable per-phone device IDs, and added 1-tap duplicate cleanup.';
+const VERSION = '0.3.61';
+const BUILD_NUM = 75;
+const RELEASE_NOTES = 'Fixed low voice volume over music: upgraded mic capture to VOICE_COMMUNICATION with hardware AEC/NS and AGC2, boosted friend voice volume up to 5.5x with 64kbps full-band Opus, added live smart music auto-ducking with 1-tap Boost ON toggle, and requested Bluetooth audio + Voice notification permissions on Android 12+.';
 
 function fileSizeBytes(filePath) {
   try {

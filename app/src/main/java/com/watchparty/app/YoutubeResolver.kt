@@ -76,6 +76,14 @@ object YoutubeResolver {
         val items: List<PlaylistItem> = emptyList(),
     )
 
+    /** One selectable audio-only stream option (Low ~48 kbps .. Highest ~160+ kbps). */
+    data class AudioQualityOption(
+        val bitrateKbps: Int,
+        val codec: String,
+        val itag: Int,
+        val url: String,
+    )
+
     /** Verified stream URLs + all available quality options + HTTP client metadata. */
     data class Streams(
         /** Muxed progressive URL (video+audio in one file), if verified playable. */
@@ -86,6 +94,8 @@ object YoutubeResolver {
         val audioUrl: String? = null,
         /** Secondary audio candidate (e.g. AAC 140) used automatically if primary Opus probe fails. */
         val fallbackAudioUrl: String? = null,
+        /** All available adaptive audio-only tracks sorted highest-to-lowest bitrate. */
+        val audioOptions: List<AudioQualityOption> = emptyList(),
         /** Native HLS (.m3u8) manifest URL (for seamless Adaptive Bitrate playback). */
         val hlsUrl: String? = null,
         /** Native DASH (.mpd) manifest URL (if available & verified). */
@@ -560,6 +570,7 @@ object YoutubeResolver {
                     muxedUrl = null,
                     videoUrl = null,
                     audioUrl = null,
+                    audioOptions = emptyList(),
                     dashUrl = null,
                     qualities = emptyList(),
                     error = null,
@@ -574,6 +585,7 @@ object YoutubeResolver {
                     muxedUrl = null,
                     videoUrl = null,
                     audioUrl = null,
+                    audioOptions = emptyList(),
                     hlsUrl = null,
                     qualities = emptyList(),
                     error = null,
@@ -581,7 +593,7 @@ object YoutubeResolver {
             }
         }
 
-        // 3. Adaptive multi-quality tracks (144p..2160p) + Opus 251 (AAC 140 fallback) audio.
+        // 3. Adaptive multi-quality tracks (144p..2160p) + multi-bitrate audio (Low..Highest).
         val adaptiveQualities = raw.qualities.filter { !it.videoUrl.isNullOrBlank() }
         if (adaptiveQualities.isNotEmpty() && (!raw.audioUrl.isNullOrBlank() || !raw.fallbackAudioUrl.isNullOrBlank())) {
             val target = adaptiveQualities.firstOrNull { it.height == 360 }
@@ -600,6 +612,7 @@ object YoutubeResolver {
                             videoUrl = probeTarget.videoUrl,
                             audioUrl = candidateAudio,
                             fallbackAudioUrl = null,
+                            audioOptions = raw.audioOptions,
                             muxedUrl = null,
                             hlsUrl = null,
                             dashUrl = null,
@@ -625,6 +638,7 @@ object YoutubeResolver {
                     muxedUrl = muxedCandidate,
                     videoUrl = null,
                     audioUrl = null,
+                    audioOptions = emptyList(),
                     hlsUrl = null,
                     dashUrl = null,
                     qualities = keptMuxed,
@@ -960,6 +974,7 @@ object YoutubeResolver {
         val audioUrls = pickAudioCandidates(adaptive).ifEmpty { pickAudioCandidates(formats) }
         val audioUrl = audioUrls.firstOrNull()
         val fallbackAudioUrl = audioUrls.getOrNull(1)
+        val audioOptions = collectAllAudioOptions(adaptive).ifEmpty { collectAllAudioOptions(formats) }
 
         val qualities = collectAllQualities(adaptive, formats, hasAudio = !audioUrl.isNullOrBlank())
         val lowestAdaptive = qualities.filter { !it.videoUrl.isNullOrBlank() }.minByOrNull { it.height }
@@ -970,6 +985,7 @@ object YoutubeResolver {
             videoUrl = lowestAdaptive?.videoUrl,
             audioUrl = audioUrl,
             fallbackAudioUrl = fallbackAudioUrl,
+            audioOptions = audioOptions,
             hlsUrl = hlsUrl,
             dashUrl = dashUrl,
             captions = captions,
@@ -1155,6 +1171,79 @@ object YoutubeResolver {
             out.add(bestAnyUrl)
         }
         return out.toList()
+    }
+
+    /**
+     * Collects every playable default audio-only track across bitrates (Low ~48 kbps .. Highest ~160+ kbps)
+     * so users can switch audio quality live from Low to Highest for YouTube & Spotify songs.
+     */
+    private fun collectAllAudioOptions(formats: JSONArray?): List<AudioQualityOption> {
+        if (formats == null) return emptyList()
+        data class Candidate(
+            val option: AudioQualityOption,
+            val isDefault: Boolean,
+        )
+        val byKey = LinkedHashMap<String, Candidate>()
+        for (i in 0 until formats.length()) {
+            try {
+                val f = formats.getJSONObject(i)
+                val url = f.optString("url", "").trim()
+                val mime = f.optString("mimeType", "").lowercase(Locale.US)
+                if (url.isBlank() || !mime.startsWith("audio/")) continue
+                val itag = f.optInt("itag", 0)
+                val rawBitrate = f.optLong("bitrate", 0L)
+                val fallbackKbps = when (itag) {
+                    139 -> 48
+                    249 -> 50
+                    250 -> 70
+                    140 -> 128
+                    251 -> 160
+                    141 -> 256
+                    774 -> 256
+                    else -> 96
+                }
+                val kbps = if (rawBitrate > 0L) {
+                    ((rawBitrate + 500L) / 1000L).toInt().coerceIn(24, 512)
+                } else {
+                    fallbackKbps
+                }
+                val codec = when {
+                    mime.contains("opus") -> "Opus"
+                    mime.contains("mp4a") || mime.contains("aac") -> "AAC"
+                    mime.contains("ac-3") || mime.contains("ec-3") -> "Dolby"
+                    else -> "Audio"
+                }
+                val audioTrack = f.optJSONObject("audioTrack")
+                val isDefault = audioTrack == null || audioTrack.optBoolean("audioIsDefault", false)
+                val key = if (itag > 0) "itag_$itag" else "${codec}_$kbps"
+                val prev = byKey[key]
+                if (prev == null ||
+                    (isDefault && !prev.isDefault) ||
+                    (isDefault == prev.isDefault && kbps > prev.option.bitrateKbps)
+                ) {
+                    byKey[key] = Candidate(
+                        option = AudioQualityOption(
+                            bitrateKbps = kbps,
+                            codec = codec,
+                            itag = itag,
+                            url = url,
+                        ),
+                        isDefault = isDefault,
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val anyDefault = byKey.values.any { it.isDefault }
+        val filtered = if (anyDefault) byKey.values.filter { it.isDefault } else byKey.values
+        return filtered
+            .map { it.option }
+            .sortedWith(
+                compareByDescending<AudioQualityOption> { it.bitrateKbps }
+                    .thenByDescending {
+                        if (preferOpusHigh) (it.codec == "Opus") else (it.codec == "AAC")
+                    },
+            )
     }
 
     /** Remote Admin feature flag: defaults to Opus High (48 kHz itag 251) priority. */

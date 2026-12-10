@@ -150,6 +150,8 @@ fun RoomScreen(
     val videoQueue by vm.videoQueue.collectAsState()
     val videoHistory by vm.videoHistory.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
+    val spotifyVideoIds by vm.spotifyVideoIds.collectAsState()
+    val isSpotifyTrack = currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
 
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -170,33 +172,60 @@ fun RoomScreen(
     var micPermError by remember { mutableStateOf("") }
 
     val voiceManager = controller.voiceManager
-    val micPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
+    fun requiredVoicePermissions(): Array<String> {
+        val perms = ArrayList<String>(3)
+        perms.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return perms.toTypedArray()
+    }
+
+    val voicePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
             micPermError = ""
-            voiceManager.setVoiceCallEnabled(true)
+            if (voiceManager.voiceEnabled) {
+                voiceManager.refreshAudioRouting()
+            } else {
+                voiceManager.setVoiceCallEnabled(true)
+            }
         } else {
-            micPermError = "Baat karne ke liye Mic permission allow karo"
+            micPermError = "Clear voice ke liye Mic & Bluetooth audio permission allow karo"
         }
     }
 
     fun ensureVoiceStarted() {
         micPermError = ""
-        if (voiceManager.voiceEnabled) {
-            if (voiceManager.voiceStatus == VoiceStatus.ERROR) {
-                voiceManager.retryVoice()
-            }
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
+        val micGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
+        val missingVoicePerms = requiredVoicePermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }
+        if (voiceManager.voiceEnabled) {
+            if (voiceManager.voiceStatus == VoiceStatus.ERROR) {
+                voiceManager.retryVoice()
+            } else if (missingVoicePerms.isNotEmpty()) {
+                voicePermLauncher.launch(missingVoicePerms.toTypedArray())
+            }
+            return
+        }
+        if (micGranted) {
             voiceManager.setVoiceCallEnabled(true)
+            if (missingVoicePerms.isNotEmpty()) {
+                voicePermLauncher.launch(missingVoicePerms.toTypedArray())
+            }
         } else {
-            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            voicePermLauncher.launch(missingVoicePerms.toTypedArray())
         }
     }
 
@@ -286,6 +315,10 @@ fun RoomScreen(
             availableQualities = controller.availableQualities,
             selectedQuality = controller.selectedQuality,
             activeQuality = controller.activeQuality,
+            selectedAudioQuality = controller.selectedAudioQuality,
+            activeAudioKbps = controller.activeAudioKbps,
+            activeAudioCodec = controller.activeAudioCodec,
+            isSpotifyTrack = isSpotifyTrack,
             zoomFill = controller.zoomFill,
             captionsAvailable = controller.captionsAvailable,
             captionsEnabled = controller.captionsEnabled,
@@ -306,6 +339,7 @@ fun RoomScreen(
             onToggleCaptions = { controller.toggleCaptions() },
             onToggleScaleMode = { controller.toggleScaleMode() },
             onSelectQuality = { controller.handleSelectQuality(it) },
+            onSelectAudioQuality = { controller.handleSelectAudioQuality(it, isSpotifyTrack) },
             onSelectSpeed = { controller.setSpeed(it) },
             onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
             onSeekChange = { progress.userSeeking = true; progress.seekValue = it },
@@ -376,12 +410,14 @@ fun RoomScreen(
             BrowseScreen(
                 holder = browseHolder,
                 onLoadVideo = { id ->
+                    vm.markYoutubeVideo(id)
                     vm.loadVideo(id)
                     controller.startLocalPlayback(id)
                     vm.addVideoSystemMessage(id, "You loaded")
                     controller.tab = 1
                 },
                 onAddToQueue = { id ->
+                    vm.markYoutubeVideo(id)
                     when (vm.addToQueue(id)) {
                         MainViewModel.QueueAddResult.ADDED ->
                             vm.addVideoSystemMessage(id, "Added to queue")
@@ -464,6 +500,10 @@ fun RoomScreen(
                         availableQualities = controller.availableQualities,
                         selectedQuality = controller.selectedQuality,
                         activeQuality = controller.activeQuality,
+                        selectedAudioQuality = controller.selectedAudioQuality,
+                        activeAudioKbps = controller.activeAudioKbps,
+                        activeAudioCodec = controller.activeAudioCodec,
+                        isSpotifyTrack = isSpotifyTrack,
                         zoomFill = controller.zoomFill,
                         captionsAvailable = controller.captionsAvailable,
                         captionsEnabled = controller.captionsEnabled,
@@ -489,6 +529,7 @@ fun RoomScreen(
                         onToggleScaleMode = { controller.toggleScaleMode() },
                         onEnterFullscreen = { controller.isFullscreen = true },
                         onSelectQuality = { controller.handleSelectQuality(it) },
+                        onSelectAudioQuality = { controller.handleSelectAudioQuality(it, isSpotifyTrack) },
                         onSelectSpeed = { controller.setSpeed(it) },
                         onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
                         onSeekChange = {
@@ -542,6 +583,8 @@ fun RoomScreen(
                     voiceEnabled = voiceManager.voiceEnabled,
                     voiceStatus = voiceManager.voiceStatus,
                     voiceMuted = voiceManager.selfMuted,
+                    voiceBoostEnabled = voiceManager.voiceBoostEnabled,
+                    remoteSpeaking = voiceManager.remoteSpeaking,
                     remoteVoiceName = voiceManager.remoteVoiceName,
                     voiceStatusText = voiceManager.statusMessage,
                     micPermissionError = micPermError,
@@ -552,6 +595,7 @@ fun RoomScreen(
                     onRequestMicPermission = { ensureVoiceStarted() },
                     onMicButtonClick = { onMicButtonClick() },
                     onToggleVoiceMute = { voiceManager.toggleMute() },
+                    onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
                     onRetryVoice = { ensureVoiceStarted() },
                     onChatInputChange = { chatInput = it },
                     onSendChat = {
@@ -565,6 +609,7 @@ fun RoomScreen(
                                         controller.startLocalPlayback(vid)
                                     }
                                 } else if (yt.videoId != null) {
+                                    vm.markYoutubeVideo(yt.videoId)
                                     vm.loadVideo(yt.videoId)
                                     controller.startLocalPlayback(yt.videoId)
                                     vm.addVideoSystemMessage(yt.videoId, "You loaded")
@@ -768,6 +813,10 @@ private fun PartyVideoCard(
     availableQualities: List<Int>,
     selectedQuality: Int,
     activeQuality: Int,
+    selectedAudioQuality: Int,
+    activeAudioKbps: Int,
+    activeAudioCodec: String,
+    isSpotifyTrack: Boolean,
     zoomFill: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -790,6 +839,7 @@ private fun PartyVideoCard(
     onToggleScaleMode: () -> Unit,
     onEnterFullscreen: () -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectAudioQuality: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSetTempBoost2x: (Boolean) -> Unit,
     onSeekChange: (Float) -> Unit,
@@ -874,6 +924,10 @@ private fun PartyVideoCard(
                             availableQualities = availableQualities,
                             selectedQuality = selectedQuality,
                             activeQuality = activeQuality,
+                            selectedAudioQuality = selectedAudioQuality,
+                            activeAudioKbps = activeAudioKbps,
+                            activeAudioCodec = activeAudioCodec,
+                            isSpotifyTrack = isSpotifyTrack,
                             zoomFill = zoomFill,
                             captionsAvailable = captionsAvailable,
                             captionsEnabled = captionsEnabled,
@@ -891,6 +945,7 @@ private fun PartyVideoCard(
                             onToggleScaleMode = onToggleScaleMode,
                             onToggleFullscreen = onEnterFullscreen,
                             onSelectQuality = onSelectQuality,
+                            onSelectAudioQuality = onSelectAudioQuality,
                             onSelectSpeed = onSelectSpeed,
                             onSetTempBoost2x = onSetTempBoost2x,
                             onSeekChange = onSeekChange,
@@ -1003,6 +1058,8 @@ private fun RoomChatSection(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
+    voiceBoostEnabled: Boolean,
+    remoteSpeaking: Boolean,
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
@@ -1010,6 +1067,7 @@ private fun RoomChatSection(
     onRequestMicPermission: () -> Unit,
     onMicButtonClick: () -> Unit,
     onToggleVoiceMute: () -> Unit,
+    onToggleVoiceBoost: () -> Unit,
     onRetryVoice: () -> Unit,
     onChatInputChange: (String) -> Unit,
     onSendChat: () -> Unit,
@@ -1052,12 +1110,15 @@ private fun RoomChatSection(
             voiceEnabled = voiceEnabled,
             voiceStatus = voiceStatus,
             voiceMuted = voiceMuted,
+            voiceBoostEnabled = voiceBoostEnabled,
+            remoteSpeaking = remoteSpeaking,
             remoteVoiceName = remoteVoiceName,
             voiceStatusText = voiceStatusText,
             micPermissionError = micPermissionError,
             onDismissError = onDismissMicError,
             onRequestMicPermission = onRequestMicPermission,
             onToggleMute = onToggleVoiceMute,
+            onToggleVoiceBoost = onToggleVoiceBoost,
             onRetryVoice = onRetryVoice,
         )
 
@@ -1176,12 +1237,15 @@ private fun VoiceStatusStrip(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
+    voiceBoostEnabled: Boolean,
+    remoteSpeaking: Boolean,
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
     onDismissError: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleVoiceBoost: () -> Unit,
     onRetryVoice: () -> Unit,
 ) {
     val hasPermError = micPermissionError.isNotBlank()
@@ -1265,17 +1329,19 @@ private fun VoiceStatusStrip(
                 isLive -> Wa.Green
                 else -> Wa.Amber
             }
+            val friendLabel = remoteVoiceName.ifBlank { "Friend" }
             val label = when {
-                isLive && voiceMuted -> "Voice Live (${remoteVoiceName.ifBlank { "Friend" }}) · Muted"
+                isLive && remoteSpeaking -> "🔊 $friendLabel speaking…"
+                isLive && voiceMuted -> "Voice Live ($friendLabel) · Muted"
                 voiceMuted -> "Mic Muted"
                 voiceStatusText.isNotBlank() -> voiceStatusText
-                isLive -> "Voice Live · ${remoteVoiceName.ifBlank { "Friend" }}"
+                isLive -> "Voice Live · $friendLabel"
                 else -> "Mic ON"
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0E221D))
+                    .background(if (isLive && remoteSpeaking) Color(0xFF103127) else Color(0xFF0E221D))
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1283,14 +1349,35 @@ private fun VoiceStatusStrip(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = label,
-                    color = Wa.DarkText,
+                    color = if (isLive && remoteSpeaking) Wa.Green else Wa.DarkText,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (isLive && remoteSpeaking) FontWeight.Bold else FontWeight.Medium,
                     fontFamily = FontFamily.SansSerif,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (voiceBoostEnabled) Wa.Green.copy(alpha = 0.22f) else Wa.DarkCard)
+                        .border(
+                            1.dp,
+                            if (voiceBoostEnabled) Wa.Green.copy(alpha = 0.7f) else Wa.DarkLine,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable(onClick = onToggleVoiceBoost)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (voiceBoostEnabled) "Boost ON" else "Boost",
+                        color = if (voiceBoostEnabled) Wa.Green else Wa.DarkMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier

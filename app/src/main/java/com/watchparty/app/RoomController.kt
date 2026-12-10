@@ -41,6 +41,7 @@ class RoomPlaybackController(
         },
         onClearSignals = { vm.clearVoiceSignals() },
         onVoiceCallModeChanged = { active -> player.setVoiceCallMode(active) },
+        onMusicDuckChanged = { factor -> player.setVoiceDuckFactor(factor) },
     )
     internal val progress = PlayerProgressState()
 
@@ -74,6 +75,10 @@ class RoomPlaybackController(
     var availableQualities by mutableStateOf<List<Int>>(emptyList())
     var selectedQuality by mutableIntStateOf(0) // 0 = Auto (ABR)
     var activeQuality by mutableIntStateOf(0)   // Actual live height playing (e.g. 480, 720)
+    var selectedAudioQuality by mutableIntStateOf(AudioQualityPreset.AUTO)
+    var activeAudioKbps by mutableIntStateOf(0)
+    var activeAudioCodec by mutableStateOf("")
+    var audioSwitchAvailable by mutableStateOf(true)
     var zoomFill by mutableStateOf(true)
     var captionsAvailable by mutableStateOf(false)
     var captionsEnabled by mutableStateOf(false)
@@ -288,6 +293,12 @@ class RoomPlaybackController(
         player.selectQuality(height)
     }
 
+    fun handleSelectAudioQuality(preset: Int, isSpotify: Boolean) {
+        suppressUntil = nowMs() + 5_000L
+        selectedAudioQuality = AudioQualityPreset.coerce(preset)
+        player.selectAudioQuality(preset, isSpotify)
+    }
+
     fun toggleScaleMode() {
         zoomFill = player.toggleZoomFill()
     }
@@ -312,8 +323,14 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     val peers by vm.peers.collectAsState()
     val screen by vm.screen.collectAsState()
     val videoTitles by vm.videoTitles.collectAsState()
+    val spotifyVideoIds by vm.spotifyVideoIds.collectAsState()
     val syncedMusicVolume by vm.musicVolume.collectAsState()
     val videoHistory by vm.videoHistory.collectAsState()
+    val isSpotifyTrack = currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
+
+    LaunchedEffect(player, currentVideoId, isSpotifyTrack) {
+        player.setTrackSource(isSpotifyTrack)
+    }
 
     LaunchedEffect(syncedMusicVolume) {
         controller.applySyncedMusicVolume(syncedMusicVolume)
@@ -361,6 +378,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             controller.availableQualities = list
             controller.selectedQuality = sel
             controller.activeQuality = live
+        }
+        player.onAudioQualityChanged = { preset, kbps, codec, canSwitch ->
+            controller.selectedAudioQuality = preset
+            controller.activeAudioKbps = kbps
+            controller.activeAudioCodec = codec
+            controller.audioSwitchAvailable = canSwitch
         }
         player.onCaptionsAvailabilityChanged = { avail, enabled ->
             controller.captionsAvailable = avail

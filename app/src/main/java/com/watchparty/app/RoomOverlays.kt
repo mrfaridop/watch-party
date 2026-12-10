@@ -158,6 +158,10 @@ internal fun VideoPlayerOverlay(
     availableQualities: List<Int>,
     selectedQuality: Int,
     activeQuality: Int,
+    selectedAudioQuality: Int,
+    activeAudioKbps: Int,
+    activeAudioCodec: String,
+    isSpotifyTrack: Boolean,
     zoomFill: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -175,6 +179,7 @@ internal fun VideoPlayerOverlay(
     onToggleScaleMode: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectAudioQuality: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSetTempBoost2x: (Boolean) -> Unit,
     onReact: ((String) -> Unit)? = null,
@@ -581,6 +586,8 @@ internal fun VideoPlayerOverlay(
                     zoomFill = zoomFill,
                     selectedQuality = selectedQuality,
                     activeQuality = activeQuality,
+                    selectedAudioQuality = selectedAudioQuality,
+                    isSpotifyTrack = isSpotifyTrack,
                     hasQualities = availableQualities.isNotEmpty(),
                     captionsAvailable = captionsAvailable,
                     captionsEnabled = captionsEnabled,
@@ -623,15 +630,24 @@ internal fun VideoPlayerOverlay(
         }
     }
 
-    if (showQualitySheet && availableQualities.isNotEmpty()) {
+    if (showQualitySheet) {
         QualityPickerDialog(
             qualities = availableQualities,
             selectedQuality = selectedQuality,
             activeQuality = activeQuality,
+            selectedAudioQuality = selectedAudioQuality,
+            activeAudioKbps = activeAudioKbps,
+            activeAudioCodec = activeAudioCodec,
+            isSpotifyTrack = isSpotifyTrack,
             onSelect = { h ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 showQualitySheet = false
                 onSelectQuality(h)
+            },
+            onSelectAudio = { preset ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                showQualitySheet = false
+                onSelectAudioQuality(preset)
             },
             onDismiss = { showQualitySheet = false },
         )
@@ -904,6 +920,8 @@ private fun BottomPlayerBar(
     zoomFill: Boolean,
     selectedQuality: Int,
     activeQuality: Int,
+    selectedAudioQuality: Int,
+    isSpotifyTrack: Boolean,
     hasQualities: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -948,17 +966,22 @@ private fun BottomPlayerBar(
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
-            if (hasQualities) {
+            run {
                 val qLabel = when {
+                    isSpotifyTrack && selectedAudioQuality != AudioQualityPreset.AUTO ->
+                        "🎵 ${AudioQualityPreset.shortLabel(selectedAudioQuality)}"
+                    !hasQualities ->
+                        if (selectedAudioQuality == AudioQualityPreset.AUTO) "Audio" else AudioQualityPreset.shortLabel(selectedAudioQuality)
                     selectedQuality == 0 && activeQuality > 0 -> "Auto (${activeQuality}p)"
                     selectedQuality == 0 -> "Auto"
                     else -> "${selectedQuality}p"
                 }
+                val accentBorder = if (isSpotifyTrack) Color(0xFF1DB954) else Wa.Green
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .border(1.dp, accentBorder.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenQuality)
                         .padding(horizontal = 7.dp, vertical = 4.dp),
                 ) {
@@ -1110,9 +1133,82 @@ internal fun QualityPickerDialog(
     qualities: List<Int>,
     selectedQuality: Int,
     activeQuality: Int,
+    selectedAudioQuality: Int,
+    activeAudioKbps: Int,
+    activeAudioCodec: String,
+    isSpotifyTrack: Boolean,
     onSelect: (Int) -> Unit,
+    onSelectAudio: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val hasVideoOptions = qualities.isNotEmpty()
+    // Default to Audio tab when a Spotify song is playing (or when no video tiers exist);
+    // user can still 1-tap toggle between Video & Audio inside the exact same dialog.
+    var activeTab by remember(isSpotifyTrack, hasVideoOptions) {
+        mutableIntStateOf(if (isSpotifyTrack || !hasVideoOptions) 1 else 0)
+    }
+    val spotifyGreen = Color(0xFF1DB954)
+    val youtubeRed = Color(0xFFFF3B30)
+    val audioAccent = if (isSpotifyTrack) spotifyGreen else Wa.Green
+    val sourceDotColor = if (isSpotifyTrack) spotifyGreen else youtubeRed
+    val audioTabTitle = if (isSpotifyTrack) "Spotify Audio" else "YouTube Audio"
+
+    data class AudioTierRow(
+        val preset: Int,
+        val title: String,
+        val tag: String,
+        val subtitle: String,
+    )
+
+    val audioRows = remember(isSpotifyTrack, activeAudioKbps, activeAudioCodec, selectedAudioQuality) {
+        val liveSuffix = buildString {
+            if (activeAudioKbps > 0) {
+                append(" · ${activeAudioKbps} kbps")
+                if (activeAudioCodec.isNotBlank()) append(" $activeAudioCodec")
+            }
+        }
+        listOf(
+            AudioTierRow(
+                preset = AudioQualityPreset.AUTO,
+                title = "Auto",
+                tag = if (selectedAudioQuality == AudioQualityPreset.AUTO && liveSuffix.isNotBlank()) {
+                    "Recommended$liveSuffix"
+                } else {
+                    "Recommended"
+                },
+                subtitle = "Net speed ke hisaab se best audio",
+            ),
+            AudioTierRow(
+                preset = AudioQualityPreset.HIGHEST,
+                title = if (isSpotifyTrack) "Highest (Very High)" else "Highest",
+                tag = "Max · ~160+ kbps",
+                subtitle = if (isSpotifyTrack) {
+                    "Best Spotify clarity · Opus 48 kHz"
+                } else {
+                    "Max YouTube audio clarity · Opus 48 kHz"
+                },
+            ),
+            AudioTierRow(
+                preset = AudioQualityPreset.HIGH,
+                title = "High",
+                tag = "~128 kbps",
+                subtitle = "Clear music & vocals · AAC / Opus",
+            ),
+            AudioTierRow(
+                preset = AudioQualityPreset.MEDIUM,
+                title = "Normal",
+                tag = "~70 kbps",
+                subtitle = "Balanced audio & data usage",
+            ),
+            AudioTierRow(
+                preset = AudioQualityPreset.LOW,
+                title = "Low",
+                tag = "Data saver · ~48 kbps",
+                subtitle = "Kam internet me smooth audio",
+            ),
+        )
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1122,6 +1218,7 @@ internal fun QualityPickerDialog(
                 .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
                 .padding(vertical = 12.dp),
         ) {
+            // Header row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1129,25 +1226,33 @@ internal fun QualityPickerDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Video quality",
+                    text = if (activeTab == 0) "Video quality" else audioTabTitle,
                     color = Wa.DarkText,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif,
                 )
-                val badge = when {
-                    selectedQuality == 0 && activeQuality > 0 -> "  ·  Auto (${activeQuality}p)"
-                    selectedQuality == 0 -> "  ·  Auto"
-                    else -> "  ·  ${selectedQuality}p"
+                val badge = if (activeTab == 0) {
+                    when {
+                        selectedQuality == 0 && activeQuality > 0 -> "  ·  Auto (${activeQuality}p)"
+                        selectedQuality == 0 -> "  ·  Auto"
+                        else -> "  ·  ${selectedQuality}p"
+                    }
+                } else {
+                    val presetName = AudioQualityPreset.shortLabel(selectedAudioQuality)
+                    if (activeAudioKbps > 0) "  ·  $presetName (${activeAudioKbps} kbps)" else "  ·  $presetName"
                 }
                 Text(
                     text = badge,
-                    color = Wa.Green,
-                    fontSize = 13.sp,
+                    color = if (activeTab == 0) Wa.Green else audioAccent,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .size(28.dp)
@@ -1163,73 +1268,106 @@ internal fun QualityPickerDialog(
                     )
                 }
             }
-            Spacer(Modifier.height(6.dp))
+
+            // Segmented Video | YouTube/Spotify Audio tab switcher inside the same dialog
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Color(0xFF0C1317))
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(11.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (hasVideoOptions) {
+                    val videoSel = activeTab == 0
+                    val videoBadge = when {
+                        selectedQuality == 0 && activeQuality > 0 -> "${activeQuality}p"
+                        selectedQuality == 0 -> "Auto"
+                        else -> "${selectedQuality}p"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (videoSel) Wa.Green.copy(alpha = 0.2f) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (videoSel) Wa.Green.copy(alpha = 0.6f) else Color.Transparent,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable { activeTab = 0 }
+                            .padding(vertical = 8.dp, horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Video · $videoBadge",
+                            color = if (videoSel) Wa.Green else Wa.DarkMuted,
+                            fontSize = 12.sp,
+                            fontWeight = if (videoSel) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = FontFamily.SansSerif,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                val audioSel = activeTab == 1
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (audioSel) audioAccent.copy(alpha = 0.2f) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (audioSel) audioAccent.copy(alpha = 0.65f) else Color.Transparent,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable { activeTab = 1 }
+                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(sourceDotColor),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = audioTabTitle,
+                        color = if (audioSel) audioAccent else Wa.DarkMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (audioSel) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             HorizontalDivider(color = Wa.DarkLine)
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                // Auto (ABR) row
-                val autoSelected = selectedQuality == 0
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(if (autoSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
-                        .clickable { onSelect(0) }
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                        if (autoSelected) {
-                            Icon(
-                                imageVector = Icons.Filled.Check,
-                                contentDescription = "Selected",
-                                tint = Wa.Green,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Auto (ABR)",
-                                color = if (autoSelected) Wa.Green else Wa.DarkText,
-                                fontSize = 15.sp,
-                                fontWeight = if (autoSelected) FontWeight.Bold else FontWeight.Medium,
-                                fontFamily = FontFamily.SansSerif,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (activeQuality > 0 && autoSelected) "Recommended · ${activeQuality}p" else "Recommended",
-                                color = Wa.DarkMuted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.SansSerif,
-                            )
-                        }
-                        Text(
-                            text = "Net speed ke hisaab se adjust hogi",
-                            color = Wa.DarkMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.SansSerif,
-                        )
-                    }
-                }
-                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.5f))
-
-                qualities.forEach { h ->
-                    val isSelected = h == selectedQuality
+                if (activeTab == 0 && hasVideoOptions) {
+                    // Auto (ABR) row
+                    val autoSelected = selectedQuality == 0
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (isSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable { onSelect(h) }
-                            .padding(horizontal = 18.dp, vertical = 13.dp),
+                            .background(if (autoSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable { onSelect(0) }
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                            if (isSelected) {
+                            if (autoSelected) {
                                 Icon(
                                     imageVector = Icons.Filled.Check,
                                     contentDescription = "Selected",
@@ -1238,29 +1376,171 @@ internal fun QualityPickerDialog(
                                 )
                             }
                         }
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Auto (ABR)",
+                                    color = if (autoSelected) Wa.Green else Wa.DarkText,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (autoSelected) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (activeQuality > 0 && autoSelected) "Recommended · ${activeQuality}p" else "Recommended",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                            }
+                            Text(
+                                text = "Net speed ke hisaab se adjust hogi",
+                                color = Wa.DarkMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.5f))
+
+                    qualities.forEach { h ->
+                        val isSelected = h == selectedQuality
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                                .clickable { onSelect(h) }
+                                .padding(horizontal = 18.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = Wa.Green,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${h}p",
+                                color = if (isSelected) Wa.Green else Wa.DarkText,
+                                fontSize = 15.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                            val tag = when {
+                                h >= 2160 -> "4K"
+                                h >= 1440 -> "2K"
+                                h >= 720 -> "HD"
+                                h == qualities.minOrNull() -> "Data saver"
+                                else -> ""
+                            }
+                            if (tag.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tag,
+                                    color = Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Audio Quality section (YouTube Audio vs Spotify Audio, Low -> Highest)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0E161B))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(sourceDotColor),
+                        )
+                        Spacer(Modifier.width(7.dp))
                         Text(
-                            text = "${h}p",
-                            color = if (isSelected) Wa.Green else Wa.DarkText,
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            text = if (isSpotifyTrack) "Spotify Song Audio" else "YouTube Song Audio",
+                            color = Wa.DarkText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.SansSerif,
                         )
-                        val tag = when {
-                            h >= 2160 -> "4K"
-                            h >= 1440 -> "2K"
-                            h >= 720 -> "HD"
-                            h == qualities.minOrNull() -> "Data saver"
-                            else -> ""
-                        }
-                        if (tag.isNotBlank()) {
-                            Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.weight(1f))
+                        if (activeAudioKbps > 0) {
+                            val liveText = if (activeAudioCodec.isNotBlank()) {
+                                "Live: $activeAudioKbps kbps · $activeAudioCodec"
+                            } else {
+                                "Live: $activeAudioKbps kbps"
+                            }
                             Text(
-                                text = tag,
-                                color = Wa.DarkMuted,
+                                text = liveText,
+                                color = audioAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.SansSerif,
                             )
+                        }
+                    }
+                    HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.5f))
+
+                    audioRows.forEachIndexed { idx, row ->
+                        val isSelected = row.preset == selectedAudioQuality
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSelected) audioAccent.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onSelectAudio(row.preset) }
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = audioAccent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = row.title,
+                                        color = if (isSelected) audioAccent else Wa.DarkText,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontFamily = FontFamily.SansSerif,
+                                    )
+                                    if (row.tag.isNotBlank()) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = row.tag,
+                                            color = Wa.DarkMuted,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = FontFamily.SansSerif,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = row.subtitle,
+                                    color = Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                            }
+                        }
+                        if (idx == 0) {
+                            HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.5f))
                         }
                     }
                 }
@@ -1414,6 +1694,10 @@ internal fun FullscreenPlayerScreen(
     availableQualities: List<Int>,
     selectedQuality: Int,
     activeQuality: Int,
+    selectedAudioQuality: Int,
+    activeAudioKbps: Int,
+    activeAudioCodec: String,
+    isSpotifyTrack: Boolean,
     zoomFill: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -1431,6 +1715,7 @@ internal fun FullscreenPlayerScreen(
     onToggleCaptions: () -> Unit,
     onToggleScaleMode: () -> Unit,
     onSelectQuality: (Int) -> Unit,
+    onSelectAudioQuality: (Int) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSetTempBoost2x: (Boolean) -> Unit,
     onSeekChange: (Float) -> Unit,
@@ -1498,6 +1783,10 @@ internal fun FullscreenPlayerScreen(
                 availableQualities = availableQualities,
                 selectedQuality = selectedQuality,
                 activeQuality = activeQuality,
+                selectedAudioQuality = selectedAudioQuality,
+                activeAudioKbps = activeAudioKbps,
+                activeAudioCodec = activeAudioCodec,
+                isSpotifyTrack = isSpotifyTrack,
                 zoomFill = zoomFill,
                 captionsAvailable = captionsAvailable,
                 captionsEnabled = captionsEnabled,
@@ -1515,6 +1804,7 @@ internal fun FullscreenPlayerScreen(
                 onToggleScaleMode = onToggleScaleMode,
                 onToggleFullscreen = onExitFullscreen,
                 onSelectQuality = onSelectQuality,
+                onSelectAudioQuality = onSelectAudioQuality,
                 onSelectSpeed = onSelectSpeed,
                 onSetTempBoost2x = onSetTempBoost2x,
                 onReact = onReact,

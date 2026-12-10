@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -31,6 +32,32 @@ private val Context.watchPartyDataStore: DataStore<Preferences> by preferencesDa
     },
 )
 
+object AudioQualityPreset {
+    const val AUTO = 0
+    const val LOW = 1
+    const val MEDIUM = 2
+    const val HIGH = 3
+    const val HIGHEST = 4
+
+    fun coerce(value: Int): Int = value.coerceIn(AUTO, HIGHEST)
+
+    fun label(preset: Int, isSpotify: Boolean): String = when (preset) {
+        LOW -> "Low"
+        MEDIUM -> "Normal"
+        HIGH -> "High"
+        HIGHEST -> if (isSpotify) "Highest (Very High)" else "Highest"
+        else -> "Auto"
+    }
+
+    fun shortLabel(preset: Int): String = when (preset) {
+        LOW -> "Low"
+        MEDIUM -> "Normal"
+        HIGH -> "High"
+        HIGHEST -> "Highest"
+        else -> "Auto"
+    }
+}
+
 /**
  * Modern Jetpack DataStore-backed local preferences store.
  * Reads stay non-blocking via hot StateFlows (zero main-thread disk I/O),
@@ -40,6 +67,9 @@ object AppSettingsStore {
 
     private val KEY_NAME = stringPreferencesKey("name")
     private val KEY_PREFERRED_QUALITY = intPreferencesKey("preferred_quality")
+    private val KEY_PREFERRED_YT_AUDIO_QUALITY = intPreferencesKey("preferred_yt_audio_quality")
+    private val KEY_PREFERRED_SPOTIFY_AUDIO_QUALITY = intPreferencesKey("preferred_spotify_audio_quality")
+    private val KEY_VOICE_BOOST_ENABLED = booleanPreferencesKey("voice_boost_enabled")
     private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
     private val KEY_LAST_CHECKIN_MS = longPreferencesKey("device_last_checkin_ms")
     private val KEY_LAST_CHECKIN_SIG = stringPreferencesKey("device_last_checkin_sig")
@@ -55,6 +85,15 @@ object AppSettingsStore {
 
     private val _preferredQuality = MutableStateFlow(0)
     val preferredQualityFlow: StateFlow<Int> = _preferredQuality.asStateFlow()
+
+    private val _preferredYoutubeAudioQuality = MutableStateFlow(AudioQualityPreset.AUTO)
+    val preferredYoutubeAudioQualityFlow: StateFlow<Int> = _preferredYoutubeAudioQuality.asStateFlow()
+
+    private val _preferredSpotifyAudioQuality = MutableStateFlow(AudioQualityPreset.AUTO)
+    val preferredSpotifyAudioQualityFlow: StateFlow<Int> = _preferredSpotifyAudioQuality.asStateFlow()
+
+    private val _voiceBoostEnabled = MutableStateFlow(true)
+    val voiceBoostEnabledFlow: StateFlow<Boolean> = _voiceBoostEnabled.asStateFlow()
 
     private val _dismissedBroadcastId = MutableStateFlow("")
     val dismissedBroadcastIdFlow: StateFlow<String> = _dismissedBroadcastId.asStateFlow()
@@ -79,6 +118,13 @@ object AppSettingsStore {
                         .collect { prefs ->
                             _savedName.value = prefs[KEY_NAME].orEmpty()
                             _preferredQuality.value = (prefs[KEY_PREFERRED_QUALITY] ?: 0).coerceAtLeast(0)
+                            _preferredYoutubeAudioQuality.value = AudioQualityPreset.coerce(
+                                prefs[KEY_PREFERRED_YT_AUDIO_QUALITY] ?: AudioQualityPreset.AUTO,
+                            )
+                            _preferredSpotifyAudioQuality.value = AudioQualityPreset.coerce(
+                                prefs[KEY_PREFERRED_SPOTIFY_AUDIO_QUALITY] ?: AudioQualityPreset.AUTO,
+                            )
+                            _voiceBoostEnabled.value = prefs[KEY_VOICE_BOOST_ENABLED] ?: true
                             _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
                             if (!initialLoaded.isCompleted) initialLoaded.complete(Unit)
                             _loaded.value = true
@@ -128,6 +174,50 @@ object AppSettingsStore {
             try {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_PREFERRED_QUALITY] = clamped
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getPreferredAudioQuality(context: Context, isSpotify: Boolean): Int {
+        init(context)
+        return if (isSpotify) _preferredSpotifyAudioQuality.value else _preferredYoutubeAudioQuality.value
+    }
+
+    fun setPreferredAudioQuality(context: Context, isSpotify: Boolean, preset: Int) {
+        init(context)
+        val clamped = AudioQualityPreset.coerce(preset)
+        if (isSpotify) {
+            _preferredSpotifyAudioQuality.value = clamped
+        } else {
+            _preferredYoutubeAudioQuality.value = clamped
+        }
+        val key = if (isSpotify) KEY_PREFERRED_SPOTIFY_AUDIO_QUALITY else KEY_PREFERRED_YT_AUDIO_QUALITY
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[key] = clamped
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getVoiceBoostEnabled(context: Context): Boolean {
+        init(context)
+        return _voiceBoostEnabled.value
+    }
+
+    fun setVoiceBoostEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _voiceBoostEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_VOICE_BOOST_ENABLED] = enabled
                 }
             } catch (_: Throwable) {
             }

@@ -240,12 +240,16 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile var onVideoEnded: (() -> Unit)? = null
     @Volatile var onTitleResolved: ((videoId: String, title: String) -> Unit)? = null
     @Volatile var onQualitiesChanged: ((qualitiesDesc: List<Int>, selectedHeight: Int, activeHeight: Int) -> Unit)? = null
+    @Volatile var onAudioQualityChanged: ((selectedPreset: Int, activeKbps: Int, activeCodec: String, canSwitch: Boolean) -> Unit)? = null
     @Volatile var onCaptionsAvailabilityChanged: ((available: Boolean, enabled: Boolean) -> Unit)? = null
     @Volatile var onVideoAspectRatioChanged: ((width: Int, height: Int) -> Unit)? = null
 
     @Volatile private var userMuted = false
     @Volatile private var voiceCallActive = false
     @Volatile private var musicVolume = 1.0f
+    @Volatile private var voiceDuckFactor = 1.0f
+    @Volatile private var targetDuckFactor = 1.0f
+    private var duckRampJob: kotlinx.coroutines.Job? = null
 
     private val root = FrameLayout(uiCtx)
 
@@ -354,6 +358,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var pendingTarget = ""
     @Volatile private var resolveGen = 0L
     @Volatile private var appliedInitialTrackGen = -1L
+    @Volatile private var appliedInitialAudioGen = -1L
     @Volatile private var endedGen = -1L
 
     @Volatile private var errorRetries = 0
@@ -368,6 +373,13 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var preferredHeight: Int = AppSettingsStore.getPreferredQuality(appCtx)
     @Volatile private var selectedHeight: Int = preferredHeight
     @Volatile private var activeLiveHeight: Int = 0
+    @Volatile private var currentTrackIsSpotify: Boolean = false
+    @Volatile private var preferredYoutubeAudioQuality: Int = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = false)
+    @Volatile private var preferredSpotifyAudioQuality: Int = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = true)
+    @Volatile private var selectedAudioPreset: Int = preferredYoutubeAudioQuality
+    @Volatile private var activeAudioKbps: Int = 0
+    @Volatile private var activeAudioCodec: String = ""
+    @Volatile private var selectedAudioOptionUrl: String? = null
     @Volatile private var zoomFillEnabled: Boolean = true
     @Volatile private var captionsEnabled: Boolean = false
     @Volatile private var hasCaptionsTrack: Boolean = false
@@ -455,13 +467,91 @@ class ExoYoutubePlayer(context: Context) {
     private fun isAdaptiveManifestStream(s: YoutubeResolver.Streams): Boolean =
         s.hasHls() || s.hasDash()
 
+    private fun currentPreferredAudioPreset(): Int =
+        if (currentTrackIsSpotify) preferredSpotifyAudioQuality else preferredYoutubeAudioQuality
+
+    private fun canSwitchAudioFor(s: YoutubeResolver.Streams?): Boolean {
+        if (s == null) return true
+        return isAdaptiveManifestStream(s) || s.audioOptions.size > 1 || s.hasAdaptivePair()
+    }
+
+    private fun notifyAudioQualityChanged(s: YoutubeResolver.Streams? = currentStreams) {
+        onAudioQualityChanged?.invoke(
+            selectedAudioPreset,
+            activeAudioKbps,
+            activeAudioCodec,
+            canSwitchAudioFor(s),
+        )
+    }
+
+    private fun codecNameFromMime(mime: String?): String {
+        val m = mime?.lowercase().orEmpty()
+        return when {
+            m.contains("opus") -> "Opus"
+            m.contains("mp4a") || m.contains("aac") -> "AAC"
+            m.contains("ac-3") || m.contains("ec-3") -> "Dolby"
+            m.contains("vorbis") -> "Vorbis"
+            m.startsWith("audio/") -> "Audio"
+            else -> ""
+        }
+    }
+
+    private fun resolveAudioOptionForPreset(
+        streams: YoutubeResolver.Streams,
+        preset: Int,
+    ): YoutubeResolver.AudioQualityOption? {
+        val opts = streams.audioOptions
+        if (opts.isEmpty()) return null
+        return when (AudioQualityPreset.coerce(preset)) {
+            AudioQualityPreset.LOW -> opts.minByOrNull { it.bitrateKbps }
+            AudioQualityPreset.MEDIUM -> {
+                val middle = if (opts.size >= 3) opts.drop(1).dropLast(1) else opts
+                middle.minByOrNull { kotlin.math.abs(it.bitrateKbps - 72) }
+                    ?: opts.minByOrNull { kotlin.math.abs(it.bitrateKbps - 72) }
+            }
+            AudioQualityPreset.HIGH -> {
+                opts.firstOrNull { it.itag == 140 }
+                    ?: opts.minByOrNull { kotlin.math.abs(it.bitrateKbps - 128) }
+            }
+            AudioQualityPreset.HIGHEST -> opts.maxByOrNull { it.bitrateKbps }
+            else -> {
+                val estBps = try {
+                    DefaultBandwidthMeter.getSingletonInstance(appCtx).bitrateEstimate
+                } catch (_: Throwable) {
+                    -1L
+                }
+                if (estBps in 1L..250_000L) {
+                    opts.minByOrNull { kotlin.math.abs(it.bitrateKbps - 70) } ?: opts.first()
+                } else {
+                    opts.firstOrNull { it.url == streams.audioUrl } ?: opts.first()
+                }
+            }
+        }
+    }
+
     init {
         AppSettingsStore.init(appCtx)
-        // Pre-warm Cronet HTTP/3 engine and sync DataStore preferred quality off main thread.
+        // Pre-warm Cronet HTTP/3 engine and sync DataStore preferred qualities off main thread.
         scope.launch {
             CronetNetwork.getEngine(appCtx)
             AppSettingsStore.preferredQualityFlow.collect { q ->
                 preferredHeight = q
+            }
+        }
+        scope.launch {
+            AppSettingsStore.preferredYoutubeAudioQualityFlow.collect { q ->
+                preferredYoutubeAudioQuality = q
+                if (!currentTrackIsSpotify) {
+                    selectedAudioPreset = q
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.preferredSpotifyAudioQualityFlow.collect { q ->
+                preferredSpotifyAudioQuality = q
+                if (currentTrackIsSpotify) {
+                    selectedAudioPreset = q
+                }
             }
         }
         val exo = player
@@ -506,7 +596,51 @@ class ExoYoutubePlayer(context: Context) {
 
             override fun onTracksChanged(tracks: Tracks) {
                 val s = currentStreams ?: return
-                if (!isAdaptiveManifestStream(s)) return
+
+                // Always read the active audio track's real bitrate & codec for UI display.
+                var liveAudioKbps = 0
+                var liveAudioCodec = ""
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_AUDIO) continue
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            val fmt = group.getTrackFormat(i)
+                            if (fmt.bitrate > 0) {
+                                liveAudioKbps = ((fmt.bitrate + 500) / 1000).coerceIn(16, 512)
+                            }
+                            liveAudioCodec = codecNameFromMime(fmt.sampleMimeType ?: fmt.codecs)
+                            break
+                        }
+                    }
+                    if (liveAudioKbps > 0 || liveAudioCodec.isNotBlank()) break
+                }
+
+                if (!isAdaptiveManifestStream(s)) {
+                    if (liveAudioKbps > 0) activeAudioKbps = liveAudioKbps
+                    if (liveAudioCodec.isNotBlank()) activeAudioCodec = liveAudioCodec
+                    notifyAudioQualityChanged(s)
+                    return
+                }
+
+                val genNow = resolveGen
+                if (appliedInitialAudioGen != genNow) {
+                    val hasAudioTracks = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                    if (hasAudioTracks) {
+                        appliedInitialAudioGen = genNow
+                        val audioPref = currentPreferredAudioPreset()
+                        selectedAudioPreset = audioPref
+                        val (appliedKbps, appliedCodec) = applyAdaptiveAudioPreset(exo, tracks, audioPref)
+                        if (appliedKbps > 0) activeAudioKbps = appliedKbps
+                        else if (liveAudioKbps > 0) activeAudioKbps = liveAudioKbps
+                        if (appliedCodec.isNotBlank()) activeAudioCodec = appliedCodec
+                        else if (liveAudioCodec.isNotBlank()) activeAudioCodec = liveAudioCodec
+                        notifyAudioQualityChanged(s)
+                    }
+                } else {
+                    if (liveAudioKbps > 0) activeAudioKbps = liveAudioKbps
+                    if (liveAudioCodec.isNotBlank()) activeAudioCodec = liveAudioCodec
+                    notifyAudioQualityChanged(s)
+                }
 
                 val supportedHeights = LinkedHashSet<Int>()
                 val allHeights = LinkedHashSet<Int>()
@@ -530,7 +664,6 @@ class ExoYoutubePlayer(context: Context) {
                 val heights = if (supportedHeights.isNotEmpty()) supportedHeights else allHeights
                 if (heights.isNotEmpty()) {
                     val sortedDesc = heights.sortedDescending()
-                    val genNow = resolveGen
                     if (appliedInitialTrackGen != genNow) {
                         appliedInitialTrackGen = genNow
                         val pref = preferredHeight
@@ -613,6 +746,156 @@ class ExoYoutubePlayer(context: Context) {
             .addOverride(override)
             .build()
         return matchedHeight
+    }
+
+    private fun applyAdaptiveAudioPreset(
+        exo: ExoPlayer,
+        tracks: Tracks,
+        preset: Int,
+    ): Pair<Int, String> {
+        data class AudioTrackCandidate(
+            val group: Tracks.Group,
+            val index: Int,
+            val bitrateBps: Int,
+            val codec: String,
+            val supported: Boolean,
+        )
+        val all = ArrayList<AudioTrackCandidate>()
+        var currentKbps = 0
+        var currentCodec = ""
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until group.length) {
+                val fmt = group.getTrackFormat(i)
+                val bps = fmt.bitrate.takeIf { it > 0 } ?: 128_000
+                val codec = codecNameFromMime(fmt.sampleMimeType ?: fmt.codecs)
+                if (group.isTrackSelected(i)) {
+                    currentKbps = ((bps + 500) / 1000).coerceIn(16, 512)
+                    currentCodec = codec
+                }
+                all.add(
+                    AudioTrackCandidate(
+                        group = group,
+                        index = i,
+                        bitrateBps = bps,
+                        codec = codec,
+                        supported = group.isTrackSupported(i),
+                    ),
+                )
+            }
+        }
+        val clamped = AudioQualityPreset.coerce(preset)
+        if (clamped == AudioQualityPreset.AUTO || all.isEmpty()) {
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setMaxAudioBitrate(Int.MAX_VALUE)
+                .setPreferredAudioMimeTypes(
+                    if (YoutubeResolver.preferOpusHigh) MimeTypes.AUDIO_OPUS else MimeTypes.AUDIO_AAC,
+                    if (YoutubeResolver.preferOpusHigh) MimeTypes.AUDIO_AAC else MimeTypes.AUDIO_OPUS,
+                )
+                .build()
+            return currentKbps to currentCodec
+        }
+
+        val pool = all.filter { it.supported }.ifEmpty { all }.sortedBy { it.bitrateBps }
+        val chosen = when (clamped) {
+            AudioQualityPreset.LOW -> pool.first()
+            AudioQualityPreset.MEDIUM -> {
+                val midPool = if (pool.size >= 3) pool.drop(1).dropLast(1) else pool
+                midPool.minByOrNull { kotlin.math.abs(it.bitrateBps - 72_000) } ?: pool[pool.size / 3]
+            }
+            AudioQualityPreset.HIGH -> {
+                pool.minByOrNull { kotlin.math.abs(it.bitrateBps - 128_000) }
+                    ?: pool[((pool.size - 1) * 2) / 3]
+            }
+            else -> pool.last()
+        }
+
+        val override = TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.index)
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setMaxAudioBitrate(Int.MAX_VALUE)
+            .addOverride(override)
+            .build()
+        val chosenKbps = ((chosen.bitrateBps + 500) / 1000).coerceIn(16, 512)
+        return chosenKbps to chosen.codec
+    }
+
+    /** Updates active track source (YouTube vs Spotify) and switches audio preference seamlessly. */
+    fun setTrackSource(isSpotify: Boolean) {
+        val changed = currentTrackIsSpotify != isSpotify
+        currentTrackIsSpotify = isSpotify
+        val targetPreset = currentPreferredAudioPreset()
+        val presetChanged = selectedAudioPreset != targetPreset
+        selectedAudioPreset = targetPreset
+        if ((changed || presetChanged) && mediaReady && currentStreams != null) {
+            applyAudioPresetLive(targetPreset)
+        } else {
+            notifyAudioQualityChanged()
+        }
+    }
+
+    /** Switches audio quality live (Auto / Low / Normal / High / Highest) for YouTube or Spotify. */
+    fun selectAudioQuality(preset: Int, isSpotify: Boolean) {
+        val clamped = AudioQualityPreset.coerce(preset)
+        currentTrackIsSpotify = isSpotify
+        if (isSpotify) {
+            preferredSpotifyAudioQuality = clamped
+        } else {
+            preferredYoutubeAudioQuality = clamped
+        }
+        selectedAudioPreset = clamped
+        AppSettingsStore.setPreferredAudioQuality(appCtx, isSpotify, clamped)
+        applyAudioPresetLive(clamped)
+    }
+
+    private fun applyAudioPresetLive(preset: Int) {
+        val p = player
+        val s = currentStreams
+        if (p == null || s == null) {
+            notifyAudioQualityChanged(s)
+            return
+        }
+        if (isAdaptiveManifestStream(s)) {
+            val (kbps, codec) = applyAdaptiveAudioPreset(p, p.currentTracks, preset)
+            if (kbps > 0) activeAudioKbps = kbps
+            if (codec.isNotBlank()) activeAudioCodec = codec
+            notifyAudioQualityChanged(s)
+            return
+        }
+
+        if (s.audioOptions.isNotEmpty()) {
+            val chosenAudio = resolveAudioOptionForPreset(s, preset)
+            val currentVideoOpt = s.qualities.firstOrNull {
+                !it.videoUrl.isNullOrBlank() && (it.height == activeLiveHeight || it.height == selectedHeight)
+            } ?: s.qualities.firstOrNull { !it.videoUrl.isNullOrBlank() }
+
+            if (chosenAudio != null && currentVideoOpt != null && !currentVideoOpt.videoUrl.isNullOrBlank()) {
+                if (chosenAudio.url == selectedAudioOptionUrl) {
+                    activeAudioKbps = chosenAudio.bitrateKbps
+                    activeAudioCodec = chosenAudio.codec
+                    notifyAudioQualityChanged(s)
+                    return
+                }
+                val resumeMs = p.currentPosition.coerceAtLeast(0L)
+                val wasPlaying = p.playWhenReady
+                try {
+                    val newSource = buildSourceForOption(s, currentVideoOpt, preset)
+                    if (resumeMs > 0L) {
+                        p.setMediaSource(newSource, resumeMs)
+                    } else {
+                        p.setMediaSource(newSource, true)
+                    }
+                    p.playWhenReady = wasPlaying
+                    p.prepare()
+                    notifyAudioQualityChanged(s)
+                } catch (_: Throwable) {
+                    onStatus?.invoke("Audio quality switch nahi ho payi — dubara try karo")
+                }
+                return
+            }
+        }
+        notifyAudioQualityChanged(s)
     }
 
     fun load(videoId: String) {
@@ -720,6 +1003,11 @@ class ExoYoutubePlayer(context: Context) {
             availableHeights = emptyList()
             selectedHeight = preferredHeight
             activeLiveHeight = 0
+            appliedInitialAudioGen = -1L
+            selectedAudioOptionUrl = null
+            selectedAudioPreset = currentPreferredAudioPreset()
+            activeAudioKbps = 0
+            activeAudioCodec = ""
             hasCaptionsTrack = false
             pendingPlayState = null
             pendingSeekMs = null
@@ -728,6 +1016,7 @@ class ExoYoutubePlayer(context: Context) {
             resumeAfterRetry = false
             failedSources.clear()
             onQualitiesChanged?.invoke(emptyList(), selectedHeight, 0)
+            notifyAudioQualityChanged(null)
             onCaptionsAvailabilityChanged?.invoke(false, captionsEnabled)
         }
         val p = player
@@ -753,6 +1042,9 @@ class ExoYoutubePlayer(context: Context) {
         try {
             AppSettingsStore.awaitLoaded()
             preferredHeight = AppSettingsStore.getPreferredQuality(appCtx)
+            preferredYoutubeAudioQuality = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = false)
+            preferredSpotifyAudioQuality = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = true)
+            selectedAudioPreset = currentPreferredAudioPreset()
             if (pendingTarget != videoId || resolveGen != gen) return
             val skipSnapshot = synchronized(failedSources) { failedSources.toSet() }
             var streams: YoutubeResolver.Streams? = null
@@ -859,6 +1151,7 @@ class ExoYoutubePlayer(context: Context) {
                         if (heightsDesc.isNotEmpty()) {
                             onQualitiesChanged?.invoke(heightsDesc, selectedHeight, activeLiveHeight)
                         }
+                        notifyAudioQualityChanged(streams)
                     } catch (_: Throwable) {
                         if (resolvedSource.isNotBlank()) failedSources.add(resolvedSource)
                         YoutubeResolver.invalidateCache(videoId)
@@ -968,14 +1261,22 @@ class ExoYoutubePlayer(context: Context) {
     private fun buildSourceForOption(
         streams: YoutubeResolver.Streams,
         option: YoutubeResolver.QualityOption,
+        audioPreset: Int = selectedAudioPreset,
     ): MediaSource {
         val dsFactory = buildChunkedDataSourceFactory(streams)
+        val chosenAudio = resolveAudioOptionForPreset(streams, audioPreset)
+        val resolvedAudioUrl = chosenAudio?.url ?: streams.audioUrl
         val base = when {
-            !option.videoUrl.isNullOrBlank() && !streams.audioUrl.isNullOrBlank() -> {
+            !option.videoUrl.isNullOrBlank() && !resolvedAudioUrl.isNullOrBlank() -> {
+                selectedAudioOptionUrl = resolvedAudioUrl
+                if (chosenAudio != null) {
+                    activeAudioKbps = chosenAudio.bitrateKbps
+                    activeAudioCodec = chosenAudio.codec
+                }
                 val video = ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(buildMediaItem(option.videoUrl, streams))
                 val audio = ProgressiveMediaSource.Factory(dsFactory)
-                    .createMediaSource(buildMediaItem(streams.audioUrl, streams))
+                    .createMediaSource(buildMediaItem(resolvedAudioUrl, streams))
                 MergingMediaSource(
                     /* adjustPeriodTimeOffsets = */ true,
                     /* clipDurations = */ true,
@@ -984,33 +1285,45 @@ class ExoYoutubePlayer(context: Context) {
                 )
             }
             !option.muxedUrl.isNullOrBlank() -> {
+                selectedAudioOptionUrl = null
                 ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(buildMediaItem(option.muxedUrl, streams))
             }
-            else -> buildSource(streams)
+            else -> buildSource(streams, audioPreset)
         }
         return attachCaptions(base, streams)
     }
 
-    private fun buildSource(streams: YoutubeResolver.Streams): MediaSource {
+    private fun buildSource(
+        streams: YoutubeResolver.Streams,
+        audioPreset: Int = selectedAudioPreset,
+    ): MediaSource {
         val hlsUrl = streams.hlsUrl?.takeIf { it.isNotBlank() }
         val dashUrl = streams.dashUrl?.takeIf { it.isNotBlank() }
         val videoUrl = streams.videoUrl?.takeIf { it.isNotBlank() }
-        val audioUrl = streams.audioUrl?.takeIf { it.isNotBlank() }
+        val chosenAudio = resolveAudioOptionForPreset(streams, audioPreset)
+        val audioUrl = (chosenAudio?.url ?: streams.audioUrl)?.takeIf { it.isNotBlank() }
         val muxedUrl = streams.muxedUrl?.takeIf { it.isNotBlank() }
         val base = when {
             hlsUrl != null -> {
+                selectedAudioOptionUrl = null
                 val hlsFactory = buildHlsDataSourceFactory(streams)
                 HlsMediaSource.Factory(hlsFactory)
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(buildMediaItem(hlsUrl, streams))
             }
             dashUrl != null -> {
+                selectedAudioOptionUrl = null
                 val dashFactory = buildHlsDataSourceFactory(streams)
                 DashMediaSource.Factory(dashFactory)
                     .createMediaSource(buildMediaItem(dashUrl, streams))
             }
             videoUrl != null && audioUrl != null -> {
+                selectedAudioOptionUrl = audioUrl
+                if (chosenAudio != null) {
+                    activeAudioKbps = chosenAudio.bitrateKbps
+                    activeAudioCodec = chosenAudio.codec
+                }
                 val dsFactory = buildChunkedDataSourceFactory(streams)
                 val video = ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(buildMediaItem(videoUrl, streams))
@@ -1024,6 +1337,7 @@ class ExoYoutubePlayer(context: Context) {
                 )
             }
             muxedUrl != null -> {
+                selectedAudioOptionUrl = null
                 val dsFactory = buildChunkedDataSourceFactory(streams)
                 ProgressiveMediaSource.Factory(dsFactory)
                     .createMediaSource(buildMediaItem(muxedUrl, streams))
@@ -1093,7 +1407,8 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun applyVolume() {
         try {
-            player?.volume = if (userMuted) 0f else musicVolume.coerceIn(0f, 1f)
+            val effective = if (userMuted) 0f else (musicVolume * voiceDuckFactor).coerceIn(0f, 1f)
+            player?.volume = effective
         } catch (_: Throwable) {
         }
     }
@@ -1105,9 +1420,36 @@ class ExoYoutubePlayer(context: Context) {
         applyVolume()
     }
 
+    /**
+     * Smoothly ducks or restores local ExoPlayer music volume during live voice chat
+     * without mutating the room-synced [musicVolume] level.
+     */
+    fun setVoiceDuckFactor(factor: Float) {
+        val clamped = factor.coerceIn(0.18f, 1.0f)
+        if (kotlin.math.abs(targetDuckFactor - clamped) < 0.02f) return
+        targetDuckFactor = clamped
+        duckRampJob?.cancel()
+        duckRampJob = scope.launch(Dispatchers.Main) {
+            val start = voiceDuckFactor
+            val steps = if (clamped < start) 5 else 9
+            val stepDelayMs = if (clamped < start) 26L else 36L
+            for (i in 1..steps) {
+                val t = i.toFloat() / steps.toFloat()
+                voiceDuckFactor = start + (clamped - start) * t
+                applyVolume()
+                delay(stepDelayMs)
+            }
+            voiceDuckFactor = clamped
+            applyVolume()
+        }
+    }
+
     fun setVoiceCallMode(active: Boolean) {
         if (voiceCallActive == active) return
         voiceCallActive = active
+        if (!active) {
+            setVoiceDuckFactor(1.0f)
+        }
         val p = player ?: return
         try {
             p.setAudioAttributes(

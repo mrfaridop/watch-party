@@ -32,8 +32,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 73
-        versionName = "0.3.59"
+        versionCode = 75
+        versionName = "0.3.61"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -47,7 +47,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "Fixed Admin Panel missing non-admin devices: updated Firestore device rules, added live 2-minute foreground heartbeat with green Online badge and filter, switched to stable per-phone device IDs, and added 1-tap duplicate cleanup.")
+        resValue("string", "wp_release_notes", "Fixed low voice volume over music: upgraded mic capture to VOICE_COMMUNICATION with hardware AEC/NS and AGC2, boosted friend voice volume up to 5.5x with 64kbps full-band Opus, added live smart music auto-ducking with 1-tap Boost ON toggle, and requested Bluetooth audio + Voice notification permissions on Android 12+.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

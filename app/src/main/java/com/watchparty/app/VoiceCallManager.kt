@@ -59,6 +59,7 @@ class VoiceCallManager(
     ) -> Unit,
     private val onClearSignals: () -> Unit,
     private val onVoiceCallModeChanged: (Boolean) -> Unit,
+    private val onMusicDuckChanged: (Float) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "WatchPartyVoice"
@@ -97,11 +98,16 @@ class VoiceCallManager(
         private set
     var remoteFriendWaiting by mutableStateOf(false)
         private set
+    var voiceBoostEnabled by mutableStateOf(AppSettingsStore.getVoiceBoostEnabled(appCtx))
+        private set
+    var remoteSpeaking by mutableStateOf(false)
+        private set
 
     private var factory: PeerConnectionFactory? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private var remoteAudioTrack: AudioTrack? = null
     private var peerConnection: PeerConnection? = null
 
     private var latestPeers: List<Peer> = emptyList()
@@ -114,6 +120,8 @@ class VoiceCallManager(
     private var iceFlushJob: Job? = null
     private var offerTimeoutJob: Job? = null
     private var answererWatchdogJob: Job? = null
+    private var voiceLevelMonitorJob: Job? = null
+    private var lastRemoteSpeechAtMs: Long = 0L
     private var offerRetryCount = 0
     private var iceReconnectCount = 0
 
@@ -149,6 +157,27 @@ class VoiceCallManager(
             .createIceServer(),
     )
 
+    init {
+        AppSettingsStore.init(appCtx)
+        scope.launch {
+            AppSettingsStore.voiceBoostEnabledFlow.collect { enabled ->
+                if (voiceBoostEnabled != enabled) {
+                    voiceBoostEnabled = enabled
+                    applyRemoteVoiceGain()
+                    updateMusicDuckState()
+                }
+            }
+        }
+    }
+
+    fun refreshAudioRouting() {
+        if (voiceEnabled) {
+            configureAudioForVoiceCall(true)
+            applyRemoteVoiceGain()
+            updateMusicDuckState()
+        }
+    }
+
     fun setVoiceCallEnabled(enabled: Boolean) {
         if (voiceEnabled == enabled) return
         if (enabled) {
@@ -166,6 +195,110 @@ class VoiceCallManager(
         } catch (_: Throwable) {
         }
         return selfMuted
+    }
+
+    fun toggleVoiceBoost(): Boolean {
+        voiceBoostEnabled = !voiceBoostEnabled
+        AppSettingsStore.setVoiceBoostEnabled(appCtx, voiceBoostEnabled)
+        applyRemoteVoiceGain()
+        updateMusicDuckState()
+        return voiceBoostEnabled
+    }
+
+    private fun desiredRemoteVoiceVolume(): Double =
+        if (voiceBoostEnabled) 5.5 else 2.6
+
+    private fun applyRemoteVoiceGain() {
+        try {
+            remoteAudioTrack?.setEnabled(true)
+            remoteAudioTrack?.setVolume(desiredRemoteVoiceVolume())
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun updateMusicDuckState() {
+        val factor = when {
+            !voiceEnabled || voiceStatus != VoiceStatus.CONNECTED -> 1.0f
+            remoteSpeaking && voiceBoostEnabled -> 0.28f
+            remoteSpeaking -> 0.45f
+            voiceBoostEnabled -> 0.62f
+            else -> 0.85f
+        }
+        onMusicDuckChanged(factor)
+    }
+
+    private fun startVoiceLevelMonitor(pc: PeerConnection, sessionId: String) {
+        voiceLevelMonitorJob?.cancel()
+        lastRemoteSpeechAtMs = 0L
+        remoteSpeaking = false
+        updateMusicDuckState()
+        voiceLevelMonitorJob = scope.launch {
+            while (voiceEnabled && activeSessionId == sessionId && peerConnection === pc) {
+                try {
+                    pc.getStats { report ->
+                        var peakLevel = 0.0
+                        for (stat in report.statsMap.values) {
+                            val t = stat.type
+                            if (t == "inbound-rtp" || t == "track" || t == "media-source") {
+                                val kind = (stat.members["kind"] ?: stat.members["mediaType"])?.toString()
+                                val isRemote = t == "inbound-rtp" ||
+                                    (t == "track" && stat.members["remoteSource"] == true)
+                                if (isRemote && (kind == null || kind == "audio")) {
+                                    val lvl = (stat.members["audioLevel"] as? Number)?.toDouble() ?: 0.0
+                                    if (lvl > peakLevel) peakLevel = lvl
+                                }
+                            }
+                        }
+                        mainHandler.post {
+                            if (!voiceEnabled || activeSessionId != sessionId) return@post
+                            val now = SystemClock.elapsedRealtime()
+                            if (peakLevel >= 0.012) {
+                                lastRemoteSpeechAtMs = now
+                                if (!remoteSpeaking) {
+                                    remoteSpeaking = true
+                                    updateMusicDuckState()
+                                }
+                            } else if (remoteSpeaking && (now - lastRemoteSpeechAtMs) >= 900L) {
+                                remoteSpeaking = false
+                                updateMusicDuckState()
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+                delay(220L)
+            }
+        }
+    }
+
+    private fun tuneOpusSdp(rawSdp: String): String {
+        val opusPayload = Regex("a=rtpmap:(\\d+) opus/48000", RegexOption.IGNORE_CASE)
+            .find(rawSdp)?.groupValues?.getOrNull(1) ?: return rawSdp
+        val desiredParams = "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000"
+        val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(rawSdp)
+        return if (fmtpMatch != null) {
+            val existing = fmtpMatch.groupValues[1].trim().trimEnd(';')
+            val filtered = existing.split(';')
+                .map { it.trim() }
+                .filter {
+                    it.isNotBlank() &&
+                        !it.startsWith("maxaveragebitrate=") &&
+                        !it.startsWith("usedtx=") &&
+                        !it.startsWith("useinbandfec=") &&
+                        !it.startsWith("maxplaybackrate=")
+                }
+                .joinToString(";")
+            val replacement = if (filtered.isNotBlank()) {
+                "a=fmtp:$opusPayload $filtered;$desiredParams"
+            } else {
+                "a=fmtp:$opusPayload $desiredParams"
+            }
+            rawSdp.replaceRange(fmtpMatch.range, replacement)
+        } else {
+            val rtpmapMatch = Regex("a=rtpmap:$opusPayload opus/48000[^\\r\\n]*", RegexOption.IGNORE_CASE)
+                .find(rawSdp) ?: return rawSdp
+            rawSdp.replaceRange(rtpmapMatch.range, "${rtpmapMatch.value}\r\na=fmtp:$opusPayload $desiredParams")
+        }
     }
 
     fun retryVoice() {
@@ -348,14 +481,25 @@ class VoiceCallManager(
     private fun ensureFactoryAndLocalAudio() {
         ensureWebRtcInit(appCtx)
         if (factory == null) {
-            // Keep music in original Hi-Fi stereo (A2DP / stereo speakers) instead of
-            // Android's narrowband telephony/SCO voice-call mode:
-            // - Output voice on USAGE_MEDIA so Android never downgrades or ducks ExoPlayer
-            // - Capture mic with VOICE_RECOGNITION and run WebRTC's native software AEC3/NS/AGC
+            // Best-of-both-worlds audio setup for loud voice over Hi-Fi stereo music:
+            // - Capture mic with VOICE_COMMUNICATION + hardware AEC/NS when supported so Android
+            //   engages its high-gain voice preamp and cancels speaker music bleed cleanly.
+            // - Output remote voice on USAGE_MEDIA in MODE_NORMAL so Bluetooth A2DP / speakers
+            //   stay in full Hi-Fi stereo without degrading to mono telephone audio.
+            val useHwAec = try {
+                JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
+            } catch (_: Throwable) {
+                false
+            }
+            val useHwNs = try {
+                JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
+            } catch (_: Throwable) {
+                false
+            }
             val adm = JavaAudioDeviceModule.builder(appCtx)
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                .setUseHardwareAcousticEchoCanceler(false)
-                .setUseHardwareNoiseSuppressor(false)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setUseHardwareAcousticEchoCanceler(useHwAec)
+                .setUseHardwareNoiseSuppressor(useHwNs)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -404,9 +548,13 @@ class VoiceCallManager(
         if (audioSource == null) {
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googDAEchoCancellation", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl2", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googExperimentalAutoGainControl", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "true"))
             }
             audioSource = pcf.createAudioSource(constraints)
         }
@@ -473,7 +621,8 @@ class VoiceCallManager(
         }
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription?) {
-                val offerDesc = sdp ?: return
+                val rawOffer = sdp ?: return
+                val offerDesc = SessionDescription(rawOffer.type, tuneOpusSdp(rawOffer.description))
                 mainHandler.post {
                     if (activeSessionId == sessionId && voiceEnabled && peerConnection === pc) {
                         pc.setLocalDescription(object : SimpleSdpObserver() {
@@ -559,7 +708,8 @@ class VoiceCallManager(
                         }
                         pc.createAnswer(object : SimpleSdpObserver() {
                             override fun onCreateSuccess(sdp: SessionDescription?) {
-                                val answerDesc = sdp ?: return
+                                val rawAnswer = sdp ?: return
+                                val answerDesc = SessionDescription(rawAnswer.type, tuneOpusSdp(rawAnswer.description))
                                 mainHandler.post {
                                     if (activeSessionId == expectedSession && voiceEnabled && peerConnection === pc) {
                                         pc.setLocalDescription(object : SimpleSdpObserver() {
@@ -723,6 +873,13 @@ class VoiceCallManager(
                             iceReconnectCount = 0
                             voiceStatus = VoiceStatus.CONNECTED
                             statusMessage = "Voice Live · $remoteVoiceName"
+                            applyRemoteVoiceGain()
+                            val activePc = peerConnection
+                            if (activePc != null) {
+                                startVoiceLevelMonitor(activePc, sessionId)
+                            } else {
+                                updateMusicDuckState()
+                            }
                         }
                         PeerConnection.IceConnectionState.CHECKING -> {
                             voiceStatus = VoiceStatus.CONNECTING
@@ -730,19 +887,28 @@ class VoiceCallManager(
                             scheduleIceCheckingTimeout(targetClientId, sessionId)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> {
+                            voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
+                            remoteSpeaking = false
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
+                            updateMusicDuckState()
                             scheduleReconnect(targetClientId, sessionId, immediate = false)
                         }
                         PeerConnection.IceConnectionState.FAILED -> {
+                            voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
+                            remoteSpeaking = false
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
+                            updateMusicDuckState()
                             scheduleReconnect(targetClientId, sessionId, immediate = true)
                         }
                         PeerConnection.IceConnectionState.CLOSED -> {
+                            voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
+                            remoteSpeaking = false
                             if (voiceEnabled && activeSessionId == sessionId) {
                                 voiceStatus = VoiceStatus.WAITING_FRIEND
                             }
+                            updateMusicDuckState()
                         }
                         else -> Unit
                     }
@@ -780,7 +946,9 @@ class VoiceCallManager(
             override fun onAddStream(stream: MediaStream?) {
                 stream?.audioTracks?.forEach { track ->
                     try {
+                        remoteAudioTrack = track
                         track.setEnabled(true)
+                        track.setVolume(desiredRemoteVoiceVolume())
                     } catch (_: Throwable) {
                     }
                 }
@@ -792,9 +960,13 @@ class VoiceCallManager(
 
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                 val track = receiver?.track() as? AudioTrack
-                try {
-                    track?.setEnabled(true)
-                } catch (_: Throwable) {
+                if (track != null) {
+                    remoteAudioTrack = track
+                    try {
+                        track.setEnabled(true)
+                        track.setVolume(desiredRemoteVoiceVolume())
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }) ?: return false
@@ -916,6 +1088,10 @@ class VoiceCallManager(
         iceFlushJob?.cancel(); iceFlushJob = null
         offerTimeoutJob?.cancel(); offerTimeoutJob = null
         answererWatchdogJob?.cancel(); answererWatchdogJob = null
+        voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
+        remoteSpeaking = false
+        remoteAudioTrack = null
+        onMusicDuckChanged(1.0f)
         outgoingIceBuffer.clear()
         if (preserveRemoteIceForSession != null) {
             val keep = pendingRemoteIce[preserveRemoteIceForSession]
