@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontFamily
@@ -234,8 +235,11 @@ fun RoomScreen(
         }
     }
 
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
     val lastMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(lastMessageId, controller.tab, controller.isFullscreen, inPipMode) {
+    LaunchedEffect(lastMessageId, controller.tab, controller.isFullscreen, inPipMode, imeVisible) {
         if (!inPipMode && !controller.isFullscreen && controller.tab == 1 && messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
@@ -353,14 +357,16 @@ fun RoomScreen(
             onClearChat = { showClearChatDialog = true },
         )
 
-        RoomTabs(
-            tab = controller.tab,
-            unreadCount = controller.unreadChatCount,
-            onSelect = {
-                controller.tab = it
-                if (it == 1) controller.unreadChatCount = 0
-            },
-        )
+        if (!imeVisible || controller.tab == 0) {
+            RoomTabs(
+                tab = controller.tab,
+                unreadCount = controller.unreadChatCount,
+                onSelect = {
+                    controller.tab = it
+                    if (it == 1) controller.unreadChatCount = 0
+                },
+            )
+        }
 
         if (controller.tab == 0) {
             BrowseScreen(
@@ -393,128 +399,148 @@ fun RoomScreen(
             )
         } else {
             val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: headerTitle
-            PartyVideoCard(
-                player = player,
-                currentVideoId = currentVideoId,
-                songTitle = currentSongTitle,
-                connected = connected,
-                peerCount = peers.size,
-                canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty(),
-                canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty(),
-                paused = controller.paused,
-                buffering = controller.buffering,
-                muted = controller.muted,
-                musicVolume = controller.musicVolume,
-                progress = progress,
-                showReplay = controller.showReplay,
-                availableQualities = controller.availableQualities,
-                selectedQuality = controller.selectedQuality,
-                activeQuality = controller.activeQuality,
-                zoomFill = controller.zoomFill,
-                captionsAvailable = controller.captionsAvailable,
-                captionsEnabled = controller.captionsEnabled,
-                playbackSpeed = controller.playbackSpeed,
-                tempBoost2x = controller.tempBoost2x,
-                videoQueue = videoQueue,
-                videoTitles = videoTitles,
-                floatingReactions = controller.floatingReactions,
-                onPrev = { controller.handlePrev() },
-                onNext = { controller.handleNext() },
-                onTogglePlay = { controller.togglePlay() },
-                onSkipBack10 = { controller.skipBy(-10.0) },
-                onSkipForward10 = { controller.skipBy(10.0) },
-                onToggleMute = { controller.toggleMute() },
-                onVolumeChange = {
-                    controller.userAdjustingVolume = true
-                    controller.setLocalMusicVolume(it)
-                },
-                onVolumeFinished = { controller.commitMusicVolume() },
-                onToggleCaptions = { controller.toggleCaptions() },
-                onToggleScaleMode = { controller.toggleScaleMode() },
-                onEnterFullscreen = { controller.isFullscreen = true },
-                onSelectQuality = { controller.handleSelectQuality(it) },
-                onSelectSpeed = { controller.setSpeed(it) },
-                onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
-                onSeekChange = {
-                    progress.userSeeking = true
-                    progress.seekValue = it
-                },
-                onSeekFinished = {
-                    val t = progress.seekValue.toDouble()
-                    progress.userSeeking = false
-                    controller.seekTo(t)
-                },
-                onReplay = { controller.replay() },
-                onPlayFromQueue = { vid ->
-                    vm.playFromQueue(vid)
-                    controller.startLocalPlayback(vid)
-                    vm.addVideoSystemMessage(vid, "Playing from queue")
-                },
-                onRemoveFromQueue = { vid ->
-                    vm.removeFromQueue(vid)
-                },
-                onClearQueue = {
-                    vm.clearQueue()
-                    vm.addSystemMessage("Queue cleared")
-                },
-            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Wa.DarkHeader)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            ) {
+                if (!imeVisible || currentVideoId.isNotBlank()) {
+                    PartyVideoCard(
+                        player = player,
+                        currentVideoId = currentVideoId,
+                        songTitle = currentSongTitle,
+                        connected = connected,
+                        peerCount = peers.size,
+                        canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty(),
+                        canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty(),
+                        paused = controller.paused,
+                        buffering = controller.buffering,
+                        muted = controller.muted,
+                        musicVolume = controller.musicVolume,
+                        progress = progress,
+                        showReplay = controller.showReplay,
+                        availableQualities = controller.availableQualities,
+                        selectedQuality = controller.selectedQuality,
+                        activeQuality = controller.activeQuality,
+                        zoomFill = controller.zoomFill,
+                        captionsAvailable = controller.captionsAvailable,
+                        captionsEnabled = controller.captionsEnabled,
+                        playbackSpeed = controller.playbackSpeed,
+                        tempBoost2x = controller.tempBoost2x,
+                        videoQueue = videoQueue,
+                        videoTitles = videoTitles,
+                        floatingReactions = controller.floatingReactions,
+                        compactForKeyboard = imeVisible,
+                        showQueueStrip = !imeVisible,
+                        onPrev = { controller.handlePrev() },
+                        onNext = { controller.handleNext() },
+                        onTogglePlay = { controller.togglePlay() },
+                        onSkipBack10 = { controller.skipBy(-10.0) },
+                        onSkipForward10 = { controller.skipBy(10.0) },
+                        onToggleMute = { controller.toggleMute() },
+                        onVolumeChange = {
+                            controller.userAdjustingVolume = true
+                            controller.setLocalMusicVolume(it)
+                        },
+                        onVolumeFinished = { controller.commitMusicVolume() },
+                        onToggleCaptions = { controller.toggleCaptions() },
+                        onToggleScaleMode = { controller.toggleScaleMode() },
+                        onEnterFullscreen = { controller.isFullscreen = true },
+                        onSelectQuality = { controller.handleSelectQuality(it) },
+                        onSelectSpeed = { controller.setSpeed(it) },
+                        onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
+                        onSeekChange = {
+                            progress.userSeeking = true
+                            progress.seekValue = it
+                        },
+                        onSeekFinished = {
+                            val t = progress.seekValue.toDouble()
+                            progress.userSeeking = false
+                            controller.seekTo(t)
+                        },
+                        onReplay = { controller.replay() },
+                        onPlayFromQueue = { vid ->
+                            vm.playFromQueue(vid)
+                            controller.startLocalPlayback(vid)
+                            vm.addVideoSystemMessage(vid, "Playing from queue")
+                        },
+                        onRemoveFromQueue = { vid ->
+                            vm.removeFromQueue(vid)
+                        },
+                        onClearQueue = {
+                            vm.clearQueue()
+                            vm.addSystemMessage("Queue cleared")
+                        },
+                    )
+                }
 
-            PlayerStatusBanner(
-                hasVideo = currentVideoId.isNotBlank(),
-                progress = progress,
-                playerStatus = controller.playerStatus,
-                onRetry = { player.retry() },
-            )
+                if (!imeVisible) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Wa.DarkBg),
+                    ) {
+                        PlayerStatusBanner(
+                            hasVideo = currentVideoId.isNotBlank(),
+                            progress = progress,
+                            playerStatus = controller.playerStatus,
+                            onRetry = { player.retry() },
+                        )
 
-            ReactionsBar(onReact = { vm.sendReaction(it) })
+                        ReactionsBar(onReact = { vm.sendReaction(it) })
 
-            Spacer(Modifier.height(4.dp))
-
-            RoomChatSection(
-                messages = messages,
-                listState = listState,
-                chatInput = chatInput,
-                voiceEnabled = voiceManager.voiceEnabled,
-                voiceStatus = voiceManager.voiceStatus,
-                voiceMuted = voiceManager.selfMuted,
-                remoteVoiceName = voiceManager.remoteVoiceName,
-                voiceStatusText = voiceManager.statusMessage,
-                micPermissionError = micPermError,
-                onDismissMicError = {
-                    micPermError = ""
-                    voiceManager.clearError()
-                },
-                onRequestMicPermission = { ensureVoiceStarted() },
-                onMicButtonClick = { onMicButtonClick() },
-                onToggleVoiceMute = { voiceManager.toggleMute() },
-                onRetryVoice = { ensureVoiceStarted() },
-                onChatInputChange = { chatInput = it },
-                onSendChat = {
-                    val text = chatInput.trim()
-                    if (text.isNotBlank()) {
-                        val yt = parseYoutubeMessageLink(text)
-                        if (yt != null) {
-                            if (yt.playlistId != null) {
-                                vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
-                                    controller.startLocalPlayback(vid)
-                                }
-                            } else if (yt.videoId != null) {
-                                vm.loadVideo(yt.videoId)
-                                controller.startLocalPlayback(yt.videoId)
-                                vm.addVideoSystemMessage(yt.videoId, "You loaded")
-                            }
-                            val extraMsg = text.replace(yt.matchedUrl, "").trim()
-                            if (extraMsg.isNotBlank()) {
-                                vm.sendChat(extraMsg)
-                            }
-                        } else {
-                            vm.sendChat(text)
-                        }
-                        chatInput = ""
+                        Spacer(Modifier.height(4.dp))
                     }
-                },
-                modifier = Modifier.weight(1f),
-            )
+                }
+
+                RoomChatSection(
+                    messages = messages,
+                    listState = listState,
+                    chatInput = chatInput,
+                    voiceEnabled = voiceManager.voiceEnabled,
+                    voiceStatus = voiceManager.voiceStatus,
+                    voiceMuted = voiceManager.selfMuted,
+                    remoteVoiceName = voiceManager.remoteVoiceName,
+                    voiceStatusText = voiceManager.statusMessage,
+                    micPermissionError = micPermError,
+                    onDismissMicError = {
+                        micPermError = ""
+                        voiceManager.clearError()
+                    },
+                    onRequestMicPermission = { ensureVoiceStarted() },
+                    onMicButtonClick = { onMicButtonClick() },
+                    onToggleVoiceMute = { voiceManager.toggleMute() },
+                    onRetryVoice = { ensureVoiceStarted() },
+                    onChatInputChange = { chatInput = it },
+                    onSendChat = {
+                        val text = chatInput.trim()
+                        if (text.isNotBlank()) {
+                            val yt = parseYoutubeMessageLink(text)
+                            if (yt != null) {
+                                if (yt.playlistId != null) {
+                                    vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
+                                        controller.startLocalPlayback(vid)
+                                    }
+                                } else if (yt.videoId != null) {
+                                    vm.loadVideo(yt.videoId)
+                                    controller.startLocalPlayback(yt.videoId)
+                                    vm.addVideoSystemMessage(yt.videoId, "You loaded")
+                                }
+                                val extraMsg = text.replace(yt.matchedUrl, "").trim()
+                                if (extraMsg.isNotBlank()) {
+                                    vm.sendChat(extraMsg)
+                                }
+                            } else {
+                                vm.sendChat(text)
+                            }
+                            chatInput = ""
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 
@@ -701,6 +727,8 @@ private fun PartyVideoCard(
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     floatingReactions: List<FloatingReaction>,
+    compactForKeyboard: Boolean = false,
+    showQueueStrip: Boolean = true,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -768,7 +796,13 @@ private fun PartyVideoCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f),
+                        .then(
+                            if (compactForKeyboard) {
+                                Modifier.height(116.dp)
+                            } else {
+                                Modifier.aspectRatio(16f / 9f)
+                            }
+                        ),
                 ) {
                     PlayerSurfaceHost(
                         player = player,
@@ -818,7 +852,7 @@ private fun PartyVideoCard(
                 }
             }
             AnimatedVisibility(
-                visible = videoQueue.isNotEmpty(),
+                visible = showQueueStrip && videoQueue.isNotEmpty(),
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
@@ -982,7 +1016,6 @@ private fun RoomChatSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Wa.DarkHeader)
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

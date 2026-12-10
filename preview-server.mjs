@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.54';
-const BUILD_NUM = 68;
-const RELEASE_NOTES = 'Fixed queue add/remove bug: resolved Firestore security rules expression limit on large queues, eliminated in-flight queue sync snap-back race, upgraded QueueStrip to show all queued songs with 1-tap Clear all & larger remove button, and added GitHub APK auto-release.';
+const VERSION = '0.3.55';
+const BUILD_NUM = 69;
+const RELEASE_NOTES = 'Fixed chat input box staying behind keyboard while typing: applied IME insets to Party tab container, compacted video chrome while keyboard is open, and auto-scrolled chat to newest messages.';
 
 function fileSizeBytes(filePath) {
   try {
