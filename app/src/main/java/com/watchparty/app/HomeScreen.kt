@@ -387,15 +387,22 @@ private fun HomeMiniPlayerBar(
         }
     }
 
+    val palette = controller.ambientPalette
+    val miniAccent = palette.accent
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .hyperClickable(pressedScale = 0.98f, onClick = onOpenRoom)
-            .shadow(6.dp, RoundedCornerShape(22.dp))
-            .clip(RoundedCornerShape(22.dp))
-            .background(Wa.DarkHeader)
-            .border(1.dp, Wa.Green.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
+            .shadow(8.dp, RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.horizontalGradient(
+                    listOf(palette.surfaceTop, Color(0xFF0E161D)),
+                ),
+            )
+            .border(1.dp, miniAccent.copy(alpha = 0.48f), RoundedCornerShape(24.dp))
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -403,10 +410,10 @@ private fun HomeMiniPlayerBar(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(Wa.Green.copy(alpha = 0.18f)),
+                .background(miniAccent.copy(alpha = 0.20f)),
             contentAlignment = Alignment.Center,
         ) {
-            StatusDot(online = !paused, size = 10.dp, color = if (!paused) Wa.Green else Wa.Amber)
+            StatusDot(online = !paused, size = 10.dp, color = if (!paused) miniAccent else Wa.Amber)
         }
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -420,7 +427,7 @@ private fun HomeMiniPlayerBar(
             )
             Text(
                 text = subline,
-                color = if (unread > 0) Wa.Green else Wa.DarkMuted,
+                color = if (unread > 0) miniAccent else Wa.DarkMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -432,7 +439,7 @@ private fun HomeMiniPlayerBar(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Wa.Green)
+                    .background(miniAccent)
                     .clickable { controller.togglePlay() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1354,36 +1361,48 @@ private fun HomeHeroCard() {
             }
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(Wa.Green, Color(0xFF2DD4BF)))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(26.dp),
-                )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(Wa.Green, Color(0xFF2DD4BF)))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Saath dekho, bilkul sync",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Ek phone par play karo — doosre phone par bhi wahi chalega.",
+                        color = Color(0xFFD3E8E2),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "Saath dekho, bilkul sync",
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Ek phone par play karo — doosre phone par bhi wahi chalega.",
-                    color = Color(0xFFD3E8E2),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FeaturePill(text = "YouTube + Spotify", icon = null, dark = true)
+                FeaturePill(text = "Voice Mixer", icon = null, dark = true)
+                FeaturePill(text = "Micro-Sync", icon = null, dark = true)
             }
         }
     }

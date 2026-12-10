@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -53,6 +54,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
@@ -60,10 +62,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -168,8 +166,80 @@ fun RoomScreen(
     }
 
     var showClearChatDialog by remember { mutableStateOf(false) }
+    var showAudioMixerSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showAddSongSheet by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var micPermError by remember { mutableStateOf("") }
+
+    val rawPalette = controller.ambientPalette
+    val animAccent by animateColorAsState(rawPalette.accent, tween(450), label = "ambientAccent")
+    val animSurfaceTop by animateColorAsState(rawPalette.surfaceTop, tween(550), label = "ambientTop")
+    val animSurfaceMid by animateColorAsState(rawPalette.surfaceMid, tween(550), label = "ambientMid")
+    val animContainer by animateColorAsState(rawPalette.container, tween(500), label = "ambientContainer")
+    val animBorder by animateColorAsState(rawPalette.border, tween(500), label = "ambientBorder")
+    val livePalette = remember(animAccent, animSurfaceTop, animSurfaceMid, animContainer, animBorder) {
+        AmbientPalette(
+            accent = animAccent,
+            surfaceTop = animSurfaceTop,
+            surfaceMid = animSurfaceMid,
+            container = animContainer,
+            border = animBorder,
+        )
+    }
+
+    fun playPastedLink(rawText: String): Boolean {
+        val text = rawText.trim()
+        val yt = parseYoutubeMessageLink(text)
+        val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
+        return if (yt != null) {
+            if (yt.playlistId != null) {
+                vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
+                    controller.startLocalPlayback(vid)
+                }
+            } else if (yt.videoId != null) {
+                vm.markYoutubeVideo(yt.videoId)
+                vm.loadVideo(yt.videoId)
+                controller.startLocalPlayback(yt.videoId)
+                vm.addVideoSystemMessage(yt.videoId, "You loaded")
+            }
+            true
+        } else if (sp != null) {
+            vm.loadSpotifyLink(sp) { vid ->
+                controller.startLocalPlayback(vid)
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fun queuePastedLink(rawText: String): Boolean {
+        val text = rawText.trim()
+        val yt = parseYoutubeMessageLink(text)
+        val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
+        return if (yt != null) {
+            if (yt.playlistId != null) {
+                vm.addPlaylistToQueue(yt.playlistId, yt.videoId)
+            } else if (yt.videoId != null) {
+                vm.markYoutubeVideo(yt.videoId)
+                when (vm.addToQueue(yt.videoId)) {
+                    MainViewModel.QueueAddResult.ADDED ->
+                        vm.addVideoSystemMessage(yt.videoId, "Added to queue")
+                    MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
+                        vm.addSystemMessage("Song pehle se queue me hai")
+                    MainViewModel.QueueAddResult.QUEUE_FULL ->
+                        vm.addSystemMessage("Queue full hai (max ${vm.effectiveQueueCap()} songs)")
+                }
+            }
+            true
+        } else if (sp != null) {
+            vm.addSpotifyToQueue(sp)
+            true
+        } else {
+            false
+        }
+    }
 
     val voiceManager = controller.voiceManager
     fun requiredVoicePermissions(): Array<String> {
@@ -351,6 +421,7 @@ fun RoomScreen(
             onReplay = { controller.replay() },
             onReact = { vm.sendReaction(it) },
             onExitFullscreen = { controller.isFullscreen = false },
+            accentColor = livePalette.accent,
         )
         return
     }
@@ -367,7 +438,7 @@ fun RoomScreen(
         }
     }
 
-    SystemBars(light = false, color = Wa.DarkHeader)
+    SystemBars(light = false, color = livePalette.surfaceTop)
 
     val connected = connection == "Connected"
     val showRetryConnect = connection == "Connection error" || connection == "Reconnecting…"
@@ -375,7 +446,11 @@ fun RoomScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg),
+            .background(
+                Brush.verticalGradient(
+                    listOf(livePalette.surfaceTop, livePalette.surfaceMid, Wa.DarkBg),
+                ),
+            ),
     ) {
         val otherPeerName = peers.firstOrNull { it.id != vm.clientId }?.name?.takeIf { it.isNotBlank() }
         val headerTitle = otherPeerName ?: roomTitle.ifBlank { "Watch Party" }
@@ -386,11 +461,15 @@ fun RoomScreen(
             connection = connection,
             peerCount = peers.size,
             voiceStatus = voiceManager.voiceStatus,
+            remoteSpeaking = voiceManager.remoteSpeaking,
+            microSyncActive = controller.microSyncActive,
+            palette = livePalette,
             showRetry = showRetryConnect,
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
             canClearChat = messages.isNotEmpty(),
             onBack = { handleMinimizeOrLeave() },
             onRetryConnect = { vm.retryConnection() },
+            onOpenMixer = { showAudioMixerSheet = true },
             onEnterPip = { onEnterPip() },
             onClearChat = { showClearChatDialog = true },
         )
@@ -399,6 +478,7 @@ fun RoomScreen(
             RoomTabs(
                 tab = controller.tab,
                 unreadCount = controller.unreadChatCount,
+                palette = livePalette,
                 onSelect = {
                     controller.tab = it
                     if (it == 1) controller.unreadChatCount = 0
@@ -479,7 +559,7 @@ fun RoomScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Wa.DarkHeader)
+                    .background(Color.Transparent)
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
                 if (!imeVisible || currentVideoId.isNotBlank()) {
@@ -512,8 +592,10 @@ fun RoomScreen(
                         videoQueue = videoQueue,
                         videoTitles = videoTitles,
                         floatingReactions = controller.floatingReactions,
+                        palette = livePalette,
                         compactForKeyboard = imeVisible,
-                        showQueueStrip = !imeVisible,
+                        showQueueStrip = false,
+                        onOpenAddSong = { showAddSongSheet = true },
                         onPrev = { controller.handlePrev() },
                         onNext = { controller.handleNext() },
                         onTogglePlay = { controller.togglePlay() },
@@ -561,8 +643,19 @@ fun RoomScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Wa.DarkBg),
+                            .background(Color.Transparent),
                     ) {
+                        NowPlayingActionStrip(
+                            hasVideo = currentVideoId.isNotBlank(),
+                            songTitle = currentSongTitle,
+                            isSpotifyTrack = isSpotifyTrack,
+                            crossfadeActive = controller.crossfadeActive,
+                            queueCount = videoQueue.size,
+                            palette = livePalette,
+                            onOpenQueue = { showQueueSheet = true },
+                            onOpenAddSong = { showAddSongSheet = true },
+                        )
+
                         PlayerStatusBanner(
                             hasVideo = currentVideoId.isNotBlank(),
                             progress = progress,
@@ -570,9 +663,9 @@ fun RoomScreen(
                             onRetry = { player.retry() },
                         )
 
-                        ReactionsBar(onReact = { vm.sendReaction(it) })
+                        ReactionsBar(palette = livePalette, onReact = { vm.sendReaction(it) })
 
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                     }
                 }
 
@@ -580,11 +673,13 @@ fun RoomScreen(
                     messages = messages,
                     listState = listState,
                     chatInput = chatInput,
+                    palette = livePalette,
                     voiceEnabled = voiceManager.voiceEnabled,
                     voiceStatus = voiceManager.voiceStatus,
                     voiceMuted = voiceManager.selfMuted,
                     voiceBoostEnabled = voiceManager.voiceBoostEnabled,
                     remoteSpeaking = voiceManager.remoteSpeaking,
+                    remoteAudioLevel = voiceManager.remoteAudioLevel,
                     remoteVoiceName = voiceManager.remoteVoiceName,
                     voiceStatusText = voiceManager.statusMessage,
                     micPermissionError = micPermError,
@@ -594,6 +689,8 @@ fun RoomScreen(
                     },
                     onRequestMicPermission = { ensureVoiceStarted() },
                     onMicButtonClick = { onMicButtonClick() },
+                    onOpenAddSong = { showAddSongSheet = true },
+                    onOpenMixer = { showAudioMixerSheet = true },
                     onToggleVoiceMute = { voiceManager.toggleMute() },
                     onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
                     onRetryVoice = { ensureVoiceStarted() },
@@ -638,6 +735,94 @@ fun RoomScreen(
         }
     }
 
+    if (showAudioMixerSheet) {
+        AudioMixerBottomSheet(
+            palette = livePalette,
+            musicVolume = controller.musicVolume,
+            musicMuted = controller.muted,
+            voiceEnabled = voiceManager.voiceEnabled,
+            voiceStatus = voiceManager.voiceStatus,
+            voiceMuted = voiceManager.selfMuted,
+            voiceGain = voiceManager.voiceGain,
+            voiceBoostEnabled = voiceManager.voiceBoostEnabled,
+            autoDuckEnabled = voiceManager.autoDuckEnabled,
+            crossfadeMode = controller.crossfadeMode,
+            crossfadeSeconds = controller.crossfadeSeconds,
+            remoteSpeaking = voiceManager.remoteSpeaking,
+            remoteAudioLevel = voiceManager.remoteAudioLevel,
+            remoteVoiceName = voiceManager.remoteVoiceName,
+            onMusicVolumeChange = {
+                controller.userAdjustingVolume = true
+                controller.setLocalMusicVolume(it)
+            },
+            onMusicVolumeFinished = { controller.commitMusicVolume() },
+            onToggleMusicMute = { controller.toggleMute() },
+            onVoiceGainChange = { voiceManager.setVoiceGainLevel(it) },
+            onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
+            onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
+            onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
+            onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },
+            onToggleVoiceMute = { voiceManager.toggleMute() },
+            onEnableOrRetryVoice = { ensureVoiceStarted() },
+            onDismiss = { showAudioMixerSheet = false },
+        )
+    }
+
+    if (showQueueSheet) {
+        val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: currentVideoId
+        QueueBottomSheet(
+            palette = livePalette,
+            currentVideoId = currentVideoId,
+            currentSongTitle = currentSongTitle,
+            isSpotifyTrack = isSpotifyTrack,
+            videoQueue = videoQueue,
+            videoTitles = videoTitles,
+            spotifyVideoIds = spotifyVideoIds,
+            onPlayFromQueue = { vid ->
+                vm.playFromQueue(vid)
+                controller.startLocalPlayback(vid)
+                vm.addVideoSystemMessage(vid, "Playing from queue")
+            },
+            onRemoveFromQueue = { vid -> vm.removeFromQueue(vid) },
+            onClearQueue = {
+                vm.clearQueue()
+                vm.addSystemMessage("Queue cleared")
+            },
+            onOpenAddSong = { showAddSongSheet = true },
+            onDismiss = { showQueueSheet = false },
+        )
+    }
+
+    if (showAddSongSheet) {
+        UnifiedAddSongSheet(
+            palette = livePalette,
+            onPlayLink = { link ->
+                playPastedLink(link)
+                controller.tab = 1
+            },
+            onQueueLink = { link ->
+                queuePastedLink(link)
+            },
+            onPlaySearchResult = { song ->
+                vm.loadSearchMusicSong(song) { vid ->
+                    controller.startLocalPlayback(vid)
+                }
+                controller.tab = 1
+            },
+            onQueueSearchResult = { song ->
+                vm.addSearchMusicSongToQueue(song)
+            },
+            onPlayFeaturedPlaylist = { chart ->
+                vm.loadSpotifyLink(chart.toParsedLink(), fallbackTitle = chart.title) { vid ->
+                    controller.startLocalPlayback(vid)
+                }
+                controller.tab = 1
+            },
+            onOpenFullBrowse = { controller.tab = 0 },
+            onDismiss = { showAddSongSheet = false },
+        )
+    }
+
     if (showClearChatDialog) {
         AlertDialog(
             onDismissRequest = { showClearChatDialog = false },
@@ -667,60 +852,94 @@ private fun RoomHeader(
     connection: String,
     peerCount: Int,
     voiceStatus: VoiceStatus,
+    remoteSpeaking: Boolean,
+    microSyncActive: Boolean,
+    palette: AmbientPalette,
     showRetry: Boolean,
     canPip: Boolean,
     canClearChat: Boolean,
     onBack: () -> Unit,
     onRetryConnect: () -> Unit,
+    onOpenMixer: () -> Unit,
     onEnterPip: () -> Unit,
     onClearChat: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Wa.DarkHeader)
+            .background(Color.Transparent)
             .statusBarsPadding()
             .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Wa.DarkMuted)
+        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Wa.DarkText)
         }
-        StatusDot(online = connected, size = 10.dp)
+        Spacer(Modifier.width(4.dp))
+        Box(modifier = Modifier.size(36.dp)) {
+            InitialsAvatar(
+                name = title,
+                size = 34.dp,
+                colors = listOf(palette.accent, palette.surfaceMid),
+                modifier = Modifier.align(Alignment.Center),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(Wa.DarkBg)
+                    .padding(1.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                StatusDot(
+                    online = connected,
+                    size = 8.dp,
+                    color = when {
+                        remoteSpeaking -> palette.accent
+                        connected -> Wa.Green
+                        else -> Wa.Red
+                    },
+                )
+            }
+        }
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = Wa.DarkText,
-                fontSize = 16.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(11.dp))
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(10.dp))
                 Spacer(Modifier.width(4.dp))
                 val friendHere = connected && peerCount > 1
-                val voiceTag = when (voiceStatus) {
-                    VoiceStatus.CONNECTED -> " · Voice Live"
-                    VoiceStatus.CONNECTING -> " · Voice connecting…"
-                    VoiceStatus.WAITING_FRIEND -> " · Mic ON"
+                val voiceTag = when {
+                    voiceStatus == VoiceStatus.CONNECTED && remoteSpeaking -> " · Speaking"
+                    voiceStatus == VoiceStatus.CONNECTED -> " · Voice Live"
+                    voiceStatus == VoiceStatus.CONNECTING -> " · Connecting…"
+                    voiceStatus == VoiceStatus.WAITING_FRIEND -> " · Mic ON"
                     else -> ""
                 }
+                val syncTag = if (microSyncActive && connected) " · Syncing" else ""
                 Text(
                     text = when {
-                        friendHere -> "$peerCount people in room$voiceTag"
+                        friendHere -> "$peerCount in party$voiceTag$syncTag"
                         connected -> "Waiting for friend…$voiceTag"
                         else -> connection
                     },
                     color = when {
+                        remoteSpeaking || microSyncActive -> palette.accent
                         voiceStatus == VoiceStatus.CONNECTED -> Wa.Green
                         friendHere -> Wa.Green
                         connected -> Wa.DarkMuted
                         else -> Wa.Red
                     },
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontFamily = FontFamily.SansSerif,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -728,18 +947,35 @@ private fun RoomHeader(
             }
         }
         if (showRetry) {
-            IconButton(onClick = onRetryConnect) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Retry connection", tint = Wa.Green)
+            IconButton(onClick = onRetryConnect, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Retry connection", tint = palette.accent)
             }
         }
+        Box(
+            modifier = Modifier
+                .hyperClickable(pressedScale = 0.94f, onClick = onOpenMixer)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.container)
+                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = "Mixer",
+                color = palette.accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+            )
+        }
         if (canPip) {
+            Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Wa.DarkCard)
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onEnterPip)
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .hyperClickable(pressedScale = 0.94f, onClick = onEnterPip)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surfaceMid.copy(alpha = 0.85f))
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = "PiP",
@@ -749,15 +985,14 @@ private fun RoomHeader(
                     fontFamily = FontFamily.SansSerif,
                 )
             }
-            Spacer(Modifier.width(4.dp))
         }
         if (canClearChat) {
-            IconButton(onClick = onClearChat) {
+            IconButton(onClick = onClearChat, modifier = Modifier.size(36.dp)) {
                 Icon(
                     Icons.Filled.Delete,
                     contentDescription = "Clear chat",
                     tint = Wa.DarkMuted,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -765,33 +1000,51 @@ private fun RoomHeader(
 }
 
 @Composable
-private fun RoomTabs(tab: Int, unreadCount: Int, onSelect: (Int) -> Unit) {
-    TabRow(
-        selectedTabIndex = tab,
-        containerColor = Wa.DarkHeader,
-        contentColor = Wa.Green,
-        indicator = { tabPositions ->
-            if (tab < tabPositions.size) {
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(tabPositions[tab]),
-                    color = Wa.Green,
+private fun RoomTabs(
+    tab: Int,
+    unreadCount: Int,
+    palette: AmbientPalette,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.surfaceMid.copy(alpha = 0.78f))
+            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val partyLabel = if (unreadCount > 0 && tab != 1) "Party · $unreadCount" else "Party"
+        listOf(0 to "Browse", 1 to partyLabel).forEach { (index, label) ->
+            val selected = tab == index
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(if (selected) palette.container else Color.Transparent)
+                    .then(
+                        if (selected) {
+                            Modifier.border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable { onSelect(index) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) palette.accent else Wa.DarkMuted,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontFamily = FontFamily.SansSerif,
                 )
             }
-        },
-    ) {
-        Tab(
-            selected = tab == 0,
-            onClick = { onSelect(0) },
-            text = { Text("Browse", color = if (tab == 0) Wa.Green else Wa.DarkMuted, fontWeight = FontWeight.SemiBold) },
-        )
-        Tab(
-            selected = tab == 1,
-            onClick = { onSelect(1) },
-            text = {
-                val label = if (unreadCount > 0 && tab != 1) "Party ($unreadCount)" else "Party"
-                Text(label, color = if (tab == 1) Wa.Green else Wa.DarkMuted, fontWeight = FontWeight.SemiBold)
-            },
-        )
+        }
     }
 }
 
@@ -825,8 +1078,10 @@ private fun PartyVideoCard(
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     floatingReactions: List<FloatingReaction>,
+    palette: AmbientPalette = AmbientPalette.Default,
     compactForKeyboard: Boolean = false,
     showQueueStrip: Boolean = true,
+    onOpenAddSong: () -> Unit = {},
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -862,34 +1117,74 @@ private fun PartyVideoCard(
                         .aspectRatio(16f / 9f)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0xFF141414), Color(0xFF0A0A0A))
-                            )
+                                listOf(palette.surfaceTop, Color(0xFF0A0D10)),
+                            ),
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Wa.Green.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 20.dp),
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.Green, modifier = Modifier.size(30.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(palette.container)
+                                .border(1.dp, palette.border, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Start your watch party",
+                            color = Wa.DarkText,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = if (connected && peerCount > 1)
+                                "Search songs or paste a YouTube / Spotify link"
+                            else
+                                "Pick a track — friend joins in live sync",
+                            color = Wa.DarkMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .hyperClickable(pressedScale = 0.94f, onClick = onOpenAddSong)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.accent)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = Color(0xFF06130F),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "Add Song or Link",
+                                color = Color(0xFF06130F),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text("No video loaded", color = Wa.DarkText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.SansSerif)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (connected && peerCount > 1)
-                            "Waiting for friend to load a video…"
-                        else
-                            "Paste a YouTube link in chat or open Browse",
-                        color = Wa.DarkMuted,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                }
                 }
             } else {
                 Box(
@@ -933,6 +1228,7 @@ private fun PartyVideoCard(
                             captionsEnabled = captionsEnabled,
                             playbackSpeed = playbackSpeed,
                             tempBoost2x = tempBoost2x,
+                            accentColor = palette.accent,
                             onPrev = onPrev,
                             onNext = onNext,
                             onTogglePlay = onTogglePlay,
@@ -982,6 +1278,101 @@ private fun PartyVideoCard(
 }
 
 @Composable
+private fun NowPlayingActionStrip(
+    hasVideo: Boolean,
+    songTitle: String,
+    isSpotifyTrack: Boolean,
+    crossfadeActive: Boolean,
+    queueCount: Int,
+    palette: AmbientPalette,
+    onOpenQueue: () -> Unit,
+    onOpenAddSong: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.surfaceMid.copy(alpha = 0.80f))
+            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        !hasVideo -> Wa.DarkMuted
+                        crossfadeActive -> palette.accent
+                        isSpotifyTrack -> Color(0xFF1DB954)
+                        else -> palette.accent
+                    },
+                ),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (hasVideo) songTitle.ifBlank { "Now Playing" } else "Ready for music",
+                color = Wa.DarkText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = FontFamily.SansSerif,
+            )
+            Text(
+                text = when {
+                    !hasVideo -> "Tap + Add for YouTube or Spotify"
+                    crossfadeActive -> "Crossfading smoothly…"
+                    isSpotifyTrack -> "Spotify Sync · High Clarity"
+                    else -> "YouTube Sync · Live"
+                },
+                color = if (crossfadeActive) palette.accent else Wa.DarkMuted,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = FontFamily.SansSerif,
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .hyperClickable(pressedScale = 0.93f, onClick = onOpenQueue)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (queueCount > 0) palette.container else Wa.DarkCard)
+                .border(1.dp, if (queueCount > 0) palette.border else Wa.DarkLine, RoundedCornerShape(12.dp))
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = if (queueCount > 0) "Queue · $queueCount" else "Queue",
+                color = if (queueCount > 0) palette.accent else Wa.DarkText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.SansSerif,
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .hyperClickable(pressedScale = 0.93f, onClick = onOpenAddSong)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.accent)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = "+ Add",
+                color = Color(0xFF06130F),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlayerStatusBanner(
     hasVideo: Boolean,
     progress: PlayerProgressState,
@@ -1023,11 +1414,14 @@ private fun PlayerStatusBanner(
 }
 
 @Composable
-private fun ReactionsBar(onReact: (String) -> Unit) {
+private fun ReactionsBar(
+    palette: AmbientPalette = AmbientPalette.Default,
+    onReact: (String) -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1035,16 +1429,16 @@ private fun ReactionsBar(onReact: (String) -> Unit) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .height(32.dp)
                     .hyperClickable(pressedScale = 0.90f, haptic = true) {
                         onReact(emoji)
                     }
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(Wa.DarkCard)
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(17.dp)),
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surfaceMid.copy(alpha = 0.70f))
+                    .border(1.dp, palette.border, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = emoji, fontSize = 17.sp)
+                Text(text = emoji, fontSize = 16.sp)
             }
         }
     }
@@ -1055,17 +1449,21 @@ private fun RoomChatSection(
     messages: List<ChatMsg>,
     listState: LazyListState,
     chatInput: String,
+    palette: AmbientPalette,
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
     voiceBoostEnabled: Boolean,
     remoteSpeaking: Boolean,
+    remoteAudioLevel: Float,
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
     onDismissMicError: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onMicButtonClick: () -> Unit,
+    onOpenAddSong: () -> Unit,
+    onOpenMixer: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onToggleVoiceBoost: () -> Unit,
     onRetryVoice: () -> Unit,
@@ -1080,7 +1478,7 @@ private fun RoomChatSection(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(Color(0xFF0A1217)),
+                .background(Color(0x55080D11)),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1088,7 +1486,7 @@ private fun RoomChatSection(
                 item(key = "empty-chat", contentType = "empty") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            "Say hi — messages are synced in real time",
+                            "Say hi or paste a YouTube / Spotify link",
                             color = Wa.DarkMuted,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
@@ -1107,65 +1505,98 @@ private fun RoomChatSection(
         }
 
         VoiceStatusStrip(
+            palette = palette,
             voiceEnabled = voiceEnabled,
             voiceStatus = voiceStatus,
             voiceMuted = voiceMuted,
             voiceBoostEnabled = voiceBoostEnabled,
             remoteSpeaking = remoteSpeaking,
+            remoteAudioLevel = remoteAudioLevel,
             remoteVoiceName = remoteVoiceName,
             voiceStatusText = voiceStatusText,
             micPermissionError = micPermissionError,
             onDismissError = onDismissMicError,
             onRequestMicPermission = onRequestMicPermission,
+            onOpenMixer = onOpenMixer,
             onToggleMute = onToggleVoiceMute,
             onToggleVoiceBoost = onToggleVoiceBoost,
             onRetryVoice = onRetryVoice,
         )
 
-        Row(
+        // Material 3 Expressive Floating Pill Dock
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Wa.DarkHeader)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .background(Color.Transparent)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            VoiceMicButton(
-                voiceEnabled = voiceEnabled,
-                voiceStatus = voiceStatus,
-                voiceMuted = voiceMuted,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onMicButtonClick()
-                },
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                WaTextField(
-                    value = chatInput,
-                    onValueChange = onChatInputChange,
-                    placeholder = "Message, YouTube or Spotify link",
-                    dark = true,
-                    height = 48.dp,
-                    cornerRadius = 24.dp,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { onSendChat() }),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(46.dp)
-                    .hyperClickable(enabled = chatInput.isNotBlank(), pressedScale = 0.90f, onClick = onSendChat)
-                    .clip(CircleShape)
-                    .background(if (chatInput.isNotBlank()) Wa.Green else Wa.DarkLine),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .shadow(8.dp, RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(palette.surfaceMid.copy(alpha = 0.95f))
+                    .border(1.dp, palette.border, RoundedCornerShape(28.dp))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Send",
-                    tint = if (chatInput.isNotBlank()) Color.White else Wa.DarkMuted,
-                    modifier = Modifier.size(20.dp),
+                VoiceMicButton(
+                    voiceEnabled = voiceEnabled,
+                    voiceStatus = voiceStatus,
+                    voiceMuted = voiceMuted,
+                    remoteSpeaking = remoteSpeaking,
+                    palette = palette,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMicButtonClick()
+                    },
                 )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .hyperClickable(pressedScale = 0.90f, onClick = onOpenAddSong)
+                        .clip(CircleShape)
+                        .background(palette.container)
+                        .border(1.dp, palette.border, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "Add song",
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    WaTextField(
+                        value = chatInput,
+                        onValueChange = onChatInputChange,
+                        placeholder = "Message or song link…",
+                        dark = true,
+                        height = 42.dp,
+                        cornerRadius = 21.dp,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onSendChat() }),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .hyperClickable(enabled = chatInput.isNotBlank(), pressedScale = 0.90f, onClick = onSendChat)
+                        .clip(CircleShape)
+                        .background(if (chatInput.isNotBlank()) palette.accent else Wa.DarkLine),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        tint = if (chatInput.isNotBlank()) Color(0xFF06130F) else Wa.DarkMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
         }
     }
@@ -1176,6 +1607,8 @@ private fun VoiceMicButton(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
+    remoteSpeaking: Boolean,
+    palette: AmbientPalette,
     onClick: () -> Unit,
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "micPulse")
@@ -1183,7 +1616,7 @@ private fun VoiceMicButton(
         initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(780),
+            animation = tween(720),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "micPulseAlpha",
@@ -1195,55 +1628,59 @@ private fun VoiceMicButton(
     val bgColor = when {
         voiceEnabled && voiceMuted -> Color(0xFF3E1822)
         isError -> Color(0xFF3E1822)
-        isLive -> Wa.Green
-        isConnectingOrWaiting -> Wa.Green.copy(alpha = 0.20f)
+        isLive -> palette.accent
+        isConnectingOrWaiting -> palette.accent.copy(alpha = 0.22f)
         else -> Wa.DarkCard
     }
     val borderColor = when {
         voiceEnabled && voiceMuted -> Wa.Red
         isError -> Wa.Red
-        isLive -> Wa.Green
-        isConnectingOrWaiting -> Wa.Green.copy(alpha = pulseAlpha)
-        else -> Wa.DarkLine
+        isLive && remoteSpeaking -> Color.White.copy(alpha = pulseAlpha)
+        isLive -> palette.accent
+        isConnectingOrWaiting -> palette.accent.copy(alpha = pulseAlpha)
+        else -> palette.border
     }
     val iconColor = when {
         voiceEnabled && voiceMuted -> Color(0xFFFF8AA1)
         isError -> Color(0xFFFF8AA1)
-        isLive -> Color.White
-        isConnectingOrWaiting -> Wa.Green
+        isLive -> Color(0xFF06130F)
+        isConnectingOrWaiting -> palette.accent
         else -> Wa.DarkText
     }
 
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(42.dp)
             .hyperClickable(pressedScale = 0.90f, haptic = false, onClick = onClick)
-            .shadow(if (isLive) 6.dp else 2.dp, CircleShape)
+            .shadow(if (isLive) 6.dp else 1.dp, CircleShape)
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.5.dp, borderColor, CircleShape),
+            .border(if (isLive && remoteSpeaking) 2.dp else 1.5.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         MicVectorIcon(
             color = iconColor,
             muted = voiceEnabled && voiceMuted,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
 
 @Composable
 private fun VoiceStatusStrip(
+    palette: AmbientPalette,
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
     voiceBoostEnabled: Boolean,
     remoteSpeaking: Boolean,
+    remoteAudioLevel: Float,
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
     onDismissError: () -> Unit,
     onRequestMicPermission: () -> Unit,
+    onOpenMixer: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleVoiceBoost: () -> Unit,
     onRetryVoice: () -> Unit,
@@ -1275,11 +1712,11 @@ private fun VoiceStatusStrip(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.Green)
+                        .background(palette.accent)
                         .clickable(onClick = onRequestMicPermission)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Allow", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Allow", color = Color(0xFF06130F), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.width(6.dp))
                 Box(
@@ -1315,23 +1752,23 @@ private fun VoiceStatusStrip(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.Green)
+                        .background(palette.accent)
                         .clickable(onClick = onRetryVoice)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Retry", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Retry", color = Color(0xFF06130F), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         } else if (voiceEnabled) {
             val isLive = voiceStatus == VoiceStatus.CONNECTED
             val dotColor = when {
                 voiceMuted -> Wa.Red
-                isLive -> Wa.Green
+                isLive -> palette.accent
                 else -> Wa.Amber
             }
             val friendLabel = remoteVoiceName.ifBlank { "Friend" }
             val label = when {
-                isLive && remoteSpeaking -> "🔊 $friendLabel speaking…"
+                isLive && remoteSpeaking -> "$friendLabel speaking…"
                 isLive && voiceMuted -> "Voice Live ($friendLabel) · Muted"
                 voiceMuted -> "Mic Muted"
                 voiceStatusText.isNotBlank() -> voiceStatusText
@@ -1341,39 +1778,57 @@ private fun VoiceStatusStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isLive && remoteSpeaking) Color(0xFF103127) else Color(0xFF0E221D))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isLive && remoteSpeaking) palette.container else palette.surfaceMid.copy(alpha = 0.85f))
+                    .border(1.dp, if (isLive && remoteSpeaking) palette.accent.copy(alpha = 0.55f) else palette.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StatusDot(online = isLive && !voiceMuted, size = 8.dp, color = dotColor)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenMixer),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isLive) {
+                        LiveVoiceWaveform(
+                            active = remoteSpeaking,
+                            level = remoteAudioLevel,
+                            color = if (remoteSpeaking) palette.accent else Wa.DarkMuted,
+                            modifier = Modifier.height(16.dp),
+                        )
+                    } else {
+                        StatusDot(online = false, size = 8.dp, color = dotColor)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = label,
+                        color = if (isLive && remoteSpeaking) palette.accent else Wa.DarkText,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isLive && remoteSpeaking) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = label,
-                    color = if (isLive && remoteSpeaking) Wa.Green else Wa.DarkText,
-                    fontSize = 12.sp,
-                    fontWeight = if (isLive && remoteSpeaking) FontWeight.Bold else FontWeight.Medium,
-                    fontFamily = FontFamily.SansSerif,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (voiceBoostEnabled) Wa.Green.copy(alpha = 0.22f) else Wa.DarkCard)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (voiceBoostEnabled) palette.container else Wa.DarkCard)
                         .border(
                             1.dp,
-                            if (voiceBoostEnabled) Wa.Green.copy(alpha = 0.7f) else Wa.DarkLine,
-                            RoundedCornerShape(8.dp),
+                            if (voiceBoostEnabled) palette.accent.copy(alpha = 0.65f) else Wa.DarkLine,
+                            RoundedCornerShape(10.dp),
                         )
                         .clickable(onClick = onToggleVoiceBoost)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = if (voiceBoostEnabled) "Boost ON" else "Boost",
-                        color = if (voiceBoostEnabled) Wa.Green else Wa.DarkMuted,
-                        fontSize = 11.sp,
+                        text = if (voiceBoostEnabled) "Boost" else "Normal",
+                        color = if (voiceBoostEnabled) palette.accent else Wa.DarkMuted,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.SansSerif,
                     )
@@ -1381,16 +1836,16 @@ private fun VoiceStatusStrip(
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (voiceMuted) Wa.Red.copy(alpha = 0.24f) else Wa.DarkCard)
-                        .border(1.dp, if (voiceMuted) Wa.Red else Wa.DarkLine, RoundedCornerShape(8.dp))
+                        .border(1.dp, if (voiceMuted) Wa.Red else Wa.DarkLine, RoundedCornerShape(10.dp))
                         .clickable(onClick = onToggleMute)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
                     Text(
                         text = if (voiceMuted) "Unmute" else "Mute",
                         color = if (voiceMuted) Color(0xFFFF8AA1) else Wa.DarkText,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.SansSerif,
                     )

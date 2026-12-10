@@ -100,7 +100,13 @@ class VoiceCallManager(
         private set
     var voiceBoostEnabled by mutableStateOf(AppSettingsStore.getVoiceBoostEnabled(appCtx))
         private set
+    var voiceGain by mutableStateOf(AppSettingsStore.getVoiceGain(appCtx))
+        private set
+    var autoDuckEnabled by mutableStateOf(AppSettingsStore.getAutoDuckEnabled(appCtx))
+        private set
     var remoteSpeaking by mutableStateOf(false)
+        private set
+    var remoteAudioLevel by mutableStateOf(0f)
         private set
 
     private var factory: PeerConnectionFactory? = null
@@ -168,6 +174,22 @@ class VoiceCallManager(
                 }
             }
         }
+        scope.launch {
+            AppSettingsStore.voiceGainFlow.collect { gain ->
+                if (kotlin.math.abs(voiceGain - gain) > 0.01f) {
+                    voiceGain = gain
+                    applyRemoteVoiceGain()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.autoDuckEnabledFlow.collect { enabled ->
+                if (autoDuckEnabled != enabled) {
+                    autoDuckEnabled = enabled
+                    updateMusicDuckState()
+                }
+            }
+        }
     }
 
     fun refreshAudioRouting() {
@@ -205,8 +227,24 @@ class VoiceCallManager(
         return voiceBoostEnabled
     }
 
-    private fun desiredRemoteVoiceVolume(): Double =
-        if (voiceBoostEnabled) 5.5 else 2.6
+    fun setVoiceGainLevel(gain: Float) {
+        val clamped = gain.coerceIn(0.2f, 2.0f)
+        voiceGain = clamped
+        AppSettingsStore.setVoiceGain(appCtx, clamped)
+        applyRemoteVoiceGain()
+    }
+
+    fun setAutoDuck(enabled: Boolean) {
+        if (autoDuckEnabled == enabled) return
+        autoDuckEnabled = enabled
+        AppSettingsStore.setAutoDuckEnabled(appCtx, enabled)
+        updateMusicDuckState()
+    }
+
+    private fun desiredRemoteVoiceVolume(): Double {
+        val base = if (voiceBoostEnabled) 4.2 else 2.2
+        return (base * voiceGain.toDouble()).coerceIn(0.4, 7.5)
+    }
 
     private fun applyRemoteVoiceGain() {
         try {
@@ -219,9 +257,10 @@ class VoiceCallManager(
     private fun updateMusicDuckState() {
         val factor = when {
             !voiceEnabled || voiceStatus != VoiceStatus.CONNECTED -> 1.0f
+            !autoDuckEnabled -> 1.0f
             remoteSpeaking && voiceBoostEnabled -> 0.28f
             remoteSpeaking -> 0.45f
-            voiceBoostEnabled -> 0.62f
+            voiceBoostEnabled -> 0.65f
             else -> 0.85f
         }
         onMusicDuckChanged(factor)
@@ -231,6 +270,7 @@ class VoiceCallManager(
         voiceLevelMonitorJob?.cancel()
         lastRemoteSpeechAtMs = 0L
         remoteSpeaking = false
+        remoteAudioLevel = 0f
         updateMusicDuckState()
         voiceLevelMonitorJob = scope.launch {
             while (voiceEnabled && activeSessionId == sessionId && peerConnection === pc) {
@@ -251,6 +291,8 @@ class VoiceCallManager(
                         }
                         mainHandler.post {
                             if (!voiceEnabled || activeSessionId != sessionId) return@post
+                            val normalized = (peakLevel * 5.0).toFloat().coerceIn(0f, 1f)
+                            remoteAudioLevel = normalized
                             val now = SystemClock.elapsedRealtime()
                             if (peakLevel >= 0.012) {
                                 lastRemoteSpeechAtMs = now
@@ -266,7 +308,7 @@ class VoiceCallManager(
                     }
                 } catch (_: Throwable) {
                 }
-                delay(220L)
+                delay(200L)
             }
         }
     }
@@ -889,6 +931,7 @@ class VoiceCallManager(
                         PeerConnection.IceConnectionState.DISCONNECTED -> {
                             voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
                             remoteSpeaking = false
+                            remoteAudioLevel = 0f
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
                             updateMusicDuckState()
@@ -897,6 +940,7 @@ class VoiceCallManager(
                         PeerConnection.IceConnectionState.FAILED -> {
                             voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
                             remoteSpeaking = false
+                            remoteAudioLevel = 0f
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
                             updateMusicDuckState()
@@ -905,6 +949,7 @@ class VoiceCallManager(
                         PeerConnection.IceConnectionState.CLOSED -> {
                             voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
                             remoteSpeaking = false
+                            remoteAudioLevel = 0f
                             if (voiceEnabled && activeSessionId == sessionId) {
                                 voiceStatus = VoiceStatus.WAITING_FRIEND
                             }

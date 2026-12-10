@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.61';
-const BUILD_NUM = 75;
-const RELEASE_NOTES = 'Fixed low voice volume over music: upgraded mic capture to VOICE_COMMUNICATION with hardware AEC/NS and AGC2, boosted friend voice volume up to 5.5x with 64kbps full-band Opus, added live smart music auto-ducking with 1-tap Boost ON toggle, and requested Bluetooth audio + Voice notification permissions on Android 12+.';
+const VERSION = '0.3.64';
+const BUILD_NUM = 78;
+const RELEASE_NOTES = 'Added Apple Music-style Crossfade inside Audio Mixer: Automatic smart crossfade, Manual 1s-12s slider, and Off mode powered by a real dual-deck equal-power ExoPlayer crossfade engine synced across both phones.';
 
 function fileSizeBytes(filePath) {
   try {

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -58,6 +59,65 @@ object AudioQualityPreset {
     }
 }
 
+object CrossfadeMode {
+    const val OFF = 0
+    const val MANUAL = 1
+    const val AUTOMATIC = 2
+
+    fun coerce(value: Int): Int = value.coerceIn(OFF, AUTOMATIC)
+
+    fun clampSeconds(seconds: Int): Int = seconds.coerceIn(1, 12)
+
+    fun badgeLabel(mode: Int, manualSeconds: Int): String = when (coerce(mode)) {
+        AUTOMATIC -> "Auto"
+        MANUAL -> "${clampSeconds(manualSeconds)}s"
+        else -> "Off"
+    }
+
+    /**
+     * Computes the actual crossfade overlap duration in seconds for the active track.
+     * Automatic mode skips very short clips (<35s) and long movies/podcasts (>12m),
+     * while applying a smooth musical 3s-6s overlap for songs.
+     */
+    fun computeEffectiveSeconds(
+        mode: Int,
+        manualSeconds: Int,
+        trackDurationSec: Double,
+        isSpotifyTrack: Boolean,
+    ): Double = when (coerce(mode)) {
+        OFF -> 0.0
+        MANUAL -> {
+            val target = clampSeconds(manualSeconds).toDouble()
+            if (trackDurationSec > 0.0) {
+                if (trackDurationSec < 12.0) 0.0
+                else target.coerceAtMost(trackDurationSec * 0.30).coerceAtLeast(1.0)
+            } else {
+                target
+            }
+        }
+        AUTOMATIC -> {
+            if (trackDurationSec <= 0.0) {
+                if (isSpotifyTrack) 5.0 else 4.0
+            } else if (trackDurationSec < 35.0 || trackDurationSec > 720.0) {
+                0.0
+            } else if (isSpotifyTrack) {
+                when {
+                    trackDurationSec >= 210.0 -> 6.0
+                    trackDurationSec >= 140.0 -> 5.0
+                    else -> 4.0
+                }
+            } else {
+                when {
+                    trackDurationSec >= 200.0 -> 5.0
+                    trackDurationSec >= 120.0 -> 4.0
+                    else -> 3.0
+                }
+            }
+        }
+        else -> 0.0
+    }
+}
+
 /**
  * Modern Jetpack DataStore-backed local preferences store.
  * Reads stay non-blocking via hot StateFlows (zero main-thread disk I/O),
@@ -70,6 +130,10 @@ object AppSettingsStore {
     private val KEY_PREFERRED_YT_AUDIO_QUALITY = intPreferencesKey("preferred_yt_audio_quality")
     private val KEY_PREFERRED_SPOTIFY_AUDIO_QUALITY = intPreferencesKey("preferred_spotify_audio_quality")
     private val KEY_VOICE_BOOST_ENABLED = booleanPreferencesKey("voice_boost_enabled")
+    private val KEY_VOICE_GAIN = floatPreferencesKey("voice_gain_multiplier")
+    private val KEY_AUTO_DUCK_ENABLED = booleanPreferencesKey("voice_auto_duck_enabled")
+    private val KEY_CROSSFADE_MODE = intPreferencesKey("crossfade_mode")
+    private val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
     private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
     private val KEY_LAST_CHECKIN_MS = longPreferencesKey("device_last_checkin_ms")
     private val KEY_LAST_CHECKIN_SIG = stringPreferencesKey("device_last_checkin_sig")
@@ -94,6 +158,18 @@ object AppSettingsStore {
 
     private val _voiceBoostEnabled = MutableStateFlow(true)
     val voiceBoostEnabledFlow: StateFlow<Boolean> = _voiceBoostEnabled.asStateFlow()
+
+    private val _voiceGain = MutableStateFlow(1.35f)
+    val voiceGainFlow: StateFlow<Float> = _voiceGain.asStateFlow()
+
+    private val _autoDuckEnabled = MutableStateFlow(true)
+    val autoDuckEnabledFlow: StateFlow<Boolean> = _autoDuckEnabled.asStateFlow()
+
+    private val _crossfadeMode = MutableStateFlow(CrossfadeMode.AUTOMATIC)
+    val crossfadeModeFlow: StateFlow<Int> = _crossfadeMode.asStateFlow()
+
+    private val _crossfadeSeconds = MutableStateFlow(6)
+    val crossfadeSecondsFlow: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
 
     private val _dismissedBroadcastId = MutableStateFlow("")
     val dismissedBroadcastIdFlow: StateFlow<String> = _dismissedBroadcastId.asStateFlow()
@@ -125,6 +201,14 @@ object AppSettingsStore {
                                 prefs[KEY_PREFERRED_SPOTIFY_AUDIO_QUALITY] ?: AudioQualityPreset.AUTO,
                             )
                             _voiceBoostEnabled.value = prefs[KEY_VOICE_BOOST_ENABLED] ?: true
+                            _voiceGain.value = (prefs[KEY_VOICE_GAIN] ?: 1.35f).coerceIn(0.2f, 2.0f)
+                            _autoDuckEnabled.value = prefs[KEY_AUTO_DUCK_ENABLED] ?: true
+                            _crossfadeMode.value = CrossfadeMode.coerce(
+                                prefs[KEY_CROSSFADE_MODE] ?: CrossfadeMode.AUTOMATIC,
+                            )
+                            _crossfadeSeconds.value = CrossfadeMode.clampSeconds(
+                                prefs[KEY_CROSSFADE_SECONDS] ?: 6,
+                            )
                             _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
                             if (!initialLoaded.isCompleted) initialLoaded.complete(Unit)
                             _loaded.value = true
@@ -218,6 +302,85 @@ object AppSettingsStore {
             try {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_VOICE_BOOST_ENABLED] = enabled
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getVoiceGain(context: Context): Float {
+        init(context)
+        return _voiceGain.value
+    }
+
+    fun setVoiceGain(context: Context, gain: Float) {
+        init(context)
+        val clamped = gain.coerceIn(0.2f, 2.0f)
+        _voiceGain.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_VOICE_GAIN] = clamped
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getAutoDuckEnabled(context: Context): Boolean {
+        init(context)
+        return _autoDuckEnabled.value
+    }
+
+    fun setAutoDuckEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _autoDuckEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_AUTO_DUCK_ENABLED] = enabled
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getCrossfadeMode(context: Context): Int {
+        init(context)
+        return _crossfadeMode.value
+    }
+
+    fun setCrossfadeMode(context: Context, mode: Int) {
+        init(context)
+        val clamped = CrossfadeMode.coerce(mode)
+        _crossfadeMode.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_CROSSFADE_MODE] = clamped
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getCrossfadeSeconds(context: Context): Int {
+        init(context)
+        return _crossfadeSeconds.value
+    }
+
+    fun setCrossfadeSeconds(context: Context, seconds: Int) {
+        init(context)
+        val clamped = CrossfadeMode.clampSeconds(seconds)
+        _crossfadeSeconds.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_CROSSFADE_SECONDS] = clamped
                 }
             } catch (_: Throwable) {
             }

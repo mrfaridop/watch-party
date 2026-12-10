@@ -86,10 +86,39 @@ class RoomPlaybackController(
     var tempBoost2x by mutableStateOf(false)
     var videoAspectNum by mutableIntStateOf(16)
     var videoAspectDen by mutableIntStateOf(9)
+    var ambientPalette by mutableStateOf(AmbientPalette.Default)
+    var microSyncActive by mutableStateOf(false)
+    var crossfadeMode by mutableIntStateOf(AppSettingsStore.getCrossfadeMode(appContext))
+    var crossfadeSeconds by mutableIntStateOf(AppSettingsStore.getCrossfadeSeconds(appContext))
+    var crossfadeActive by mutableStateOf(false)
+    internal var crossfadeTriggeredForVideoId = ""
     var autoVoiceAttempted = false
     var endedAtEndWaitingLeader = false
 
     fun nowMs(): Long = SystemClock.elapsedRealtime()
+
+    fun setCrossfadeModePref(mode: Int) {
+        val clamped = CrossfadeMode.coerce(mode)
+        crossfadeMode = clamped
+        AppSettingsStore.setCrossfadeMode(appContext, clamped)
+    }
+
+    fun setCrossfadeSecondsPref(seconds: Int) {
+        val clamped = CrossfadeMode.clampSeconds(seconds)
+        crossfadeSeconds = clamped
+        AppSettingsStore.setCrossfadeSeconds(appContext, clamped)
+    }
+
+    fun computeCrossfadeSeconds(isSpotifyTrack: Boolean, isManualSkip: Boolean = false): Double {
+        val base = CrossfadeMode.computeEffectiveSeconds(
+            mode = crossfadeMode,
+            manualSeconds = crossfadeSeconds,
+            trackDurationSec = progress.duration,
+            isSpotifyTrack = isSpotifyTrack,
+        )
+        if (base <= 0.0) return 0.0
+        return if (isManualSkip) base.coerceAtMost(3.0) else base
+    }
 
     fun peerName(id: String): String =
         vm.peers.value.firstOrNull { it.id == id }?.name
@@ -108,6 +137,7 @@ class RoomPlaybackController(
         playerStatus = ""
         showReplay = false
         endedAtEndWaitingLeader = false
+        crossfadeTriggeredForVideoId = ""
         progress.userSeeking = false
         if (tempBoost2x) {
             tempBoost2x = false
@@ -167,11 +197,15 @@ class RoomPlaybackController(
         player.pauseAtEnd()
     }
 
-    fun startLocalPlayback(videoId: String) {
+    fun startLocalPlayback(videoId: String, crossfadeSec: Double = 0.0) {
         leaderId = vm.clientId
         loadedVideoId = videoId
         resetForLoad()
-        player.load(videoId)
+        if (crossfadeSec >= 0.8) {
+            player.loadWithCrossfade(videoId, crossfadeSec)
+        } else {
+            player.load(videoId)
+        }
         doPlay(0.0)
     }
 
@@ -273,17 +307,23 @@ class RoomPlaybackController(
     }
 
     fun handlePrev() {
+        val wasPlaying = !paused && loadedVideoId.isNotBlank()
+        val isSpotify = loadedVideoId in vm.spotifyVideoIds.value
+        val cfSec = if (wasPlaying) computeCrossfadeSeconds(isSpotify, isManualSkip = true) else 0.0
         val prev = vm.playPreviousFromHistory()
         if (prev != null) {
-            startLocalPlayback(prev)
+            startLocalPlayback(prev, crossfadeSec = cfSec)
             vm.addVideoSystemMessage(prev, "Previous")
         }
     }
 
     fun handleNext() {
+        val wasPlaying = !paused && loadedVideoId.isNotBlank()
+        val isSpotify = loadedVideoId in vm.spotifyVideoIds.value
+        val cfSec = if (wasPlaying) computeCrossfadeSeconds(isSpotify, isManualSkip = true) else 0.0
         val next = vm.playNextFromQueue()
         if (next != null) {
-            startLocalPlayback(next)
+            startLocalPlayback(next, crossfadeSec = cfSec)
             vm.addVideoSystemMessage(next, "Next")
         }
     }
@@ -332,6 +372,14 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         player.setTrackSource(isSpotifyTrack)
     }
 
+    LaunchedEffect(currentVideoId, isSpotifyTrack) {
+        if (currentVideoId.isBlank()) {
+            controller.ambientPalette = AmbientPalette.Default
+        } else {
+            controller.ambientPalette = AlbumColorExtractor.extractForVideo(currentVideoId, isSpotifyTrack)
+        }
+    }
+
     LaunchedEffect(syncedMusicVolume) {
         controller.applySyncedMusicVolume(syncedMusicVolume)
     }
@@ -358,8 +406,20 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         }
     }
 
+    LaunchedEffect(controller) {
+        AppSettingsStore.crossfadeModeFlow.collect { mode ->
+            controller.crossfadeMode = mode
+        }
+    }
+
+    LaunchedEffect(controller) {
+        AppSettingsStore.crossfadeSecondsFlow.collect { sec ->
+            controller.crossfadeSeconds = sec
+        }
+    }
+
     LaunchedEffect(player) {
-        player.exoPlayer?.let { exo ->
+        fun attachBridge(exo: androidx.media3.exoplayer.ExoPlayer) {
             ActivePlayerBridge.attach(
                 context = controller.appContext,
                 exoPlayer = exo,
@@ -372,6 +432,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 onPrev = { controller.handlePrev() },
             )
         }
+        player.exoPlayer?.let { attachBridge(it) }
+        player.onActiveExoPlayerChanged = { newExo -> attachBridge(newExo) }
+        player.onCrossfadeActiveChanged = { active -> controller.crossfadeActive = active }
         player.onStatus = { msg -> controller.playerStatus = msg }
         player.onTitleResolved = { vid, title -> vm.cacheVideoTitle(vid, title) }
         player.onQualitiesChanged = { list, sel, live ->
@@ -458,9 +521,16 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.leaderId = cmd.by
                     controller.lastLeaderSeenAt = controller.nowMs()
                     if (cmd.videoId != controller.loadedVideoId) {
+                        val wasPlaying = !controller.paused && controller.loadedVideoId.isNotBlank()
+                        val cfSec = if (wasPlaying) {
+                            controller.computeCrossfadeSeconds(
+                                isSpotifyTrack = controller.loadedVideoId in vm.spotifyVideoIds.value,
+                                isManualSkip = true,
+                            )
+                        } else 0.0
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
-                        player.load(cmd.videoId)
+                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec) else player.load(cmd.videoId)
                         controller.doPlay(0.0)
                         vm.addVideoSystemMessage(cmd.videoId, "Previous")
                     } else {
@@ -471,9 +541,16 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.leaderId = cmd.by
                     controller.lastLeaderSeenAt = controller.nowMs()
                     if (cmd.videoId != controller.loadedVideoId) {
+                        val wasPlaying = !controller.paused && controller.loadedVideoId.isNotBlank()
+                        val cfSec = if (wasPlaying) {
+                            controller.computeCrossfadeSeconds(
+                                isSpotifyTrack = controller.loadedVideoId in vm.spotifyVideoIds.value,
+                                isManualSkip = false,
+                            )
+                        } else 0.0
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
-                        player.load(cmd.videoId)
+                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec) else player.load(cmd.videoId)
                         controller.doPlay(0.0)
                         vm.addVideoSystemMessage(cmd.videoId, "Next")
                     } else {
@@ -494,13 +571,35 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         val dur = controller.progress.duration
                         val pos = controller.progress.position
                         if (cmd.playing) {
-                            if (controller.paused) controller.doPlay(cmd.t)
-                            else if (dur > 0.0 && !player.isBuffering() && abs(pos - cmd.t) > 2.5) {
-                                controller.doSeek(cmd.t)
+                            controller.refT = cmd.t
+                            controller.refAt = controller.nowMs()
+                            controller.refPlaying = true
+                            if (controller.paused) {
+                                controller.microSyncActive = false
+                                controller.doPlay(cmd.t)
+                            } else if (dur > 0.0 && !player.isBuffering()) {
+                                val decision = MicroSyncMath.evaluate(pos, cmd.t)
+                                when (decision.action) {
+                                    MicroSyncMath.SyncAction.IN_SYNC -> {
+                                        controller.microSyncActive = false
+                                        player.setMicroSyncMultiplier(1.0f)
+                                    }
+                                    MicroSyncMath.SyncAction.MICRO_SPEED -> {
+                                        controller.microSyncActive = true
+                                        player.setMicroSyncMultiplier(decision.speedMultiplier)
+                                    }
+                                    MicroSyncMath.SyncAction.HARD_SEEK -> {
+                                        controller.microSyncActive = false
+                                        player.setMicroSyncMultiplier(1.0f)
+                                        controller.doSeek(cmd.t)
+                                    }
+                                }
                             }
                         } else {
+                            controller.microSyncActive = false
+                            player.setMicroSyncMultiplier(1.0f)
                             if (!controller.paused) controller.doPause(cmd.t)
-                            else if (dur > 0.0 && abs(pos - cmd.t) > 2.5) controller.doSeek(cmd.t)
+                            else if (dur > 0.0 && abs(pos - cmd.t) > 1.5) controller.doSeek(cmd.t)
                         }
                     }
                 }
@@ -637,6 +736,34 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     }
                     return@readState
                 }
+                // Automatic Apple Music-style crossfade lead-in trigger when a queued track is up next
+                val friendOnline = vm.peers.value.any { it.id != vm.clientId }
+                val isLeaderOrSoloNow = controller.leaderId.isBlank() ||
+                    controller.leaderId == vm.clientId ||
+                    !friendOnline
+                if (
+                    isLeaderOrSoloNow &&
+                    !p &&
+                    !controller.showReplay &&
+                    dur > 15.0 &&
+                    t > 3.0 &&
+                    vm.videoQueue.value.isNotEmpty() &&
+                    controller.crossfadeTriggeredForVideoId != currentVideoId
+                ) {
+                    val trackIsSpotify = currentVideoId in vm.spotifyVideoIds.value
+                    val cfSec = controller.computeCrossfadeSeconds(trackIsSpotify, isManualSkip = false)
+                    val remainingSec = dur - t
+                    if (cfSec >= 1.0 && remainingSec in 0.4..(cfSec + 0.35)) {
+                        controller.crossfadeTriggeredForVideoId = currentVideoId
+                        val next = vm.playNextFromQueue()
+                        if (next != null) {
+                            controller.showReplay = false
+                            controller.startLocalPlayback(next, crossfadeSec = cfSec)
+                            vm.addVideoSystemMessage(next, "Crossfading to next")
+                            return@readState
+                        }
+                    }
+                }
                 val isLeader = controller.leaderId == vm.clientId
                 val rate = if (controller.tempBoost2x) 2.0 else controller.playbackSpeed.toDouble()
                 val expectedStep = if (!p) dtSec * rate else 0.0
@@ -679,14 +806,41 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 } else if (controller.refPlaying && !controller.showReplay && !p && dur > 0.0 && t > 0.5) {
                     val expected = (controller.refT + ((n - controller.refAt) / 1000.0) * rate)
                         .coerceIn(0.0, dur)
-                    if (abs(t - expected) > 2.5 && expected < dur - 0.5) {
+                    if (!isLeader && expected < dur - 0.5) {
+                        val decision = MicroSyncMath.evaluate(t, expected)
+                        when (decision.action) {
+                            MicroSyncMath.SyncAction.IN_SYNC -> {
+                                controller.microSyncActive = false
+                                player.setMicroSyncMultiplier(1.0f)
+                                controller.lastT = t
+                            }
+                            MicroSyncMath.SyncAction.MICRO_SPEED -> {
+                                controller.microSyncActive = true
+                                player.setMicroSyncMultiplier(decision.speedMultiplier)
+                                controller.lastT = t
+                            }
+                            MicroSyncMath.SyncAction.HARD_SEEK -> {
+                                controller.microSyncActive = false
+                                player.setMicroSyncMultiplier(1.0f)
+                                controller.suppressUntil = n + 1200
+                                controller.lastT = expected
+                                player.seek(expected)
+                            }
+                        }
+                    } else if (abs(t - expected) > 2.5 && expected < dur - 0.5) {
+                        controller.microSyncActive = false
+                        player.setMicroSyncMultiplier(1.0f)
                         controller.suppressUntil = n + 1200
                         controller.lastT = expected
                         player.seek(expected)
                     } else {
+                        controller.microSyncActive = false
+                        player.setMicroSyncMultiplier(1.0f)
                         controller.lastT = t
                     }
                 } else {
+                    controller.microSyncActive = false
+                    player.setMicroSyncMultiplier(1.0f)
                     controller.lastT = t
                 }
             }

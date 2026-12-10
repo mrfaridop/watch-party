@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -243,6 +244,8 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile var onAudioQualityChanged: ((selectedPreset: Int, activeKbps: Int, activeCodec: String, canSwitch: Boolean) -> Unit)? = null
     @Volatile var onCaptionsAvailabilityChanged: ((available: Boolean, enabled: Boolean) -> Unit)? = null
     @Volatile var onVideoAspectRatioChanged: ((width: Int, height: Int) -> Unit)? = null
+    @Volatile var onActiveExoPlayerChanged: ((ExoPlayer) -> Unit)? = null
+    @Volatile var onCrossfadeActiveChanged: ((Boolean) -> Unit)? = null
 
     @Volatile private var userMuted = false
     @Volatile private var voiceCallActive = false
@@ -250,6 +253,16 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var voiceDuckFactor = 1.0f
     @Volatile private var targetDuckFactor = 1.0f
     private var duckRampJob: kotlinx.coroutines.Job? = null
+
+    // Dual-deck equal-power crossfade state
+    private var outgoingPlayer: ExoPlayer? = null
+    private var outgoingListener: Player.Listener? = null
+    private var mainPlayerListener: Player.Listener? = null
+    @Volatile private var crossfadeInGain = 1.0f
+    @Volatile private var crossfadeOutGain = 0.0f
+    @Volatile private var pendingCrossfadeSec = 0.0
+    private var crossfadeRampJob: kotlinx.coroutines.Job? = null
+    private var crossfadeTimeoutJob: kotlinx.coroutines.Job? = null
 
     private val root = FrameLayout(uiCtx)
 
@@ -287,57 +300,61 @@ class ExoYoutubePlayer(context: Context) {
         null
     }
 
-    private val trackSelector: DefaultTrackSelector? = try {
-        DefaultTrackSelector(appCtx).apply {
-            parameters = buildUponParameters()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .setPreferredAudioMimeTypes(
-                    if (YoutubeResolver.preferOpusHigh) MimeTypes.AUDIO_OPUS else MimeTypes.AUDIO_AAC,
-                    if (YoutubeResolver.preferOpusHigh) MimeTypes.AUDIO_AAC else MimeTypes.AUDIO_OPUS,
-                )
-                .build()
+    private fun createDeck(): Pair<DefaultTrackSelector?, ExoPlayer?> {
+        val ts = try {
+            DefaultTrackSelector(appCtx).apply {
+                parameters = buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
+                    .setPreferredAudioMimeTypes(
+                        if (YoutubeResolver.preferOpusHigh) MimeTypes.AUDIO_OPUS else MimeTypes.AUDIO_AAC,
+                        if (YoutubeResolver.preferOpusHigh) MimeTypes.AUDIO_AAC else MimeTypes.AUDIO_OPUS,
+                    )
+                    .build()
+            }
+        } catch (_: Throwable) {
+            null
         }
-    } catch (_: Throwable) {
-        null
+        val exo = try {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 45_000,
+                    /* bufferForPlaybackMs = */ 1_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            val builder = ExoPlayer.Builder(appCtx).setLoadControl(loadControl)
+            if (ts != null) builder.setTrackSelector(ts)
+            builder.build().apply {
+                try {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                            .build(),
+                        !voiceCallActive,
+                    )
+                } catch (_: Throwable) {
+                }
+                try {
+                    setHandleAudioBecomingNoisy(true)
+                } catch (_: Throwable) {
+                }
+                try {
+                    setWakeMode(C.WAKE_MODE_NETWORK)
+                } catch (_: Throwable) {
+                }
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        return ts to exo
     }
 
-    private val player: ExoPlayer? = try {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 45_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val builder = ExoPlayer.Builder(appCtx).setLoadControl(loadControl)
-        if (trackSelector != null) builder.setTrackSelector(trackSelector)
-        builder.build().apply {
-            try {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                        .build(),
-                    true,
-                )
-            } catch (_: Throwable) {
-            }
-            try {
-                setHandleAudioBecomingNoisy(true)
-            } catch (_: Throwable) {
-            }
-            try {
-                setWakeMode(C.WAKE_MODE_NETWORK)
-            } catch (_: Throwable) {
-            }
-            repeatMode = Player.REPEAT_MODE_OFF
-            playerView?.player = this
-        }
-    } catch (_: Throwable) {
-        null
-    }
+    private var trackSelector: DefaultTrackSelector? = null
+    private var player: ExoPlayer? = null
 
     val exoPlayer: ExoPlayer? get() = player
     val view: View get() = root
@@ -384,6 +401,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var captionsEnabled: Boolean = false
     @Volatile private var hasCaptionsTrack: Boolean = false
     @Volatile private var playbackSpeed: Float = 1.0f
+    @Volatile private var microSyncMultiplier: Float = 1.0f
     @Volatile private var lastVideoWidth: Int = 0
     @Volatile private var lastVideoHeight: Int = 0
     private val failedSources = Collections.synchronizedSet(HashSet<String>())
@@ -425,13 +443,31 @@ class ExoYoutubePlayer(context: Context) {
 
     fun getPlaybackSpeed(): Float = playbackSpeed
 
+    private fun applyEffectivePlaybackSpeed() {
+        val effective = (playbackSpeed * microSyncMultiplier).coerceIn(0.25f, 2.6f)
+        try {
+            // Keep pitch strictly at 1.0f so micro-speed drift catch-up (0.92x..1.08x) sounds completely transparent.
+            player?.playbackParameters = PlaybackParameters(effective, 1.0f)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 2.5f)
         playbackSpeed = clamped
-        try {
-            player?.setPlaybackSpeed(clamped)
-        } catch (_: Throwable) {
-        }
+        microSyncMultiplier = 1.0f
+        applyEffectivePlaybackSpeed()
+    }
+
+    /**
+     * Smoothly nudges ExoPlayer speed by [multiplier] (0.92f..1.08f) with preserved pitch
+     * so small sync drift converges invisibly without hard-seek audio stutters.
+     */
+    fun setMicroSyncMultiplier(multiplier: Float) {
+        val clamped = multiplier.coerceIn(0.90f, 1.10f)
+        if (kotlin.math.abs(microSyncMultiplier - clamped) < 0.005f) return
+        microSyncMultiplier = clamped
+        applyEffectivePlaybackSpeed()
     }
 
     private fun pickSmartAutoHeight(heights: List<Int>): Int {
@@ -554,9 +590,19 @@ class ExoYoutubePlayer(context: Context) {
                 }
             }
         }
-        val exo = player
-        exo?.addListener(object : Player.Listener {
+        val (initialTs, initialExo) = createDeck()
+        trackSelector = initialTs
+        player = initialExo
+        if (initialExo != null) {
+            playerView?.player = initialExo
+            attachMainPlayerListener(initialExo)
+        }
+    }
+
+    private fun attachMainPlayerListener(exo: ExoPlayer) {
+        val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                if (exo !== player) return
                 val vid = currentVideoId
                 if (vid.isBlank()) return
                 val src = activeSource
@@ -578,13 +624,23 @@ class ExoYoutubePlayer(context: Context) {
                     }
                 } else {
                     mediaReady = false
+                    cancelCrossfade(snapToFull = true)
                     onStatus?.invoke("ExoPlayer stream load nahi hui. Retry dabao.")
                 }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (exo !== player) return
                 if (state == Player.STATE_READY) {
                     errorRetries = 0
+                    val cfSec = pendingCrossfadeSec
+                    if (cfSec > 0.0 && outgoingPlayer != null) {
+                        pendingCrossfadeSec = 0.0
+                        startEqualPowerCrossfadeRamp(cfSec)
+                    } else if (outgoingPlayer == null && crossfadeInGain < 0.99f) {
+                        crossfadeInGain = 1.0f
+                        applyVolume()
+                    }
                 } else if (state == Player.STATE_ENDED) {
                     val gen = resolveGen
                     if (endedGen != gen) {
@@ -595,6 +651,7 @@ class ExoYoutubePlayer(context: Context) {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                if (exo !== player) return
                 val s = currentStreams ?: return
 
                 // Always read the active audio track's real bitrate & codec for UI display.
@@ -693,6 +750,7 @@ class ExoYoutubePlayer(context: Context) {
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (exo !== player) return
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     lastVideoWidth = videoSize.width
                     lastVideoHeight = videoSize.height
@@ -709,7 +767,91 @@ class ExoYoutubePlayer(context: Context) {
                     onVideoAspectRatioChanged?.invoke(videoSize.width, videoSize.height)
                 }
             }
-        })
+        }
+        mainPlayerListener = listener
+        exo.addListener(listener)
+    }
+
+    private fun releaseOutgoingPlayer() {
+        val old = outgoingPlayer
+        val oldListener = outgoingListener
+        outgoingPlayer = null
+        outgoingListener = null
+        crossfadeOutGain = 0.0f
+        if (old != null) {
+            try {
+                if (oldListener != null) old.removeListener(oldListener)
+            } catch (_: Throwable) {
+            }
+            try {
+                old.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                old.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Cancels any active dual-deck crossfade and optionally snaps the main player back to full volume. */
+    fun cancelCrossfade(snapToFull: Boolean = true) {
+        crossfadeRampJob?.cancel()
+        crossfadeRampJob = null
+        crossfadeTimeoutJob?.cancel()
+        crossfadeTimeoutJob = null
+        pendingCrossfadeSec = 0.0
+        val wasActive = outgoingPlayer != null || crossfadeInGain < 0.99f
+        releaseOutgoingPlayer()
+        if (snapToFull) {
+            crossfadeInGain = 1.0f
+            applyVolume()
+        }
+        if (wasActive) {
+            onCrossfadeActiveChanged?.invoke(false)
+        }
+    }
+
+    private fun startEqualPowerCrossfadeRamp(requestedSec: Double) {
+        crossfadeRampJob?.cancel()
+        crossfadeTimeoutJob?.cancel()
+        crossfadeTimeoutJob = null
+        val out = outgoingPlayer ?: run {
+            crossfadeInGain = 1.0f
+            applyVolume()
+            onCrossfadeActiveChanged?.invoke(false)
+            return
+        }
+        val outRemainingMs = if (out.duration > 0L) {
+            (out.duration - out.currentPosition).coerceAtLeast(800L)
+        } else {
+            (requestedSec * 1000.0).toLong()
+        }
+        val durationMs = minOf(
+            (requestedSec * 1000.0).toLong().coerceIn(1_000L, 12_000L),
+            outRemainingMs.coerceAtLeast(1_000L),
+        )
+        crossfadeRampJob = scope.launch(Dispatchers.Main) {
+            val startAt = android.os.SystemClock.elapsedRealtime()
+            try {
+                while (true) {
+                    val elapsed = (android.os.SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
+                    val p = (elapsed.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
+                    // Equal-power cosine/sine curve avoids loudness dips during overlap
+                    val angle = p * (kotlin.math.PI / 2.0)
+                    crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                    crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                    applyVolume()
+                    if (p >= 1.0) break
+                    delay(33L)
+                }
+            } finally {
+                crossfadeInGain = 1.0f
+                releaseOutgoingPlayer()
+                applyVolume()
+                onCrossfadeActiveChanged?.invoke(false)
+            }
+        }
     }
 
     private fun applyAdaptiveManualHeight(exo: ExoPlayer, tracks: Tracks, targetHeight: Int): Int {
@@ -901,6 +1043,104 @@ class ExoYoutubePlayer(context: Context) {
     fun load(videoId: String) {
         if (videoId.isBlank()) return
         if (videoId == currentVideoId && (mediaReady || resolving)) return
+        cancelCrossfade(snapToFull = true)
+        startLoad(videoId, fresh = true, attempt = 0, useCache = true)
+    }
+
+    /**
+     * Loads [videoId] on a fresh ExoPlayer deck while keeping the current track playing
+     * seamlessly in an audio-only outgoing deck and blending them with an equal-power
+     * cosine/sine crossfade over [crossfadeSec] seconds.
+     */
+    fun loadWithCrossfade(videoId: String, crossfadeSec: Double) {
+        if (videoId.isBlank()) return
+        if (videoId == currentVideoId && (mediaReady || resolving)) return
+        val currentExo = player
+        val canOverlap = crossfadeSec >= 0.8 &&
+            currentExo != null &&
+            mediaReady &&
+            currentExo.playWhenReady &&
+            currentExo.playbackState == Player.STATE_READY
+
+        if (!canOverlap) {
+            load(videoId)
+            return
+        }
+
+        // Release any older outgoing deck before promoting currentExo -> outgoingPlayer
+        cancelCrossfade(snapToFull = false)
+
+        val (newTs, newExo) = createDeck()
+        if (newExo == null) {
+            load(videoId)
+            return
+        }
+
+        // Detach main listener & audio focus from retiring deck so Android never pauses it
+        // when the new deck claims audio focus.
+        try {
+            mainPlayerListener?.let { currentExo!!.removeListener(it) }
+        } catch (_: Throwable) {
+        }
+        try {
+            currentExo!!.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus = */ false,
+            )
+        } catch (_: Throwable) {
+        }
+
+        outgoingPlayer = currentExo
+        val outListener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) {
+                    releaseOutgoingPlayer()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                releaseOutgoingPlayer()
+            }
+        }
+        outgoingListener = outListener
+        try {
+            currentExo!!.addListener(outListener)
+        } catch (_: Throwable) {
+        }
+
+        crossfadeOutGain = 1.0f
+        crossfadeInGain = 0.0f
+        pendingCrossfadeSec = crossfadeSec.coerceIn(1.0, 12.0)
+
+        trackSelector = newTs
+        player = newExo
+        attachMainPlayerListener(newExo)
+        playerView?.player = newExo
+        applyVolume()
+        onActiveExoPlayerChanged?.invoke(newExo)
+        onCrossfadeActiveChanged?.invoke(true)
+
+        // Safety watchdog: if incoming track takes too long to resolve, fade outgoing smoothly
+        crossfadeTimeoutJob = scope.launch(Dispatchers.Main) {
+            delay(7_000L)
+            if (outgoingPlayer != null && crossfadeRampJob?.isActive != true) {
+                val steps = 12
+                for (i in 1..steps) {
+                    crossfadeOutGain = (1f - i.toFloat() / steps.toFloat()).coerceAtLeast(0f)
+                    applyVolume()
+                    delay(45L)
+                }
+                releaseOutgoingPlayer()
+                crossfadeInGain = 1.0f
+                pendingCrossfadeSec = 0.0
+                applyVolume()
+                onCrossfadeActiveChanged?.invoke(false)
+            }
+        }
+
         startLoad(videoId, fresh = true, attempt = 0, useCache = true)
     }
 
@@ -1138,8 +1378,9 @@ class ExoYoutubePlayer(context: Context) {
                         }
 
                         mediaReady = true
+                        microSyncMultiplier = 1.0f
                         applyVolume()
-                        p.setPlaybackSpeed(playbackSpeed)
+                        applyEffectivePlaybackSpeed()
                         if (startPosMs > 0L) {
                             p.setMediaSource(source, startPosMs)
                         } else {
@@ -1368,6 +1609,8 @@ class ExoYoutubePlayer(context: Context) {
 
     fun pause(t: Double) {
         val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
+        microSyncMultiplier = 1.0f
+        cancelCrossfade(snapToFull = true)
         if (!isReadyForControl()) {
             pendingPlayState = false
             pendingSeekMs = tMs
@@ -1377,6 +1620,7 @@ class ExoYoutubePlayer(context: Context) {
         if (kotlin.math.abs(p.currentPosition - tMs) > 500L) {
             p.seekTo(tMs)
         }
+        applyEffectivePlaybackSpeed()
         p.playWhenReady = false
         resumeAfterRetry = false
     }
@@ -1384,7 +1628,10 @@ class ExoYoutubePlayer(context: Context) {
     fun pauseAtEnd() {
         pendingPlayState = false
         resumeAfterRetry = false
+        microSyncMultiplier = 1.0f
+        cancelCrossfade(snapToFull = true)
         try {
+            applyEffectivePlaybackSpeed()
             player?.playWhenReady = false
         } catch (_: Throwable) {
         }
@@ -1392,12 +1639,15 @@ class ExoYoutubePlayer(context: Context) {
 
     fun seek(t: Double) {
         val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
+        microSyncMultiplier = 1.0f
+        cancelCrossfade(snapToFull = true)
         if (!isReadyForControl()) {
             pendingSeekMs = tMs
             return
         }
         val p = player ?: return
         endedGen = -1L
+        applyEffectivePlaybackSpeed()
         p.seekTo(tMs)
     }
 
@@ -1407,8 +1657,9 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun applyVolume() {
         try {
-            val effective = if (userMuted) 0f else (musicVolume * voiceDuckFactor).coerceIn(0f, 1f)
-            player?.volume = effective
+            val base = if (userMuted) 0f else (musicVolume * voiceDuckFactor).coerceIn(0f, 1f)
+            player?.volume = (base * crossfadeInGain).coerceIn(0f, 1f)
+            outgoingPlayer?.volume = (base * crossfadeOutGain).coerceIn(0f, 1f)
         } catch (_: Throwable) {
         }
     }
@@ -1500,8 +1751,10 @@ class ExoYoutubePlayer(context: Context) {
 
     fun destroy() {
         resolveGen++
+        cancelCrossfade(snapToFull = false)
         scope.cancel()
         try { playerView?.player = null } catch (_: Throwable) {}
         try { player?.release() } catch (_: Throwable) {}
+        player = null
     }
 }

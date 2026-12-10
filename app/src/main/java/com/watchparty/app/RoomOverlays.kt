@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,12 +51,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -185,6 +190,7 @@ internal fun VideoPlayerOverlay(
     onReact: ((String) -> Unit)? = null,
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
+    accentColor: Color = Wa.Green,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -350,7 +356,7 @@ internal fun VideoPlayerOverlay(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color.Black.copy(alpha = 0.78f))
-                    .border(1.dp, Wa.Green.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                    .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
                     .padding(horizontal = 14.dp, vertical = 5.dp),
             ) {
                 Text(
@@ -376,7 +382,7 @@ internal fun VideoPlayerOverlay(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color.Black.copy(alpha = 0.78f))
-                    .border(1.dp, Wa.Green.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .border(1.dp, accentColor.copy(alpha = 0.60f), RoundedCornerShape(16.dp))
                     .padding(horizontal = 14.dp, vertical = 5.dp),
             ) {
                 Text(
@@ -553,6 +559,7 @@ internal fun VideoPlayerOverlay(
                 VerticalMusicVolumeSlider(
                     volume = if (muted) 0f else musicVolume,
                     dragging = volumeDragging,
+                    accentColor = accentColor,
                     onDragStart = {
                         volumeDragging = true
                         interactionTick++
@@ -592,6 +599,7 @@ internal fun VideoPlayerOverlay(
                     captionsAvailable = captionsAvailable,
                     captionsEnabled = captionsEnabled,
                     playbackSpeed = playbackSpeed,
+                    accentColor = accentColor,
                     onOpenQuality = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         interactionTick++
@@ -639,6 +647,7 @@ internal fun VideoPlayerOverlay(
             activeAudioKbps = activeAudioKbps,
             activeAudioCodec = activeAudioCodec,
             isSpotifyTrack = isSpotifyTrack,
+            accentColor = accentColor,
             onSelect = { h ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 showQualitySheet = false
@@ -656,6 +665,7 @@ internal fun VideoPlayerOverlay(
     if (showSpeedSheet) {
         SpeedPickerDialog(
             currentSpeed = playbackSpeed,
+            accentColor = accentColor,
             onSelect = { s ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 showSpeedSheet = false
@@ -670,6 +680,7 @@ internal fun VideoPlayerOverlay(
 private fun VerticalMusicVolumeSlider(
     volume: Float,
     dragging: Boolean,
+    accentColor: Color = Wa.Green,
     onDragStart: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -691,7 +702,7 @@ private fun VerticalMusicVolumeSlider(
             .background(Color.Black.copy(alpha = if (dragging) 0.66f else 0.42f))
             .border(
                 width = 0.75.dp,
-                color = if (dragging) Wa.Green.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f),
+                color = if (dragging) accentColor.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(15.dp),
             )
             .padding(vertical = 5.dp),
@@ -748,10 +759,10 @@ private fun VerticalMusicVolumeSlider(
                     strokeWidth = strokeW,
                     cap = StrokeCap.Round,
                 )
-                // Active green filled track (bottom -> thumb)
+                // Active filled track (bottom -> thumb)
                 if (clamped > 0.005f) {
                     drawLine(
-                        color = Wa.Green,
+                        color = accentColor,
                         start = Offset(cx, bottomY),
                         end = Offset(cx, thumbY),
                         strokeWidth = strokeW,
@@ -761,7 +772,7 @@ private fun VerticalMusicVolumeSlider(
                 // Draggable thumb matching the bottom seek bar
                 val thumbR = (if (dragging) 7.5.dp else 6.dp).toPx()
                 drawCircle(
-                    color = Wa.Green,
+                    color = accentColor,
                     radius = thumbR,
                     center = Offset(cx, thumbY),
                 )
@@ -778,7 +789,7 @@ private fun VerticalMusicVolumeSlider(
             fontSize = 8.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = FontFamily.Monospace,
-            color = if (dragging) Wa.Green else Color.White.copy(alpha = 0.85f),
+            color = if (dragging) accentColor else Color.White.copy(alpha = 0.85f),
             maxLines = 1,
         )
     }
@@ -926,6 +937,7 @@ private fun BottomPlayerBar(
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
     playbackSpeed: Float,
+    accentColor: Color = Wa.Green,
     onOpenQuality: () -> Unit,
     onOpenSpeed: () -> Unit,
     onToggleCaptions: () -> Unit,
@@ -976,12 +988,11 @@ private fun BottomPlayerBar(
                     selectedQuality == 0 -> "Auto"
                     else -> "${selectedQuality}p"
                 }
-                val accentBorder = if (isSpotifyTrack) Color(0xFF1DB954) else Wa.Green
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .border(1.dp, accentBorder.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .border(1.dp, accentColor.copy(alpha = 0.62f), RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenQuality)
                         .padding(horizontal = 7.dp, vertical = 4.dp),
                 ) {
@@ -1001,7 +1012,7 @@ private fun BottomPlayerBar(
                     .background(Color.Black.copy(alpha = 0.48f))
                     .border(
                         1.dp,
-                        if (playbackSpeed != 1.0f) Wa.Green.copy(alpha = 0.6f) else Color.Transparent,
+                        if (playbackSpeed != 1.0f) accentColor.copy(alpha = 0.65f) else Color.Transparent,
                         RoundedCornerShape(8.dp),
                     )
                     .clickable(onClick = onOpenSpeed)
@@ -1009,7 +1020,7 @@ private fun BottomPlayerBar(
             ) {
                 Text(
                     text = formatSpeed(playbackSpeed),
-                    color = if (playbackSpeed != 1.0f) Wa.Green else Color.White,
+                    color = if (playbackSpeed != 1.0f) accentColor else Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif,
@@ -1020,10 +1031,10 @@ private fun BottomPlayerBar(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (captionsEnabled) Wa.Green.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.48f))
+                        .background(if (captionsEnabled) accentColor.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.48f))
                         .border(
                             1.dp,
-                            if (captionsEnabled) Wa.Green else Color.White.copy(alpha = 0.2f),
+                            if (captionsEnabled) accentColor else Color.White.copy(alpha = 0.2f),
                             RoundedCornerShape(8.dp),
                         )
                         .clickable(onClick = onToggleCaptions)
@@ -1118,8 +1129,8 @@ private fun BottomPlayerBar(
                         .fillMaxWidth()
                         .height(26.dp),
                     colors = SliderDefaults.colors(
-                        thumbColor = Wa.Green,
-                        activeTrackColor = Wa.Green,
+                        thumbColor = accentColor,
+                        activeTrackColor = accentColor,
                         inactiveTrackColor = Color.Transparent,
                     ),
                 )
@@ -1128,6 +1139,7 @@ private fun BottomPlayerBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QualityPickerDialog(
     qualities: List<Int>,
@@ -1137,19 +1149,22 @@ internal fun QualityPickerDialog(
     activeAudioKbps: Int,
     activeAudioCodec: String,
     isSpotifyTrack: Boolean,
+    accentColor: Color = Wa.Green,
     onSelect: (Int) -> Unit,
     onSelectAudio: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val hasVideoOptions = qualities.isNotEmpty()
     // Default to Audio tab when a Spotify song is playing (or when no video tiers exist);
-    // user can still 1-tap toggle between Video & Audio inside the exact same dialog.
+    // user can still 1-tap toggle between Video & Audio inside the exact same bottom sheet.
     var activeTab by remember(isSpotifyTrack, hasVideoOptions) {
         mutableIntStateOf(if (isSpotifyTrack || !hasVideoOptions) 1 else 0)
     }
     val spotifyGreen = Color(0xFF1DB954)
     val youtubeRed = Color(0xFFFF3B30)
-    val audioAccent = if (isSpotifyTrack) spotifyGreen else Wa.Green
+    val videoAccent = accentColor
+    val audioAccent = if (isSpotifyTrack) spotifyGreen else accentColor
     val sourceDotColor = if (isSpotifyTrack) spotifyGreen else youtubeRed
     val audioTabTitle = if (isSpotifyTrack) "Spotify Audio" else "YouTube Audio"
 
@@ -1209,26 +1224,30 @@ internal fun QualityPickerDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF10181E),
+        contentColor = Wa.DarkText,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF141C22))
-                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
-                .padding(vertical = 12.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp),
         ) {
             // Header row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = if (activeTab == 0) "Video quality" else audioTabTitle,
-                    color = Wa.DarkText,
-                    fontSize = 14.sp,
+                    color = Color.White,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif,
                 )
@@ -1244,40 +1263,25 @@ internal fun QualityPickerDialog(
                 }
                 Text(
                     text = badge,
-                    color = if (activeTab == 0) Wa.Green else audioAccent,
-                    fontSize = 12.sp,
+                    color = if (activeTab == 0) videoAccent else audioAccent,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.SansSerif,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close",
-                        tint = Wa.DarkMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
             }
 
-            // Segmented Video | YouTube/Spotify Audio tab switcher inside the same dialog
+            // Segmented Video | YouTube/Spotify Audio tab switcher inside the same sheet
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Color(0xFF0C1317))
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(11.dp))
-                    .padding(3.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0A1015))
+                    .border(1.dp, Wa.DarkLine, CircleShape)
+                    .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (hasVideoOptions) {
@@ -1290,22 +1294,22 @@ internal fun QualityPickerDialog(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (videoSel) Wa.Green.copy(alpha = 0.2f) else Color.Transparent)
+                            .clip(CircleShape)
+                            .background(if (videoSel) videoAccent.copy(alpha = 0.22f) else Color.Transparent)
                             .border(
                                 1.dp,
-                                if (videoSel) Wa.Green.copy(alpha = 0.6f) else Color.Transparent,
-                                RoundedCornerShape(8.dp),
+                                if (videoSel) videoAccent.copy(alpha = 0.65f) else Color.Transparent,
+                                CircleShape,
                             )
                             .clickable { activeTab = 0 }
-                            .padding(vertical = 8.dp, horizontal = 8.dp),
+                            .padding(vertical = 9.dp, horizontal = 8.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "Video · $videoBadge",
-                            color = if (videoSel) Wa.Green else Wa.DarkMuted,
-                            fontSize = 12.sp,
+                            color = if (videoSel) videoAccent else Wa.DarkMuted,
+                            fontSize = 12.5.sp,
                             fontWeight = if (videoSel) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.SansSerif,
                             maxLines = 1,
@@ -1317,15 +1321,15 @@ internal fun QualityPickerDialog(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (audioSel) audioAccent.copy(alpha = 0.2f) else Color.Transparent)
+                        .clip(CircleShape)
+                        .background(if (audioSel) audioAccent.copy(alpha = 0.22f) else Color.Transparent)
                         .border(
                             1.dp,
                             if (audioSel) audioAccent.copy(alpha = 0.65f) else Color.Transparent,
-                            RoundedCornerShape(8.dp),
+                            CircleShape,
                         )
                         .clickable { activeTab = 1 }
-                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                        .padding(vertical = 9.dp, horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1339,7 +1343,7 @@ internal fun QualityPickerDialog(
                     Text(
                         text = audioTabTitle,
                         color = if (audioSel) audioAccent else Wa.DarkMuted,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = if (audioSel) FontWeight.Bold else FontWeight.Medium,
                         fontFamily = FontFamily.SansSerif,
                         maxLines = 1,
@@ -1348,7 +1352,7 @@ internal fun QualityPickerDialog(
                 }
             }
 
-            HorizontalDivider(color = Wa.DarkLine)
+            HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.7f))
 
             Column(
                 modifier = Modifier
@@ -1356,14 +1360,13 @@ internal fun QualityPickerDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 if (activeTab == 0 && hasVideoOptions) {
-                    // Auto (ABR) row
                     val autoSelected = selectedQuality == 0
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (autoSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                            .background(if (autoSelected) videoAccent.copy(alpha = 0.14f) else Color.Transparent)
                             .clickable { onSelect(0) }
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
@@ -1371,7 +1374,7 @@ internal fun QualityPickerDialog(
                                 Icon(
                                     imageVector = Icons.Filled.Check,
                                     contentDescription = "Selected",
-                                    tint = Wa.Green,
+                                    tint = videoAccent,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -1380,7 +1383,7 @@ internal fun QualityPickerDialog(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = "Auto (ABR)",
-                                    color = if (autoSelected) Wa.Green else Wa.DarkText,
+                                    color = if (autoSelected) videoAccent else Wa.DarkText,
                                     fontSize = 15.sp,
                                     fontWeight = if (autoSelected) FontWeight.Bold else FontWeight.Medium,
                                     fontFamily = FontFamily.SansSerif,
@@ -1409,9 +1412,9 @@ internal fun QualityPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                                .background(if (isSelected) videoAccent.copy(alpha = 0.14f) else Color.Transparent)
                                 .clickable { onSelect(h) }
-                                .padding(horizontal = 18.dp, vertical = 13.dp),
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
@@ -1419,14 +1422,14 @@ internal fun QualityPickerDialog(
                                     Icon(
                                         imageVector = Icons.Filled.Check,
                                         contentDescription = "Selected",
-                                        tint = Wa.Green,
+                                        tint = videoAccent,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
                             Text(
                                 text = "${h}p",
-                                color = if (isSelected) Wa.Green else Wa.DarkText,
+                                color = if (isSelected) videoAccent else Wa.DarkText,
                                 fontSize = 15.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 fontFamily = FontFamily.SansSerif,
@@ -1451,12 +1454,11 @@ internal fun QualityPickerDialog(
                         }
                     }
                 } else {
-                    // Audio Quality section (YouTube Audio vs Spotify Audio, Low -> Highest)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF0E161B))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .background(Color(0xFF0C1419))
+                            .padding(horizontal = 20.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
@@ -1469,7 +1471,7 @@ internal fun QualityPickerDialog(
                         Text(
                             text = if (isSpotifyTrack) "Spotify Song Audio" else "YouTube Song Audio",
                             color = Wa.DarkText,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.SansSerif,
                         )
@@ -1483,7 +1485,7 @@ internal fun QualityPickerDialog(
                             Text(
                                 text = liveText,
                                 color = audioAccent,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.SansSerif,
                             )
@@ -1498,7 +1500,7 @@ internal fun QualityPickerDialog(
                                 .fillMaxWidth()
                                 .background(if (isSelected) audioAccent.copy(alpha = 0.14f) else Color.Transparent)
                                 .clickable { onSelectAudio(row.preset) }
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
@@ -1549,60 +1551,45 @@ internal fun QualityPickerDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SpeedPickerDialog(
     currentSpeed: Float,
+    accentColor: Color = Wa.Green,
     onSelect: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF10181E),
+        contentColor = Wa.DarkText,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF141C22))
-                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
-                .padding(vertical = 12.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Playback speed",
-                    color = Wa.DarkText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.SansSerif,
-                )
-                Spacer(Modifier.weight(1f))
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close",
-                        tint = Wa.DarkMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            HorizontalDivider(color = Wa.DarkLine)
+            Text(
+                text = "Playback speed",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+            HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.7f))
             SPEED_OPTIONS.forEach { spd ->
                 val isSelected = kotlin.math.abs(spd - currentSpeed) < 0.01f
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isSelected) Wa.Green.copy(alpha = 0.12f) else Color.Transparent)
+                        .background(if (isSelected) accentColor.copy(alpha = 0.14f) else Color.Transparent)
                         .clickable { onSelect(spd) }
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
@@ -1610,14 +1597,14 @@ private fun SpeedPickerDialog(
                             Icon(
                                 imageVector = Icons.Filled.Check,
                                 contentDescription = "Selected",
-                                tint = Wa.Green,
+                                tint = accentColor,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                     Text(
                         text = if (spd == 1.0f) "1x (Normal)" else formatSpeed(spd),
-                        color = if (isSelected) Wa.Green else Wa.DarkText,
+                        color = if (isSelected) accentColor else Wa.DarkText,
                         fontSize = 15.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         fontFamily = FontFamily.SansSerif,
@@ -1723,6 +1710,7 @@ internal fun FullscreenPlayerScreen(
     onReplay: () -> Unit,
     onReact: (String) -> Unit,
     onExitFullscreen: () -> Unit,
+    accentColor: Color = Wa.Green,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1810,6 +1798,7 @@ internal fun FullscreenPlayerScreen(
                 onReact = onReact,
                 onSeekChange = onSeekChange,
                 onSeekFinished = onSeekFinished,
+                accentColor = accentColor,
                 modifier = Modifier.matchParentSize(),
             )
         }

@@ -1,0 +1,1423 @@
+package com.watchparty.app
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/**
+ * Animated 5-bar live voice waveform indicator driven by real WebRTC audioLevel.
+ */
+@Composable
+internal fun LiveVoiceWaveform(
+    active: Boolean,
+    level: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val weights = listOf(0.55f, 1.0f, 0.78f, 0.92f, 0.50f)
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        weights.forEachIndexed { idx, w ->
+            val targetFrac = if (active) {
+                (0.28f + (level.coerceIn(0.08f, 1f) * w * 0.72f)).coerceIn(0.22f, 1f)
+            } else {
+                0.20f
+            }
+            val animatedH by animateFloatAsState(
+                targetValue = targetFrac,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "waveBar$idx",
+            )
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height((16.dp * animatedH).coerceAtLeast(3.dp))
+                    .clip(CircleShape)
+                    .background(if (active) color else color.copy(alpha = 0.35f)),
+            )
+        }
+    }
+}
+
+/**
+ * Google Material 3 Expressive Dual Audio Mixer Bottom Sheet:
+ * Separate Music Volume (room-synced) and Friend's Voice Volume (independent 20%-200% local gain),
+ * plus Smart Auto-Duck & Voice Boost toggles.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AudioMixerBottomSheet(
+    palette: AmbientPalette,
+    musicVolume: Float,
+    musicMuted: Boolean,
+    voiceEnabled: Boolean,
+    voiceStatus: VoiceStatus,
+    voiceMuted: Boolean,
+    voiceGain: Float,
+    voiceBoostEnabled: Boolean,
+    autoDuckEnabled: Boolean,
+    crossfadeMode: Int,
+    crossfadeSeconds: Int,
+    remoteSpeaking: Boolean,
+    remoteAudioLevel: Float,
+    remoteVoiceName: String,
+    onMusicVolumeChange: (Float) -> Unit,
+    onMusicVolumeFinished: () -> Unit,
+    onToggleMusicMute: () -> Unit,
+    onVoiceGainChange: (Float) -> Unit,
+    onToggleVoiceBoost: () -> Unit,
+    onToggleAutoDuck: (Boolean) -> Unit,
+    onSelectCrossfadeMode: (Int) -> Unit,
+    onChangeCrossfadeSeconds: (Int) -> Unit,
+    onToggleVoiceMute: () -> Unit,
+    onEnableOrRetryVoice: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+    val accent by animateColorAsState(palette.accent, tween(350), label = "mixerAccent")
+    val friendLabel = remoteVoiceName.ifBlank { "Friend" }
+    val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
+    var showingCrossfade by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (showingCrossfade) Color(0xFF0A0C0F) else Color(0xFF10181E),
+        contentColor = Wa.DarkText,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+    ) {
+        AnimatedContent(
+            targetState = showingCrossfade,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "mixerCrossfadePage",
+        ) { inCrossfade ->
+            if (inCrossfade) {
+                CrossfadeSettingsPanel(
+                    crossfadeMode = crossfadeMode,
+                    crossfadeSeconds = crossfadeSeconds,
+                    accent = accent,
+                    onSelectMode = { mode ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectCrossfadeMode(mode)
+                    },
+                    onChangeSeconds = onChangeCrossfadeSeconds,
+                    onBack = { showingCrossfade = false },
+                )
+            } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Audio Mixer",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Music & friend voice alag-alag balance karo",
+                        color = Wa.DarkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (isLive) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LiveVoiceWaveform(
+                            active = remoteSpeaking,
+                            level = remoteAudioLevel,
+                            color = accent,
+                        )
+                        Text(
+                            text = if (remoteSpeaking) "$friendLabel live" else "Live",
+                            color = accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            // Music volume card
+            val musicPct = if (musicMuted) 0 else (musicVolume * 100f).roundToInt().coerceIn(0, 100)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(palette.container.copy(alpha = 0.55f))
+                    .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.18f))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleMusicMute()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = if (musicPct == 0) "🔇" else "🎵", fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Music Volume",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Room synced playback volume",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Text(
+                        text = "$musicPct%",
+                        color = accent,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Slider(
+                    value = if (musicMuted) 0f else musicVolume.coerceIn(0f, 1f),
+                    onValueChange = onMusicVolumeChange,
+                    onValueChangeFinished = onMusicVolumeFinished,
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.14f),
+                    ),
+                )
+            }
+
+            // Friend voice volume card
+            val voicePct = (voiceGain * 100f).roundToInt().coerceIn(20, 200)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF152028))
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Wa.Green.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = "🎙️", fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "$friendLabel's Voice",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (voicePct > 120) "Boosted loud & clear over music" else "Independent voice loudness",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Text(
+                        text = "$voicePct%",
+                        color = if (voicePct > 120) Wa.Green else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Slider(
+                    value = voiceGain.coerceIn(0.2f, 2.0f),
+                    onValueChange = onVoiceGainChange,
+                    valueRange = 0.2f..2.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Wa.Green,
+                        activeTrackColor = Wa.Green,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.14f),
+                    ),
+                )
+            }
+
+            // Smart audio switches
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF141D24))
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(20.dp)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleAutoDuck(!autoDuckEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Smart Auto-Duck",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Friend bole to music apne aap soft ho jaye",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Switch(
+                        checked = autoDuckEnabled,
+                        onCheckedChange = onToggleAutoDuck,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = accent,
+                        ),
+                    )
+                }
+                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleVoiceBoost() }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "High-Clarity Voice Boost",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Hardware AEC + 64kbps Opus full-band boost",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Switch(
+                        checked = voiceBoostEnabled,
+                        onCheckedChange = { onToggleVoiceBoost() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Wa.Green,
+                        ),
+                    )
+                }
+                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showingCrossfade = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Crossfade",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Smoothly blend one song into the next",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (crossfadeMode != CrossfadeMode.OFF) accent.copy(alpha = 0.16f)
+                                else Color.White.copy(alpha = 0.08f),
+                            )
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = CrossfadeMode.badgeLabel(crossfadeMode, crossfadeSeconds),
+                            color = if (crossfadeMode != CrossfadeMode.OFF) accent else Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open Crossfade",
+                        tint = Wa.DarkMuted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Quick mic control button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (voiceEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (voiceMuted) Wa.Red.copy(alpha = 0.2f) else accent.copy(alpha = 0.18f))
+                            .border(
+                                1.dp,
+                                if (voiceMuted) Wa.Red else accent.copy(alpha = 0.55f),
+                                RoundedCornerShape(16.dp),
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleVoiceMute()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (voiceMuted) "Unmute My Mic" else "Mute My Mic",
+                            color = if (voiceMuted) Color(0xFFFF8AA1) else Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(accent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onEnableOrRetryVoice()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Turn On Live Voice",
+                            color = Color(0xFF061A12),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrossfadeSettingsPanel(
+    crossfadeMode: Int,
+    crossfadeSeconds: Int,
+    accent: Color,
+    onSelectMode: (Int) -> Unit,
+    onChangeSeconds: (Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val controlBlue = Color(0xFF1A8CFF)
+    val clampedSec = CrossfadeMode.clampSeconds(crossfadeSeconds)
+    val secLabel = if (clampedSec == 1) "1 Second" else "$clampedSec Seconds"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+    ) {
+        // Apple Music-inspired header: circular back button + centered title
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 18.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1A1E24))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to Mixer",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Text(
+                text = "Crossfade",
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        // Grouped dark card matching Apple Music Crossfade layout
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF171A1F))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+        ) {
+            // 1. Automatic
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectMode(CrossfadeMode.AUTOMATIC) }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Automatic",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Set crossfade length automatically based on what's playing",
+                        color = Color(0xFF8E959E),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                CrossfadeRadioRing(
+                    selected = crossfadeMode == CrossfadeMode.AUTOMATIC,
+                    activeColor = controlBlue,
+                )
+            }
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.07f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            // 2. Manual + expandable 1s..12s slider
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectMode(CrossfadeMode.MANUAL) }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Manual",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = secLabel,
+                            color = Color(0xFF8E959E),
+                            fontSize = 13.5.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    CrossfadeRadioRing(
+                        selected = crossfadeMode == CrossfadeMode.MANUAL,
+                        activeColor = controlBlue,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = crossfadeMode == CrossfadeMode.MANUAL,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "1s",
+                            color = Color(0xFF8E959E),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Slider(
+                            value = clampedSec.toFloat(),
+                            onValueChange = { raw ->
+                                val next = raw.roundToInt().coerceIn(1, 12)
+                                if (next != clampedSec) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onChangeSeconds(next)
+                                }
+                            },
+                            valueRange = 1f..12f,
+                            steps = 10,
+                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = controlBlue,
+                                activeTrackColor = controlBlue,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                                activeTickColor = Color.Transparent,
+                                inactiveTickColor = Color.Transparent,
+                            ),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "12s",
+                            color = Color(0xFF8E959E),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.07f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            // 3. Off
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectMode(CrossfadeMode.OFF) }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Off",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                CrossfadeRadioRing(
+                    selected = crossfadeMode == CrossfadeMode.OFF,
+                    activeColor = controlBlue,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = when (CrossfadeMode.coerce(crossfadeMode)) {
+                CrossfadeMode.AUTOMATIC -> "Auto-blends YouTube & Spotify songs cleanly without cutting short clips or long videos."
+                CrossfadeMode.MANUAL -> "Fades out the ending song while fading in the next queued song over $secLabel."
+                else -> "Songs will play back-to-back with no overlap."
+            },
+            color = accent.copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun CrossfadeRadioRing(
+    selected: Boolean,
+    activeColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .border(
+                width = 2.dp,
+                color = if (selected) activeColor else Color.White.copy(alpha = 0.24f),
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(activeColor),
+            )
+        }
+    }
+}
+
+/**
+ * Swipeable Material 3 Up Next Queue Bottom Sheet.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun QueueBottomSheet(
+    palette: AmbientPalette,
+    currentVideoId: String,
+    currentSongTitle: String,
+    isSpotifyTrack: Boolean,
+    videoQueue: List<String>,
+    videoTitles: Map<String, String>,
+    spotifyVideoIds: Set<String>,
+    onPlayFromQueue: (String) -> Unit,
+    onRemoveFromQueue: (String) -> Unit,
+    onClearQueue: () -> Unit,
+    onOpenAddSong: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accent by animateColorAsState(palette.accent, tween(350), label = "queueAccent")
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF10181E),
+        contentColor = Wa.DarkText,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 22.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Up Next",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (videoQueue.isEmpty()) "Queue khali hai" else "${videoQueue.size} song(s) in synced queue",
+                        color = Wa.DarkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (videoQueue.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Wa.DarkCard)
+                            .border(1.dp, Wa.DarkLine, CircleShape)
+                            .clickable(onClick = onClearQueue)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Clear all",
+                            color = Color(0xFFFF8AA1),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(accent)
+                        .clickable {
+                            onDismiss()
+                            onOpenAddSong()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "+ Add",
+                        color = Color(0xFF061A12),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            if (currentVideoId.isNotBlank()) {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(palette.container.copy(alpha = 0.85f), Color(0xFF152028)),
+                            ),
+                        )
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isSpotifyTrack) "NOW PLAYING · SPOTIFY MATCH" else "NOW PLAYING · YOUTUBE",
+                            color = accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = currentSongTitle.ifBlank { currentVideoId },
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            if (videoQueue.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF141D24))
+                        .border(1.dp, Wa.DarkLine, RoundedCornerShape(20.dp))
+                        .padding(vertical = 26.dp, horizontal = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Koi next song queued nahi hai",
+                        color = Wa.DarkText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "YouTube ya Spotify se songs add karo — dono phones par auto-play honge.",
+                        color = Wa.DarkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(
+                        items = videoQueue,
+                        key = { _, vid -> vid },
+                    ) { index, vid ->
+                        val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
+                        val fromSp = vid in spotifyVideoIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF151F27))
+                                .border(1.dp, Wa.DarkLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onPlayFromQueue(vid)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (fromSp) Color(0xFF1DB954).copy(alpha = 0.16f) else accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    color = if (fromSp) Color(0xFF1DB954) else accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    color = Wa.DarkText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (fromSp) "Spotify Track · Tap to play now" else "YouTube · Tap to play now",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onRemoveFromQueue(vid) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remove from queue",
+                                    tint = Wa.DarkMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Unified Google-style "+ Add Song" Bottom Sheet:
+ * Search YouTube & Spotify music instantly, paste any YouTube/Spotify track or playlist link,
+ * tap curated Spotify charts, or jump directly to the full Browse tab.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun UnifiedAddSongSheet(
+    palette: AmbientPalette,
+    onPlayLink: (String) -> Unit,
+    onQueueLink: (String) -> Unit,
+    onPlaySearchResult: (MusicSearchResult) -> Unit,
+    onQueueSearchResult: (MusicSearchResult) -> Unit,
+    onPlayFeaturedPlaylist: (FeaturedSpotifyPlaylist) -> Unit,
+    onOpenFullBrowse: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val accent by animateColorAsState(palette.accent, tween(350), label = "addAccent")
+
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<MusicSearchResult>>(emptyList()) }
+    var hasSearched by remember { mutableStateOf(false) }
+
+    val detectedYt = remember(query) { parseYoutubeMessageLink(query) }
+    val detectedSp = remember(query) { if (detectedYt == null) SpotifyResolver.parseSpotifyLink(query) else null }
+    val hasDetectedLink = detectedYt != null || detectedSp != null
+
+    fun runSearch(raw: String) {
+        val q = raw.trim()
+        if (q.length < 2 || parseYoutubeMessageLink(q) != null || SpotifyResolver.parseSpotifyLink(q) != null) {
+            return
+        }
+        scope.launch {
+            searching = true
+            hasSearched = true
+            val found = withContext(Dispatchers.IO) {
+                SpotifyResolver.searchMusicSongs(q, limit = 14)
+            }
+            if (query.trim() == q) {
+                results = found
+            }
+            searching = false
+        }
+    }
+
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            results = emptyList()
+            hasSearched = false
+            searching = false
+            return@LaunchedEffect
+        }
+        if (hasDetectedLink) {
+            searching = false
+            return@LaunchedEffect
+        }
+        if (trimmed.length >= 3) {
+            delay(420L)
+            runSearch(trimmed)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF10181E),
+        contentColor = Wa.DarkText,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Add Song or Video",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "YouTube & Spotify search ya direct link paste karo",
+                        color = Wa.DarkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Wa.DarkCard)
+                        .border(1.dp, Wa.DarkLine, CircleShape)
+                        .clickable {
+                            onDismiss()
+                            onOpenFullBrowse()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = "Full Browse",
+                        color = accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            WaTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "Search song or paste YouTube / Spotify link…",
+                dark = true,
+                height = 50.dp,
+                cornerRadius = 25.dp,
+                leading = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(19.dp),
+                    )
+                },
+                trailing = {
+                    if (searching) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else if (query.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable { query = "" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Clear",
+                                tint = Wa.DarkMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (hasDetectedLink) {
+                            onPlayLink(query.trim())
+                            onDismiss()
+                        } else {
+                            runSearch(query)
+                        }
+                    },
+                ),
+            )
+
+            if (hasDetectedLink) {
+                val isSp = detectedSp != null
+                val linkBadge = if (isSp) "Spotify Link Detected" else "YouTube Link Detected"
+                val linkColor = if (isSp) Color(0xFF1DB954) else Color(0xFFFF3B30)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(linkColor.copy(alpha = 0.14f))
+                        .border(1.dp, linkColor.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(linkColor),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = linkBadge,
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(linkColor)
+                                .clickable {
+                                    onPlayLink(query.trim())
+                                    onDismiss()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "▶ Play Now",
+                                color = if (isSp) Color(0xFF041D0D) else Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Wa.DarkCard)
+                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onQueueLink(query.trim())
+                                    onDismiss()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+ Add to Queue",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (results.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(items = results, key = { it.videoId }) { song ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF151F27))
+                                .border(1.dp, Wa.DarkLine.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onPlaySearchResult(song)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(accent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Play",
+                                    tint = accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (song.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = song.subtitle,
+                                        color = Wa.DarkMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Wa.DarkCard)
+                                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                                    .clickable {
+                                        onQueueSearchResult(song)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Add to queue",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (hasSearched && !searching && !hasDetectedLink) {
+                Text(
+                    text = "Koi result nahi mila — full Browse tab try karo",
+                    color = Wa.DarkMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else if (!hasDetectedLink) {
+                Text(
+                    text = "TRENDING SPOTIFY CHARTS",
+                    color = Wa.DarkMuted,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.9.sp,
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    items(items = SpotifyResolver.featuredPlaylists, key = { it.playlistId }) { chart ->
+                        Column(
+                            modifier = Modifier
+                                .width(142.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF152920), Color(0xFF121C24)),
+                                    ),
+                                )
+                                .border(1.dp, Color(0xFF1DB954).copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                                .clickable {
+                                    onPlayFeaturedPlaylist(chart)
+                                    onDismiss()
+                                }
+                                .padding(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF1DB954).copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color(0xFF1DB954),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = chart.title,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = chart.subtitle,
+                                color = Wa.DarkMuted,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
