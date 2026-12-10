@@ -32,8 +32,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 69
-        versionName = "0.3.55"
+        versionCode = 72
+        versionName = "0.3.58"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -47,7 +47,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "Fixed chat input box staying behind keyboard while typing: applied IME insets to Party tab container, compacted video chrome while keyboard is open, and auto-scrolled chat to newest messages.")
+        resValue("string", "wp_release_notes", "Spotify Web Login unblocked: enabled Widevine DRM permission, anti-block EME guard, clean Chrome UA, OAuth popup sign-in, Mobile/Desktop switch, and Liked Songs plus private playlist sync inside Spotify Web alongside Quick Sync.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

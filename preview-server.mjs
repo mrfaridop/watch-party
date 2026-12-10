@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.55';
-const BUILD_NUM = 69;
-const RELEASE_NOTES = 'Fixed chat input box staying behind keyboard while typing: applied IME insets to Party tab container, compacted video chrome while keyboard is open, and auto-scrolled chat to newest messages.';
+const VERSION = '0.3.58';
+const BUILD_NUM = 72;
+const RELEASE_NOTES = 'Spotify Web Login unblocked: enabled Widevine DRM permission, anti-block EME guard, clean Chrome UA, OAuth popup sign-in, Mobile/Desktop switch, and Liked Songs plus private playlist sync inside Spotify Web alongside Quick Sync.';
 
 function fileSizeBytes(filePath) {
   try {

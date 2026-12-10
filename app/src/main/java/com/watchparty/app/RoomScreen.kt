@@ -323,7 +323,11 @@ fun RoomScreen(
 
     BackHandler {
         if (controller.tab == 0) {
-            if (browseHolder.canGoBack) browseHolder.goBack() else controller.tab = 1
+            if (browseHolder.canGoBack) {
+                browseHolder.goBack()
+            } else {
+                controller.tab = 1
+            }
         } else {
             handleMinimizeOrLeave()
         }
@@ -395,6 +399,42 @@ fun RoomScreen(
                 },
                 onAddPlaylistToQueue = { playlistId, seedId ->
                     vm.addPlaylistToQueue(playlistId, seedId)
+                },
+                onLoadSpotifyLink = { sp, fallbackTracks, fallbackTitle ->
+                    vm.loadSpotifyLink(sp, fallbackTracks, fallbackTitle) { vid ->
+                        controller.startLocalPlayback(vid)
+                    }
+                    controller.tab = 1
+                },
+                onAddSpotifyLinkToQueue = { sp, fallbackTracks, fallbackTitle ->
+                    vm.addSpotifyToQueue(sp, fallbackTracks, fallbackTitle)
+                },
+                onLoadSpotifyTrackList = { tracks, label ->
+                    vm.loadSpotifyTrackList(tracks, label) { vid ->
+                        controller.startLocalPlayback(vid)
+                    }
+                    controller.tab = 1
+                },
+                onAddSpotifyTrackListToQueue = { tracks, label ->
+                    vm.addSpotifyTrackListToQueue(tracks, label)
+                },
+                onLoadSpotifyTrack = { track ->
+                    vm.loadSpotifyTrackMeta(track) { vid ->
+                        controller.startLocalPlayback(vid)
+                    }
+                    controller.tab = 1
+                },
+                onAddSpotifyTrackToQueue = { track ->
+                    vm.addSpotifyTrackMetaToQueue(track)
+                },
+                onLoadSearchSong = { song ->
+                    vm.loadSearchMusicSong(song) { vid ->
+                        controller.startLocalPlayback(vid)
+                    }
+                    controller.tab = 1
+                },
+                onAddSearchSongToQueue = { song ->
+                    vm.addSearchMusicSongToQueue(song)
                 },
             )
         } else {
@@ -518,6 +558,7 @@ fun RoomScreen(
                         val text = chatInput.trim()
                         if (text.isNotBlank()) {
                             val yt = parseYoutubeMessageLink(text)
+                            val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
                             if (yt != null) {
                                 if (yt.playlistId != null) {
                                     vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
@@ -529,6 +570,14 @@ fun RoomScreen(
                                     vm.addVideoSystemMessage(yt.videoId, "You loaded")
                                 }
                                 val extraMsg = text.replace(yt.matchedUrl, "").trim()
+                                if (extraMsg.isNotBlank()) {
+                                    vm.sendChat(extraMsg)
+                                }
+                            } else if (sp != null) {
+                                vm.loadSpotifyLink(sp) { vid ->
+                                    controller.startLocalPlayback(vid)
+                                }
+                                val extraMsg = text.replace(sp.matchedUrl, "").trim()
                                 if (extraMsg.isNotBlank()) {
                                     vm.sendChat(extraMsg)
                                 }
@@ -1033,7 +1082,7 @@ private fun RoomChatSection(
                 WaTextField(
                     value = chatInput,
                     onValueChange = onChatInputChange,
-                    placeholder = "Message or YouTube link",
+                    placeholder = "Message, YouTube or Spotify link",
                     dark = true,
                     height = 48.dp,
                     cornerRadius = 24.dp,

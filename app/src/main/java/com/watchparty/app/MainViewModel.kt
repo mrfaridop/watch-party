@@ -814,6 +814,302 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Resolves a Spotify track, album, playlist, episode, or short share link to
+     * official YouTube audio/video stream(s), starts playing track #1 immediately,
+     * and pushes remaining playlist/album tracks into the shared synced room queue.
+     */
+    fun loadSpotifyLink(
+        link: ParsedSpotifyLink,
+        fallbackTracks: List<SpotifyTrackMeta> = emptyList(),
+        fallbackTitle: String? = null,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        addSystemMessage(
+            if (link.isCollection) "Spotify playlist load ho rahi hai…" else "Spotify song match ho raha hai…",
+        )
+        playlistLoadJob?.cancel()
+        playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val maxTracks = effectiveQueueCap().coerceAtMost(25)
+            val meta = SpotifyResolver.fetchMetadata(link, maxTracks = maxTracks)
+            val resolvedTracks = if (meta.tracks.isNotEmpty()) {
+                meta.tracks
+            } else {
+                fallbackTracks.take(maxTracks)
+            }
+            val resolvedTitle = meta.collectionTitle?.takeIf { it.isNotBlank() }
+                ?: fallbackTitle?.takeIf { it.isNotBlank() }
+            if (resolvedTracks.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (_activeRoom.value?.code == targetRoomCode) {
+                        addSystemMessage("Spotify link load nahi ho paya (private ya invalid link)")
+                    }
+                }
+                return@launch
+            }
+            loadResolvedSpotifyTracks(
+                targetRoomCode = targetRoomCode,
+                tracks = resolvedTracks,
+                collectionTitle = resolvedTitle,
+                onPlayVideo = onPlayVideo,
+            )
+        }
+    }
+
+    /** Loads a pre-extracted list of Spotify tracks (e.g. Liked Songs or private playlist from logged-in Spotify). */
+    fun loadSpotifyTrackList(
+        tracks: List<SpotifyTrackMeta>,
+        collectionTitle: String,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        val maxTracks = effectiveQueueCap().coerceAtMost(25)
+        val trimmed = tracks.take(maxTracks)
+        if (trimmed.isEmpty()) {
+            addSystemMessage("Spotify tracks screen par load nahi huye. Thoda scroll karke dubara try karo.")
+            return
+        }
+        addSystemMessage("Spotify $collectionTitle load ho raha hai…")
+        playlistLoadJob?.cancel()
+        playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            loadResolvedSpotifyTracks(
+                targetRoomCode = targetRoomCode,
+                tracks = trimmed,
+                collectionTitle = collectionTitle,
+                onPlayVideo = onPlayVideo,
+            )
+        }
+    }
+
+    private suspend fun loadResolvedSpotifyTracks(
+        targetRoomCode: String,
+        tracks: List<SpotifyTrackMeta>,
+        collectionTitle: String?,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        // Match track #1 first so playback starts almost instantly.
+        val firstTrack = tracks.first()
+        val firstMatch = SpotifyResolver.matchTrackToYoutube(firstTrack)
+        if (firstMatch == null) {
+            withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code == targetRoomCode) {
+                    addSystemMessage("Spotify song match nahi mil paya: ${firstTrack.title}")
+                }
+            }
+            return
+        }
+
+        withContext(Dispatchers.Main) {
+            if (_activeRoom.value?.code != targetRoomCode) return@withContext
+            cacheVideoTitle(firstMatch.videoId, firstMatch.displayTitle)
+            loadVideo(firstMatch.videoId)
+            onPlayVideo(firstMatch.videoId)
+            if (tracks.size == 1) {
+                addSystemMessage("Spotify: ${firstMatch.displayTitle}")
+            } else {
+                val label = collectionTitle?.takeIf { it.isNotBlank() } ?: "Spotify Playlist"
+                addSystemMessage("Spotify playing: $label (matching ${tracks.size} songs…)")
+            }
+        }
+
+        val restTracks = tracks.drop(1)
+        if (restTracks.isNotEmpty()) {
+            val matchedRest = SpotifyResolver.matchTracksParallel(restTracks)
+                .filter { it.videoId != firstMatch.videoId }
+            withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                matchedRest.forEach { cacheVideoTitle(it.videoId, it.displayTitle) }
+                if (matchedRest.isNotEmpty()) {
+                    addManyToQueue(matchedRest.map { it.videoId }, replaceExisting = true)
+                }
+                val label = collectionTitle?.takeIf { it.isNotBlank() } ?: "Spotify Playlist"
+                addSystemMessage("Spotify playlist loaded: $label (${1 + matchedRest.size} songs)")
+            }
+        }
+    }
+
+    /** Resolves a Spotify track/playlist/album and appends matched songs to the shared room queue. */
+    fun addSpotifyToQueue(
+        link: ParsedSpotifyLink,
+        fallbackTracks: List<SpotifyTrackMeta> = emptyList(),
+        fallbackTitle: String? = null,
+    ) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        addSystemMessage(
+            if (link.isCollection) "Spotify playlist queue me add ho rahi hai…" else "Spotify song queue me add ho raha hai…",
+        )
+        playlistQueueJob?.cancel()
+        playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
+            val maxTracks = effectiveQueueCap().coerceAtMost(25)
+            val meta = SpotifyResolver.fetchMetadata(link, maxTracks = maxTracks)
+            val resolvedTracks = if (meta.tracks.isNotEmpty()) {
+                meta.tracks
+            } else {
+                fallbackTracks.take(maxTracks)
+            }
+            val resolvedTitle = meta.collectionTitle?.takeIf { it.isNotBlank() }
+                ?: fallbackTitle?.takeIf { it.isNotBlank() }
+            if (resolvedTracks.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (_activeRoom.value?.code == targetRoomCode) {
+                        addSystemMessage("Spotify link queue me add nahi ho paya")
+                    }
+                }
+                return@launch
+            }
+            enqueueResolvedSpotifyTracks(
+                targetRoomCode = targetRoomCode,
+                tracks = resolvedTracks,
+                collectionTitle = resolvedTitle,
+            )
+        }
+    }
+
+    /** Matches a pre-extracted list of Spotify tracks (Liked Songs / private playlist) and appends them to queue. */
+    fun addSpotifyTrackListToQueue(
+        tracks: List<SpotifyTrackMeta>,
+        collectionTitle: String,
+    ) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        val maxTracks = effectiveQueueCap().coerceAtMost(25)
+        val trimmed = tracks.take(maxTracks)
+        if (trimmed.isEmpty()) {
+            addSystemMessage("Spotify tracks screen par load nahi huye. Thoda scroll karke dubara try karo.")
+            return
+        }
+        addSystemMessage("Spotify $collectionTitle queue me add ho raha hai…")
+        playlistQueueJob?.cancel()
+        playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
+            enqueueResolvedSpotifyTracks(
+                targetRoomCode = targetRoomCode,
+                tracks = trimmed,
+                collectionTitle = collectionTitle,
+            )
+        }
+    }
+
+    private suspend fun enqueueResolvedSpotifyTracks(
+        targetRoomCode: String,
+        tracks: List<SpotifyTrackMeta>,
+        collectionTitle: String?,
+    ) {
+        if (tracks.size == 1) {
+            val track = tracks.first()
+            val matched = SpotifyResolver.matchTrackToYoutube(track)
+            withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                if (matched == null) {
+                    addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
+                    return@withContext
+                }
+                cacheVideoTitle(matched.videoId, matched.displayTitle)
+                when (addToQueue(matched.videoId)) {
+                    QueueAddResult.ADDED ->
+                        addSystemMessage("Added from Spotify: ${matched.displayTitle}")
+                    QueueAddResult.ALREADY_IN_QUEUE ->
+                        addSystemMessage("Song pehle se queue me hai")
+                    QueueAddResult.QUEUE_FULL ->
+                        addSystemMessage("Queue full hai (max ${effectiveQueueCap()} songs)")
+                }
+            }
+            return
+        }
+
+        val matched = SpotifyResolver.matchTracksParallel(tracks)
+        withContext(Dispatchers.Main) {
+            if (_activeRoom.value?.code != targetRoomCode) return@withContext
+            if (matched.isEmpty()) {
+                addSystemMessage("Spotify playlist queue me add nahi ho payi")
+                return@withContext
+            }
+            matched.forEach { cacheVideoTitle(it.videoId, it.displayTitle) }
+            addManyToQueue(matched.map { it.videoId }, replaceExisting = false)
+            val label = collectionTitle?.takeIf { it.isNotBlank() } ?: "Spotify Playlist"
+            addSystemMessage("Added from Spotify: $label (${matched.size} songs)")
+        }
+    }
+
+    /** Matches a single Spotify track metadata entry and loads it immediately in sync. */
+    fun loadSpotifyTrackMeta(
+        track: SpotifyTrackMeta,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        addSystemMessage("Spotify song match ho raha hai: ${track.title}…")
+        playlistLoadJob?.cancel()
+        playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val matched = SpotifyResolver.matchTrackToYoutube(track)
+            withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                if (matched == null) {
+                    addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
+                    return@withContext
+                }
+                cacheVideoTitle(matched.videoId, matched.displayTitle)
+                loadVideo(matched.videoId)
+                onPlayVideo(matched.videoId)
+                addSystemMessage("Spotify: ${matched.displayTitle}")
+            }
+        }
+    }
+
+    /** Matches a single Spotify track metadata entry and adds it to the shared room queue. */
+    fun addSpotifyTrackMetaToQueue(track: SpotifyTrackMeta) {
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        playlistQueueJob?.cancel()
+        playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
+            val matched = SpotifyResolver.matchTrackToYoutube(track)
+            withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                if (matched == null) {
+                    addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
+                    return@withContext
+                }
+                cacheVideoTitle(matched.videoId, matched.displayTitle)
+                when (addToQueue(matched.videoId)) {
+                    QueueAddResult.ADDED ->
+                        addSystemMessage("Added from Spotify: ${matched.displayTitle}")
+                    QueueAddResult.ALREADY_IN_QUEUE ->
+                        addSystemMessage("Song pehle se queue me hai")
+                    QueueAddResult.QUEUE_FULL ->
+                        addSystemMessage("Queue full hai (max ${effectiveQueueCap()} songs)")
+                }
+            }
+        }
+    }
+
+    /** Loads a song directly from native Spotify/Music search with zero extra lookup latency. */
+    fun loadSearchMusicSong(
+        song: MusicSearchResult,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        val label = if (song.subtitle.isNotBlank()) {
+            "${song.title} — ${song.subtitle.substringBefore('•').trim()}"
+        } else {
+            song.title
+        }
+        cacheVideoTitle(song.videoId, label.take(120))
+        loadVideo(song.videoId)
+        onPlayVideo(song.videoId)
+        addSystemMessage("Playing: ${label.take(90)}")
+    }
+
+    /** Adds a song directly from native Spotify/Music search to the shared room queue. */
+    fun addSearchMusicSongToQueue(song: MusicSearchResult) {
+        val label = if (song.subtitle.isNotBlank()) {
+            "${song.title} — ${song.subtitle.substringBefore('•').trim()}"
+        } else {
+            song.title
+        }
+        cacheVideoTitle(song.videoId, label.take(120))
+        when (addToQueue(song.videoId)) {
+            QueueAddResult.ADDED -> addSystemMessage("Added to queue: ${label.take(90)}")
+            QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("Song pehle se queue me hai")
+            QueueAddResult.QUEUE_FULL -> addSystemMessage("Queue full hai (max ${effectiveQueueCap()} songs)")
+        }
+    }
+
     fun removeFromQueue(videoId: String) {
         val updated = _videoQueue.value.filterNot { it == videoId }
         _videoQueue.value = updated
