@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.70';
-const BUILD_NUM = 84;
+const VERSION = '0.3.71';
+const BUILD_NUM = 85;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Switched direct APK update link to GitHub raw release hosting plus all Jetpack Compose motion upgrades: sliding tab capsules, live equalizer bars, Play/Pause morph, double-tap seek ripples, swipe-left queue remove, search shimmers, and sonar voice mic rings.';
+const RELEASE_NOTES = 'Added Firebase Crashlytics and Analytics SDK with automatic crash reporting, readable stack traces, user/room breadcrumbs, and Admin Panel test crash tools.';
 
 function fileSizeBytes(filePath) {
   try {
@@ -135,7 +135,7 @@ const server = http.createServer((req, res) => {
     );
   }
 
-  if (urlPath === '/app-debug.apk') {
+  if (urlPath === '/app-debug.apk' || urlPath === '/WatchParty-debug.apk' || urlPath === `/WatchParty-debug-v${VERSION}.apk`) {
     return sendFileWithRange(
       req,
       res,
@@ -156,6 +156,7 @@ const server = http.createServer((req, res) => {
   }
 
   const apkSize = fileMb(APK_PATH);
+  const debugApkSize = fileMb(DEBUG_APK_PATH);
   const zipSize = fileMb(ZIP_PATH);
   const html = `<!doctype html>
 <html lang="en">
@@ -195,7 +196,8 @@ const server = http.createServer((req, res) => {
     <div class="badge">v${VERSION} (Build ${BUILD_NUM}) · Native Android APK</div>
     <h1>Watch Party</h1>
     <p>Synced YouTube ExoPlayer, live 2-person voice chat, synced music volume slider, PiP &amp; background playback.</p>
-    <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download WatchParty.apk (${apkSize} MB)</a>
+    <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (${apkSize} MB)</a>
+    <a class="btn secondary" href="/WatchParty-debug.apk" download="WatchParty-debug-v${VERSION}.apk">Download Debug APK (${debugApkSize} MB)</a>
     <a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>
     <button class="btn copy" id="copyBtn" type="button">Copy Direct APK Link</button>
     <div class="note" id="copyNote">Direct download works on Android Chrome &amp; desktop.</div>

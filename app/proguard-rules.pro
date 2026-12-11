@@ -1,5 +1,5 @@
-# Keep Google Credential Manager / Identity / Firebase Auth & Firestore reflection targets
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+# Keep Google Credential Manager / Identity / Firebase Auth, Firestore & Crashlytics reflection targets
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 
 -keep class com.watchparty.app.** { *; }
 
@@ -13,11 +13,12 @@
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
-# Firebase SDK safety keeps
+# Firebase SDK & Crashlytics safety keeps
 -keepclassmembers class * {
     @com.google.firebase.firestore.PropertyName <fields>;
     @com.google.firebase.firestore.PropertyName <methods>;
 }
+-keep class com.google.firebase.crashlytics.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**

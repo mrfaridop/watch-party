@@ -1050,6 +1050,111 @@ private fun AdminUpdatesTab(
             height = 44.dp,
         )
     }
+
+    val ctx = LocalContext.current
+    var showCrashConfirm by remember { mutableStateOf(false) }
+
+    AdminPanelCard(title = "Firebase Crashlytics") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (CrashReporter.isReady()) "SDK Active · Auto-reporting enabled" else "SDK Initializing",
+                color = if (CrashReporter.isReady()) Wa.Green else Wa.Amber,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "v${state.currentVersionName}",
+                color = Wa.DarkMuted,
+                fontSize = 11.5.sp,
+            )
+        }
+        Text(
+            text = "Firebase Console me Crashlytics dashboard activate karne ke liye ek test crash bhej kar app dobara open karo.",
+            color = Wa.DarkMuted,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Wa.DarkHeader)
+                    .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .hyperClickable(
+                        onClick = {
+                            val ok = CrashReporter.sendTestNonFatal()
+                            Toast.makeText(
+                                ctx,
+                                if (ok) "Test non-fatal report Crashlytics ko bhej diya!" else "Crashlytics ready nahi hai",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Send Non-Fatal",
+                    color = Wa.Green,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Wa.Red.copy(alpha = 0.14f))
+                    .border(1.dp, Wa.Red.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .hyperClickable(onClick = { showCrashConfirm = true }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Force Test Crash",
+                    color = Wa.Red,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+
+    if (showCrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCrashConfirm = false },
+            containerColor = Wa.DarkHeader,
+            titleContentColor = Color.White,
+            textContentColor = Wa.DarkText,
+            title = { Text("Force Test Crash?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "App turant crash hoga taaki Firebase Crashlytics dashboard par test report dikhe. Crash ke baad app dobara open karo — report upload ho jayegi.",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCrashConfirm = false
+                        CrashReporter.triggerTestCrash()
+                    },
+                ) {
+                    Text("Crash Now", color = Wa.Red, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCrashConfirm = false }) {
+                    Text("Cancel", color = Wa.DarkMuted)
+                }
+            },
+        )
+    }
 }
 
 @Composable

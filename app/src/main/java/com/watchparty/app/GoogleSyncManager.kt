@@ -411,6 +411,7 @@ class GoogleSyncManager(private val appContext: Context) {
 
     private fun onAuthChanged(user: FirebaseUser?) {
         if (user == null) {
+            CrashReporter.setUser(uid = null, signedIn = false)
             authGeneration.incrementAndGet()
             lastBoundUid = null
             lastBoundEmail = null
@@ -422,6 +423,7 @@ class GoogleSyncManager(private val appContext: Context) {
             return
         }
 
+        CrashReporter.setUser(uid = user.uid, signedIn = true)
         val email = user.email?.trim()?.lowercase().orEmpty()
         val display = user.displayName?.trim()?.take(MAX_LABEL_LEN).orEmpty()
             .ifBlank { email.substringBefore("@").take(MAX_LABEL_LEN).ifBlank { "User" } }

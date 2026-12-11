@@ -220,6 +220,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val cleanName = name.trim().ifBlank { "Guest" }
         savedName = cleanName
         googleSync.updateProfileDisplayName(cleanName)
+        CrashReporter.setRoomContext(roomCode = cleanCode)
+        CrashReporter.log("Joined room")
 
         val existing = _activeRoom.value
         if (existing != null && existing.code == cleanCode && client != null) {
@@ -633,6 +635,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         playlistQueueJob?.cancel(); playlistQueueJob = null
         stopClient(onCleanupDone)
         googleSync.setActiveRoomCode(null)
+        CrashReporter.setRoomContext(roomCode = null, videoId = "", source = "")
+        CrashReporter.log("Left room")
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
         _activeRoom.value = null
@@ -742,6 +746,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadVideo(videoId: String) {
         if (videoId.isBlank()) return
+        val src = if (videoId in _spotifyVideoIds.value) "spotify" else "youtube"
+        CrashReporter.setRoomContext(roomCode = _activeRoom.value?.code, videoId = videoId, source = src)
+        CrashReporter.log("Loaded $src video: $videoId")
         switchCurrentVideo(videoId)
         client?.sendLoad(videoId)
     }

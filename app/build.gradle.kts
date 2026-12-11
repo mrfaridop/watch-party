@@ -1,3 +1,4 @@
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.util.Base64
 import java.util.Properties
@@ -5,6 +6,8 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.google.gms.google-services")
+    id("com.google.firebase.crashlytics")
 }
 
 val keystoreProps = Properties().apply {
@@ -24,6 +27,70 @@ val firebaseConfig: Map<String, Any?> = run {
 
 fun fbStr(key: String): String = (firebaseConfig[key] as? String)?.trim().orEmpty()
 
+val androidFirebaseAppId = "1:342144960790:android:39b1776b339e67ea4ce837"
+
+// Auto-generate app/google-services.json from firebase-applet-config.json so Google Services
+// and Firebase Crashlytics plugins work cleanly without hardcoding API keys in source.
+run {
+    val projId = fbStr("projectId")
+    val apiKey = fbStr("apiKey")
+    val senderId = fbStr("messagingSenderId")
+    val bucket = fbStr("storageBucket")
+    val webClientId = fbStr("oAuthClientId")
+    if (projId.isNotEmpty() && apiKey.isNotEmpty()) {
+        val gsMap = linkedMapOf(
+            "project_info" to linkedMapOf(
+                "project_number" to senderId.ifEmpty { "342144960790" },
+                "project_id" to projId,
+                "storage_bucket" to bucket,
+            ),
+            "client" to listOf(
+                linkedMapOf(
+                    "client_info" to linkedMapOf(
+                        "mobilesdk_app_id" to androidFirebaseAppId,
+                        "android_client_info" to linkedMapOf(
+                            "package_name" to "com.watchparty.app",
+                        ),
+                    ),
+                    "oauth_client" to if (webClientId.isNotEmpty()) {
+                        listOf(
+                            linkedMapOf(
+                                "client_id" to webClientId,
+                                "client_type" to 3,
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    },
+                    "api_key" to listOf(
+                        linkedMapOf("current_key" to apiKey),
+                    ),
+                    "services" to linkedMapOf(
+                        "appinvite_service" to linkedMapOf(
+                            "other_platform_oauth_client" to if (webClientId.isNotEmpty()) {
+                                listOf(
+                                    linkedMapOf(
+                                        "client_id" to webClientId,
+                                        "client_type" to 3,
+                                    ),
+                                )
+                            } else {
+                                emptyList()
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            "configuration_version" to "1",
+        )
+        val gsFile = file("google-services.json")
+        val nextJson = JsonOutput.prettyPrint(JsonOutput.toJson(gsMap)) + "\n"
+        if (!gsFile.exists() || gsFile.readText() != nextJson) {
+            gsFile.writeText(nextJson)
+        }
+    }
+}
+
 android {
     namespace = "com.watchparty.app"
     compileSdk = 34
@@ -32,15 +99,15 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 84
-        versionName = "0.3.70"
+        versionCode = 85
+        versionName = "0.3.71"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))
-        resValue("string", "wp_firebase_app_id", "1:342144960790:android:39b1776b339e67ea4ce837")
+        resValue("string", "wp_firebase_app_id", androidFirebaseAppId)
         resValue("string", "wp_firebase_api_key", fbStr("apiKey"))
         resValue("string", "wp_firebase_db_id", fbStr("firestoreDatabaseId"))
         resValue("string", "wp_firebase_storage_bucket", fbStr("storageBucket"))
@@ -49,7 +116,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Switched direct APK update link to GitHub raw release hosting plus all Jetpack Compose motion upgrades: sliding tab capsules, live equalizer bars, Play/Pause morph, double-tap seek ripples, swipe-left queue remove, search shimmers, and sonar voice mic rings.")
+        resValue("string", "wp_release_notes", "Added Firebase Crashlytics and Analytics SDK with automatic crash reporting, readable stack traces, user/room breadcrumbs, and Admin Panel test crash tools.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -137,10 +204,12 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
     implementation("androidx.graphics:graphics-shapes:1.0.1")
-    // Optional Google Sign-In + Firestore saved friend sync
+    // Firebase Auth, Firestore, Crashlytics, and Analytics
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("com.google.firebase:firebase-crashlytics-ktx")
+    implementation("com.google.firebase:firebase-analytics-ktx")
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
