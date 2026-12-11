@@ -7,9 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.69';
-const BUILD_NUM = 83;
-const RELEASE_NOTES = 'Jetpack Compose Motion Suite: sliding segmented tab capsules, live animated music equalizer bars, Play/Pause morph and YouTube-style double-tap seek ripples, smooth chat pop-in and queue reorder animations, rolling odometer counters, crossfade ambient glow and breathing Room aurora, swipe-left-to-remove queue rows, search shimmer skeletons, and sonar pulse rings on the live voice mic.';
+const VERSION = '0.3.70';
+const BUILD_NUM = 84;
+const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
+const RELEASE_NOTES = 'Switched direct APK update link to GitHub raw release hosting plus all Jetpack Compose motion upgrades: sliding tab capsules, live equalizer bars, Play/Pause morph, double-tap seek ripples, swipe-left queue remove, search shimmers, and sonar voice mic rings.';
 
 function fileSizeBytes(filePath) {
   try {
@@ -106,8 +107,8 @@ const server = http.createServer((req, res) => {
     const payload = JSON.stringify({
       versionCode: BUILD_NUM,
       versionName: VERSION,
-      apkUrl: `${origin}/WatchParty.apk`,
-      downloadPageUrl: `${origin}/`,
+      apkUrl: GITHUB_APK_URL,
+      downloadPageUrl: GITHUB_APK_URL,
       releaseNotes: RELEASE_NOTES,
       apkSizeBytes: fileSizeBytes(APK_PATH),
     });
@@ -201,7 +202,7 @@ const server = http.createServer((req, res) => {
   </div>
   <script>
     document.getElementById('copyBtn').addEventListener('click', async () => {
-      const url = window.location.origin + '/WatchParty.apk';
+      const url = '${GITHUB_APK_URL}';
       try {
         await navigator.clipboard.writeText(url);
         document.getElementById('copyNote').textContent = 'Copied: ' + url;

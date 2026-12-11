@@ -98,10 +98,14 @@ class AppUpdateManager(private val appContext: Context) {
         builtInReleaseNotes = resStr(R.string.wp_release_notes)
     }
 
-    private val defaultApkUrl: String =
+    private val defaultApkUrl: String = resStr(R.string.wp_default_apk_url).ifBlank {
         if (updateBaseUrl.startsWith("https://")) "$updateBaseUrl/WatchParty.apk" else ""
-    private val defaultDownloadPageUrl: String =
-        if (updateBaseUrl.startsWith("https://")) "$updateBaseUrl/" else ""
+    }
+    private val defaultDownloadPageUrl: String = resStr(R.string.wp_default_download_page_url).ifBlank {
+        defaultApkUrl.ifBlank {
+            if (updateBaseUrl.startsWith("https://")) "$updateBaseUrl/" else ""
+        }
+    }
 
     private val _state = MutableStateFlow(
         AppUpdateState(
@@ -237,7 +241,10 @@ class AppUpdateManager(private val appContext: Context) {
                 // appConfig/latestRelease in Firestore (only when Firestore read succeeded).
                 if (admin && user != null && firestore != null && firestoreReadOk && defaultApkUrl.startsWith("https://")) {
                     val remoteCode = firestoreRelease?.versionCode ?: 0
-                    if (currentVersionCode > remoteCode && autoPublishedVersionCode != currentVersionCode) {
+                    val remoteApkUrl = firestoreRelease?.apkUrl.orEmpty()
+                    val needsAutoSync = currentVersionCode > remoteCode ||
+                        (currentVersionCode == remoteCode && remoteApkUrl != defaultApkUrl)
+                    if (needsAutoSync && autoPublishedVersionCode != currentVersionCode) {
                         val published = publishReleaseInternal(
                             firestore = firestore,
                             uid = user.uid,
