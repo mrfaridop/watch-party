@@ -359,11 +359,31 @@ class ExoYoutubePlayer(context: Context) {
     val exoPlayer: ExoPlayer? get() = player
     val view: View get() = root
 
-    fun ensureViewAttached() {
+    @Volatile private var crossfadeActiveNotified = false
+    @Volatile private var pendingSurfaceSwap = false
+
+    private fun setCrossfadeActive(active: Boolean) {
+        if (crossfadeActiveNotified != active) {
+            crossfadeActiveNotified = active
+            onCrossfadeActiveChanged?.invoke(active)
+        }
+    }
+
+    private fun swapSurfaceToMainPlayer() {
+        pendingSurfaceSwap = false
         val p = player ?: return
         val pv = playerView ?: return
         if (pv.player !== p) {
             pv.player = p
+        }
+        pv.visibility = View.VISIBLE
+    }
+
+    fun ensureViewAttached() {
+        val pv = playerView ?: return
+        val desired = if (pendingSurfaceSwap && outgoingPlayer != null) outgoingPlayer else player
+        if (desired != null && pv.player !== desired) {
+            pv.player = desired
         }
         pv.visibility = View.VISIBLE
     }
@@ -629,17 +649,33 @@ class ExoYoutubePlayer(context: Context) {
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                if (exo !== player) return
+                if (pendingSurfaceSwap) {
+                    swapSurfaceToMainPlayer()
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (exo !== player) return
                 if (state == Player.STATE_READY) {
                     errorRetries = 0
+                    if (pendingSurfaceSwap) {
+                        swapSurfaceToMainPlayer()
+                    }
                     val cfSec = pendingCrossfadeSec
                     if (cfSec > 0.0 && outgoingPlayer != null) {
                         pendingCrossfadeSec = 0.0
-                        startEqualPowerCrossfadeRamp(cfSec)
-                    } else if (outgoingPlayer == null && crossfadeInGain < 0.99f) {
+                        if (exo.playWhenReady) {
+                            startEqualPowerCrossfadeRamp(cfSec)
+                        } else {
+                            cancelCrossfade(snapToFull = true)
+                        }
+                    } else if (outgoingPlayer == null && (crossfadeInGain < 0.99f || crossfadeActiveNotified)) {
+                        pendingCrossfadeSec = 0.0
                         crossfadeInGain = 1.0f
                         applyVolume()
+                        setCrossfadeActive(false)
                     }
                 } else if (state == Player.STATE_ENDED) {
                     val gen = resolveGen
@@ -778,6 +814,9 @@ class ExoYoutubePlayer(context: Context) {
         outgoingPlayer = null
         outgoingListener = null
         crossfadeOutGain = 0.0f
+        if (pendingSurfaceSwap || (old != null && playerView?.player === old)) {
+            swapSurfaceToMainPlayer()
+        }
         if (old != null) {
             try {
                 if (oldListener != null) old.removeListener(oldListener)
@@ -801,14 +840,14 @@ class ExoYoutubePlayer(context: Context) {
         crossfadeTimeoutJob?.cancel()
         crossfadeTimeoutJob = null
         pendingCrossfadeSec = 0.0
-        val wasActive = outgoingPlayer != null || crossfadeInGain < 0.99f
+        val wasActive = outgoingPlayer != null || crossfadeInGain < 0.99f || crossfadeActiveNotified
         releaseOutgoingPlayer()
         if (snapToFull) {
             crossfadeInGain = 1.0f
             applyVolume()
         }
         if (wasActive) {
-            onCrossfadeActiveChanged?.invoke(false)
+            setCrossfadeActive(false)
         }
     }
 
@@ -816,10 +855,11 @@ class ExoYoutubePlayer(context: Context) {
         crossfadeRampJob?.cancel()
         crossfadeTimeoutJob?.cancel()
         crossfadeTimeoutJob = null
+        swapSurfaceToMainPlayer()
         val out = outgoingPlayer ?: run {
             crossfadeInGain = 1.0f
             applyVolume()
-            onCrossfadeActiveChanged?.invoke(false)
+            setCrossfadeActive(false)
             return
         }
         val outRemainingMs = if (out.duration > 0L) {
@@ -828,7 +868,7 @@ class ExoYoutubePlayer(context: Context) {
             (requestedSec * 1000.0).toLong()
         }
         val durationMs = minOf(
-            (requestedSec * 1000.0).toLong().coerceIn(1_000L, 12_000L),
+            (requestedSec * 1000.0).toLong().coerceIn(1_000L, 15_000L),
             outRemainingMs.coerceAtLeast(1_000L),
         )
         crossfadeRampJob = scope.launch(Dispatchers.Main) {
@@ -849,7 +889,7 @@ class ExoYoutubePlayer(context: Context) {
                 crossfadeInGain = 1.0f
                 releaseOutgoingPlayer()
                 applyVolume()
-                onCrossfadeActiveChanged?.invoke(false)
+                setCrossfadeActive(false)
             }
         }
     }
@@ -1094,15 +1134,26 @@ class ExoYoutubePlayer(context: Context) {
         }
 
         outgoingPlayer = currentExo
+        val finishEarlyOutgoing: () -> Unit = {
+            crossfadeTimeoutJob?.cancel()
+            crossfadeTimeoutJob = null
+            crossfadeRampJob?.cancel()
+            crossfadeRampJob = null
+            pendingCrossfadeSec = 0.0
+            releaseOutgoingPlayer()
+            crossfadeInGain = 1.0f
+            applyVolume()
+            setCrossfadeActive(false)
+        }
         val outListener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
-                    releaseOutgoingPlayer()
+                    finishEarlyOutgoing()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                releaseOutgoingPlayer()
+                finishEarlyOutgoing()
             }
         }
         outgoingListener = outListener
@@ -1113,15 +1164,17 @@ class ExoYoutubePlayer(context: Context) {
 
         crossfadeOutGain = 1.0f
         crossfadeInGain = 0.0f
-        pendingCrossfadeSec = crossfadeSec.coerceIn(1.0, 12.0)
+        pendingCrossfadeSec = crossfadeSec.coerceIn(1.0, 15.0)
+        // Keep the retiring video visible on PlayerView until the incoming deck hits STATE_READY,
+        // avoiding a 1-2s black flash while resolving/buffering the next track.
+        pendingSurfaceSwap = true
 
         trackSelector = newTs
         player = newExo
         attachMainPlayerListener(newExo)
-        playerView?.player = newExo
         applyVolume()
         onActiveExoPlayerChanged?.invoke(newExo)
-        onCrossfadeActiveChanged?.invoke(true)
+        setCrossfadeActive(true)
 
         // Safety watchdog: if incoming track takes too long to resolve, fade outgoing smoothly
         crossfadeTimeoutJob = scope.launch(Dispatchers.Main) {
@@ -1137,7 +1190,7 @@ class ExoYoutubePlayer(context: Context) {
                 crossfadeInGain = 1.0f
                 pendingCrossfadeSec = 0.0
                 applyVolume()
-                onCrossfadeActiveChanged?.invoke(false)
+                setCrossfadeActive(false)
             }
         }
 
@@ -1154,9 +1207,11 @@ class ExoYoutubePlayer(context: Context) {
     fun retry() {
         val vid = currentVideoId
         if (vid.isBlank()) return
+        cancelCrossfade(snapToFull = true)
         YoutubeResolver.invalidateCache(vid)
+        YoutubeResolver.rotateVisitorData()
         failedSources.clear()
-        retrySeq = (retrySeq + 1) % 5
+        retrySeq = (retrySeq + 1) % 6
         errorRetries = 0
         val curMs = player?.currentPosition?.takeIf { it > 0L } ?: retrySeekMs
         retrySeekMs = curMs
@@ -1262,6 +1317,7 @@ class ExoYoutubePlayer(context: Context) {
         val p = player
         val pv = playerView
         if (p == null || pv == null) {
+            cancelCrossfade(snapToFull = true)
             onStatus?.invoke("Video player initialize nahi ho paya.")
             return
         }
@@ -1272,7 +1328,9 @@ class ExoYoutubePlayer(context: Context) {
         mediaReady = false
         onStatus?.invoke("Video load ho rahi hai…")
         pv.visibility = View.VISIBLE
-        pv.player = p
+        if (!pendingSurfaceSwap) {
+            pv.player = p
+        }
         p.stop()
         p.clearMediaItems()
         scope.launch { doResolve(videoId, attempt, useCache, gen) }
@@ -1323,6 +1381,7 @@ class ExoYoutubePlayer(context: Context) {
                     ActivePlayerBridge.updateMetadata(streams.title, streams.author)
                     val p = player
                     if (p == null) {
+                        cancelCrossfade(snapToFull = true)
                         onStatus?.invoke("Video player ready nahi hai.")
                         return@withContext
                     }
@@ -1404,6 +1463,7 @@ class ExoYoutubePlayer(context: Context) {
                             startLoad(videoId, fresh = false, attempt = next, useCache = false)
                         } else {
                             mediaReady = false
+                            cancelCrossfade(snapToFull = true)
                             onStatus?.invoke("ExoPlayer stream load nahi hui. Retry dabao.")
                         }
                     }
@@ -1426,6 +1486,7 @@ class ExoYoutubePlayer(context: Context) {
                     withContext(Dispatchers.Main) {
                         if (pendingTarget != videoId || resolveGen != gen) return@withContext
                         mediaReady = false
+                        cancelCrossfade(snapToFull = true)
                         onStatus?.invoke(errorText(lastErr))
                     }
                 }
@@ -1442,7 +1503,7 @@ class ExoYoutubePlayer(context: Context) {
                 r.lowercase().contains("private") ->
                 "Ye video available nahi hai. Doosri video try karo."
             YoutubeResolver.isBotBlock(r) ->
-                "YouTube ne stream block ki — Retry dabao ya doosri video try karo."
+                "YouTube ne is network par stream block ki — Retry dabao ya ek baar YouTube Sign-In kar lo."
             else -> "Video load nahi hui (${r.take(55)}). Retry dabao."
         }
     }
@@ -1452,6 +1513,7 @@ class ExoYoutubePlayer(context: Context) {
             context = appCtx,
             userAgent = streams.userAgent,
             useWebHeaders = streams.useWebHeaders,
+            cookieHeader = streams.cookieHeader,
         )
     }
 
@@ -1740,7 +1802,11 @@ class ExoYoutubePlayer(context: Context) {
         val position = p.currentPosition.toDouble() / 1000.0
         val duration = p.duration.toDouble() / 1000.0
         val buffered = p.bufferedPosition.toDouble() / 1000.0
-        val paused = !p.playWhenReady || p.playbackState == Player.STATE_IDLE
+        val paused = if (resolving || !mediaReady) {
+            !(pendingPlayState ?: resumeAfterRetry)
+        } else {
+            !p.playWhenReady || p.playbackState == Player.STATE_IDLE
+        }
         cb(
             position,
             if (duration.isFinite() && duration > 0) duration else 0.0,

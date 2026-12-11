@@ -63,15 +63,16 @@ object CronetNetwork {
         context: Context,
         userAgent: String,
         useWebHeaders: Boolean,
+        cookieHeader: String? = null,
     ): HttpDataSource.Factory {
-        val headers = if (useWebHeaders) {
-            mapOf(
-                "Origin" to "https://www.youtube.com",
-                "Referer" to "https://www.youtube.com/",
-                "Accept-Language" to "en-US,en;q=0.9",
-            )
-        } else {
-            emptyMap()
+        val headers = LinkedHashMap<String, String>()
+        if (useWebHeaders) {
+            headers["Origin"] = "https://www.youtube.com"
+            headers["Referer"] = "https://www.youtube.com/"
+            headers["Accept-Language"] = "en-US,en;q=0.9"
+        }
+        if (!cookieHeader.isNullOrBlank()) {
+            headers["Cookie"] = cookieHeader
         }
 
         val cronet = getEngine(context)

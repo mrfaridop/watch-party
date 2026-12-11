@@ -101,12 +101,33 @@ class RoomPlaybackController(
         val clamped = CrossfadeMode.coerce(mode)
         crossfadeMode = clamped
         AppSettingsStore.setCrossfadeMode(appContext, clamped)
+        vm.sendCrossfade(clamped, crossfadeSeconds)
     }
 
     fun setCrossfadeSecondsPref(seconds: Int) {
         val clamped = CrossfadeMode.clampSeconds(seconds)
         crossfadeSeconds = clamped
-        AppSettingsStore.setCrossfadeSeconds(appContext, clamped)
+    }
+
+    fun commitCrossfadeSettings() {
+        val mode = CrossfadeMode.coerce(crossfadeMode)
+        val sec = CrossfadeMode.clampSeconds(crossfadeSeconds)
+        AppSettingsStore.setCrossfadeMode(appContext, mode)
+        AppSettingsStore.setCrossfadeSeconds(appContext, sec)
+        vm.sendCrossfade(mode, sec)
+    }
+
+    fun applySyncedCrossfade(mode: Int, seconds: Int) {
+        val clampedMode = CrossfadeMode.coerce(mode)
+        val clampedSec = CrossfadeMode.clampSeconds(seconds)
+        if (crossfadeMode != clampedMode) {
+            crossfadeMode = clampedMode
+            AppSettingsStore.setCrossfadeMode(appContext, clampedMode)
+        }
+        if (crossfadeSeconds != clampedSec) {
+            crossfadeSeconds = clampedSec
+            AppSettingsStore.setCrossfadeSeconds(appContext, clampedSec)
+        }
     }
 
     fun computeCrossfadeSeconds(isSpotifyTrack: Boolean, isManualSkip: Boolean = false): Double {
@@ -197,12 +218,22 @@ class RoomPlaybackController(
         player.pauseAtEnd()
     }
 
-    fun startLocalPlayback(videoId: String, crossfadeSec: Double = 0.0) {
+    fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null) {
+        val prevVid = loadedVideoId
+        val wasPlayingDifferent = !paused && prevVid.isNotBlank() && prevVid != videoId
+        val effectiveCf = crossfadeSec ?: if (wasPlayingDifferent) {
+            computeCrossfadeSeconds(
+                isSpotifyTrack = prevVid in vm.spotifyVideoIds.value,
+                isManualSkip = true,
+            )
+        } else {
+            0.0
+        }
         leaderId = vm.clientId
         loadedVideoId = videoId
         resetForLoad()
-        if (crossfadeSec >= 0.8) {
-            player.loadWithCrossfade(videoId, crossfadeSec)
+        if (effectiveCf >= 0.8) {
+            player.loadWithCrossfade(videoId, effectiveCf)
         } else {
             player.load(videoId)
         }
@@ -365,6 +396,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     val videoTitles by vm.videoTitles.collectAsState()
     val spotifyVideoIds by vm.spotifyVideoIds.collectAsState()
     val syncedMusicVolume by vm.musicVolume.collectAsState()
+    val syncedCrossfade by vm.roomCrossfade.collectAsState()
     val videoHistory by vm.videoHistory.collectAsState()
     val isSpotifyTrack = currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
 
@@ -382,6 +414,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     LaunchedEffect(syncedMusicVolume) {
         controller.applySyncedMusicVolume(syncedMusicVolume)
+    }
+
+    LaunchedEffect(syncedCrossfade) {
+        syncedCrossfade?.let { (mode, sec) ->
+            controller.applySyncedCrossfade(mode, sec)
+        }
     }
 
     LaunchedEffect(peers) {
@@ -466,7 +504,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 val next = vm.playNextFromQueue()
                 if (next != null) {
                     controller.showReplay = false
-                    controller.startLocalPlayback(next)
+                    controller.startLocalPlayback(next, crossfadeSec = 0.0)
                     vm.addVideoSystemMessage(next, "Next from queue")
                 } else {
                     controller.markVideoEnded()
@@ -486,9 +524,16 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.leaderId = cmd.by
                     controller.lastLeaderSeenAt = controller.nowMs()
                     if (cmd.videoId != controller.loadedVideoId) {
+                        val wasPlaying = !controller.paused && controller.loadedVideoId.isNotBlank()
+                        val cfSec = if (wasPlaying) {
+                            controller.computeCrossfadeSeconds(
+                                isSpotifyTrack = controller.loadedVideoId in vm.spotifyVideoIds.value,
+                                isManualSkip = true,
+                            )
+                        } else 0.0
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
-                        player.load(cmd.videoId)
+                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec) else player.load(cmd.videoId)
                         controller.doPlay(0.0)
                         if (cmd.by != vm.clientId) {
                             vm.addVideoSystemMessage(cmd.videoId, "${controller.peerName(cmd.by)} loaded")
@@ -543,10 +588,22 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     if (cmd.videoId != controller.loadedVideoId) {
                         val wasPlaying = !controller.paused && controller.loadedVideoId.isNotBlank()
                         val cfSec = if (wasPlaying) {
-                            controller.computeCrossfadeSeconds(
-                                isSpotifyTrack = controller.loadedVideoId in vm.spotifyVideoIds.value,
+                            val isSp = controller.loadedVideoId in vm.spotifyVideoIds.value
+                            val fullCf = controller.computeCrossfadeSeconds(
+                                isSpotifyTrack = isSp,
                                 isManualSkip = false,
                             )
+                            val dur = controller.progress.duration
+                            val pos = controller.progress.position
+                            val nearEnd = dur > 15.0 && (dur - pos) <= (fullCf + 3.0)
+                            if (nearEnd) {
+                                fullCf
+                            } else {
+                                controller.computeCrossfadeSeconds(
+                                    isSpotifyTrack = isSp,
+                                    isManualSkip = true,
+                                )
+                            }
                         } else 0.0
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
@@ -687,7 +744,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     val next = vm.playNextFromQueue()
                     if (next != null) {
                         controller.showReplay = false
-                        controller.startLocalPlayback(next)
+                        controller.startLocalPlayback(next, crossfadeSec = 0.0)
                         vm.addVideoSystemMessage(next, "Next from queue")
                     } else {
                         controller.markVideoEnded()

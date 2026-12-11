@@ -245,4 +245,11 @@ eval "set -- $(
         tr '\n' ' '
     )" '"$@"'
 
+# Auto-start the local APK preview/update server inside the AI Studio preview container
+if [ -d "/app/control-plane-api" ] && [ -f "$APP_HOME/preview-server.mjs" ] && command -v node >/dev/null 2>&1; then
+    if ! curl -fsS --max-time 1 http://127.0.0.1:3000/version.json >/dev/null 2>&1; then
+        (cd "$APP_HOME" && setsid -f node preview-server.mjs >/tmp/preview-server.log 2>&1 < /dev/null) || true
+    fi
+fi
+
 exec "$JAVACMD" "$@"

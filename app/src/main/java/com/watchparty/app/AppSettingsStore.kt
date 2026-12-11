@@ -63,10 +63,12 @@ object CrossfadeMode {
     const val OFF = 0
     const val MANUAL = 1
     const val AUTOMATIC = 2
+    const val DEFAULT_MANUAL_SECONDS = 6
+    const val MAX_MANUAL_SECONDS = 15
 
     fun coerce(value: Int): Int = value.coerceIn(OFF, AUTOMATIC)
 
-    fun clampSeconds(seconds: Int): Int = seconds.coerceIn(1, 12)
+    fun clampSeconds(seconds: Int): Int = seconds.coerceIn(1, MAX_MANUAL_SECONDS)
 
     fun badgeLabel(mode: Int, manualSeconds: Int): String = when (coerce(mode)) {
         AUTOMATIC -> "Auto"
@@ -90,7 +92,7 @@ object CrossfadeMode {
             val target = clampSeconds(manualSeconds).toDouble()
             if (trackDurationSec > 0.0) {
                 if (trackDurationSec < 12.0) 0.0
-                else target.coerceAtMost(trackDurationSec * 0.30).coerceAtLeast(1.0)
+                else target.coerceAtMost(trackDurationSec * 0.35).coerceAtLeast(1.0)
             } else {
                 target
             }

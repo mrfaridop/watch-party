@@ -367,6 +367,11 @@ class BrowseWebHolder(private val context: Context) {
                 ytCanGoBack = view?.canGoBack() == true
                 try {
                     cookieManager.flush()
+                    if (url != null && url.contains("youtube.com", ignoreCase = true) &&
+                        YoutubeResolver.hasSignedInYoutubeSession()
+                    ) {
+                        YoutubeResolver.onYoutubeWebSignedIn()
+                    }
                 } catch (_: Throwable) {
                 }
                 if ((!isActive || provider != BrowseProvider.YOUTUBE) && !destroyed) {
@@ -711,6 +716,18 @@ class BrowseWebHolder(private val context: Context) {
         syncActiveWebViews()
         try {
             spotifyWebView.loadUrl(SPOTIFY_LOGIN_URL)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun openYoutubeSignIn() {
+        if (destroyed) return
+        provider = BrowseProvider.YOUTUBE
+        ytStartedLoad = true
+        ytLoadError = null
+        syncActiveWebViews()
+        try {
+            youtubeWebView.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F")
         } catch (_: Throwable) {
         }
     }

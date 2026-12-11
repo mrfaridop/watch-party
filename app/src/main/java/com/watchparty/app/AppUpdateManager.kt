@@ -335,7 +335,18 @@ class AppUpdateManager(private val appContext: Context) {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
             val contentType = conn.contentType.orEmpty().lowercase()
             if (contentType.contains("text/html")) return null
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val sb = StringBuilder()
+                val buf = CharArray(2048)
+                var total = 0
+                while (total < 65_536) {
+                    val n = reader.read(buf, 0, minOf(buf.size, 65_536 - total))
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                    total += n
+                }
+                sb.toString()
+            }
             val trimmed = body.trim()
             if (!trimmed.startsWith("{")) return null
             val json = JSONObject(trimmed)
@@ -738,6 +749,7 @@ class AppUpdateManager(private val appContext: Context) {
     }
 
     fun cancelDownload() {
+        downloadGen.incrementAndGet()
         downloadJob?.cancel()
         downloadJob = null
         _state.update {

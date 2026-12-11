@@ -10,10 +10,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -88,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -395,30 +400,19 @@ internal fun VideoPlayerOverlay(
             }
         }
 
-        // Double-tap seek visual feedback pill
+        // YouTube-style double-tap seek ripple arc + animated chevrons
         AnimatedVisibility(
             visible = seekFeedback != null,
-            enter = fadeIn(tween(110)),
+            enter = fadeIn(tween(90)),
             exit = fadeOut(tween(180)),
             modifier = Modifier
-                .align(if (lastSeekWasLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 24.dp),
+                .align(if (lastSeekWasLeft) Alignment.CenterStart else Alignment.CenterEnd),
         ) {
-            val fb = seekFeedback ?: ""
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = fb,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.SansSerif,
-                )
-            }
+            SeekRippleOverlay(
+                isLeft = lastSeekWasLeft,
+                tick = seekFeedbackTick,
+                accentColor = accentColor,
+            )
         }
 
         // Centered loading/buffering spinner when controls are hidden (controls already show one)
@@ -432,7 +426,7 @@ internal fun VideoPlayerOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator(
-                    color = Wa.Green,
+                    color = accentColor,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(30.dp),
                 )
@@ -528,6 +522,7 @@ internal fun VideoPlayerOverlay(
                     canNext = canNext,
                     paused = paused,
                     buffering = buffering,
+                    accentColor = accentColor,
                     onPrev = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         interactionTick++
@@ -801,6 +796,7 @@ private fun CenterTransportControls(
     canNext: Boolean,
     paused: Boolean,
     buffering: Boolean,
+    accentColor: Color = Wa.Green,
     onPrev: () -> Unit,
     onSkipBack10: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -858,32 +854,19 @@ private fun CenterTransportControls(
         ) {
             if (buffering && !paused) {
                 CircularProgressIndicator(
-                    color = Wa.Green,
+                    color = accentColor,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(28.dp),
                 )
-            } else if (paused) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(34.dp),
-                )
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(
-                        Modifier
-                            .size(width = 6.dp, height = 22.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White),
-                    )
-                    Box(
-                        Modifier
-                            .size(width = 6.dp, height = 22.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White),
-                    )
-                }
+                AnimatedPlayPauseIcon(
+                    paused = paused,
+                    tint = Color.White,
+                    playIconSize = 34.dp,
+                    pauseBarWidth = 6.dp,
+                    pauseBarHeight = 22.dp,
+                    pauseBarGap = 6.dp,
+                )
             }
         }
 
@@ -975,6 +958,7 @@ private fun BottomPlayerBar(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
@@ -1042,7 +1026,7 @@ private fun BottomPlayerBar(
                 ) {
                     Text(
                         text = "CC",
-                        color = if (captionsEnabled) Wa.Green else Color.White,
+                        color = if (captionsEnabled) accentColor else Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -1754,6 +1738,7 @@ internal fun FullscreenPlayerScreen(
             ReplayOverlay(
                 onReplay = onReplay,
                 onExitFullscreen = onExitFullscreen,
+                accentColor = accentColor,
                 modifier = Modifier.matchParentSize(),
             )
         } else {
@@ -1806,6 +1791,7 @@ internal fun FullscreenPlayerScreen(
         if (floatingReactions.isNotEmpty()) {
             FloatingReactionsOverlay(
                 reactions = floatingReactions,
+                accentColor = accentColor,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -1816,10 +1802,11 @@ internal fun FullscreenPlayerScreen(
 internal fun ReplayOverlay(
     onReplay: () -> Unit,
     onExitFullscreen: (() -> Unit)? = null,
+    accentColor: Color = Wa.Green,
     modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.45f)),
+        modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.52f)),
         contentAlignment = Alignment.Center,
     ) {
         if (onExitFullscreen != null) {
@@ -1843,8 +1830,23 @@ internal fun ReplayOverlay(
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = "🔄", color = Wa.Green, fontSize = 40.sp)
-            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.20f))
+                    .border(1.5.dp, accentColor.copy(alpha = 0.65f), CircleShape)
+                    .clickable(onClick = onReplay),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Replay",
+                    tint = accentColor,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             Text(
                 "Video ended",
                 color = Color.White,
@@ -1852,22 +1854,33 @@ internal fun ReplayOverlay(
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.SansSerif,
             )
-            Spacer(Modifier.height(8.dp))
-            GradientButton(
-                text = "Replay",
-                enabled = true,
-                onClick = onReplay,
-                modifier = Modifier.width(120.dp),
-                height = 40.dp,
-            )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accentColor)
+                    .clickable(onClick = onReplay)
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Replay",
+                    color = Color(0xFF06130F),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueStrip(
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
+    accentColor: Color = Wa.Green,
     onPlayFromQueue: (String) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     onClearQueue: () -> Unit = {},
@@ -1891,7 +1904,7 @@ internal fun QueueStrip(
             if (videoQueue.size > 1) {
                 Text(
                     text = "Clear all",
-                    color = Wa.Green,
+                    color = accentColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     fontFamily = FontFamily.SansSerif,
@@ -1917,6 +1930,12 @@ internal fun QueueStrip(
                 val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
                 Row(
                     modifier = Modifier
+                        .animateItemPlacement(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
                         .clip(RoundedCornerShape(10.dp))
                         .background(Wa.DarkLine.copy(alpha = 0.65f))
                         .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
@@ -1958,6 +1977,7 @@ internal fun QueueStrip(
 @Composable
 internal fun FloatingReactionsOverlay(
     reactions: List<FloatingReaction>,
+    accentColor: Color = Wa.Green,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier) {
@@ -2013,7 +2033,7 @@ internal fun FloatingReactionsOverlay(
                     ) {
                         Text(
                             text = reaction.sender.take(10),
-                            color = if (reaction.mine) Wa.Green else Color.White,
+                            color = if (reaction.mine) accentColor else Color.White,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.SansSerif,

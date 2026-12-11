@@ -222,6 +222,23 @@
           "description": "Optional clientId of the member who last updated musicVolume.",
           "maxLength": 128
         },
+        "crossfadeMode": {
+          "type": "integer",
+          "description": "Optional synced room crossfade mode (0 = Off, 1 = Manual, 2 = Automatic)."
+        },
+        "crossfadeSeconds": {
+          "type": "integer",
+          "description": "Optional synced room manual crossfade duration in seconds (1..15)."
+        },
+        "crossfadeSeq": {
+          "type": "integer",
+          "description": "Optional monotonic sequence number for synced crossfade updates."
+        },
+        "crossfadeBy": {
+          "type": "string",
+          "description": "Optional clientId of the member who last updated room crossfade settings.",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

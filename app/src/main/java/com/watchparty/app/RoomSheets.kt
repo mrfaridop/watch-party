@@ -1,6 +1,5 @@
 package com.watchparty.app
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -11,7 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,8 +68,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -154,6 +155,7 @@ internal fun AudioMixerBottomSheet(
     onToggleAutoDuck: (Boolean) -> Unit,
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
+    onChangeCrossfadeSecondsFinished: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onEnableOrRetryVoice: () -> Unit,
     onDismiss: () -> Unit,
@@ -168,28 +170,10 @@ internal fun AudioMixerBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (showingCrossfade) Color(0xFF0A0C0F) else Color(0xFF10181E),
+        containerColor = Color(0xFF10181E),
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
-        AnimatedContent(
-            targetState = showingCrossfade,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-            label = "mixerCrossfadePage",
-        ) { inCrossfade ->
-            if (inCrossfade) {
-                CrossfadeSettingsPanel(
-                    crossfadeMode = crossfadeMode,
-                    crossfadeSeconds = crossfadeSeconds,
-                    accent = accent,
-                    onSelectMode = { mode ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelectCrossfadeMode(mode)
-                    },
-                    onChangeSeconds = onChangeCrossfadeSeconds,
-                    onBack = { showingCrossfade = false },
-                )
-            } else {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -289,6 +273,7 @@ internal fun AudioMixerBottomSheet(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -348,6 +333,7 @@ internal fun AudioMixerBottomSheet(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -533,7 +519,29 @@ internal fun AudioMixerBottomSheet(
                 }
             }
         }
-            }
+    }
+
+    if (showingCrossfade) {
+        val crossfadeSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showingCrossfade = false },
+            sheetState = crossfadeSheetState,
+            containerColor = Color(0xFF0A0C0F),
+            contentColor = Wa.DarkText,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+        ) {
+            CrossfadeSettingsPanel(
+                crossfadeMode = crossfadeMode,
+                crossfadeSeconds = crossfadeSeconds,
+                accent = accent,
+                onSelectMode = { mode ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectCrossfadeMode(mode)
+                },
+                onChangeSeconds = onChangeCrossfadeSeconds,
+                onChangeSecondsFinished = onChangeCrossfadeSecondsFinished,
+                onBack = { showingCrossfade = false },
+            )
         }
     }
 }
@@ -545,10 +553,11 @@ private fun CrossfadeSettingsPanel(
     accent: Color,
     onSelectMode: (Int) -> Unit,
     onChangeSeconds: (Int) -> Unit,
+    onChangeSecondsFinished: () -> Unit,
     onBack: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val controlBlue = Color(0xFF1A8CFF)
+    val controlAccent = accent
     val clampedSec = CrossfadeMode.clampSeconds(crossfadeSeconds)
     val secLabel = if (clampedSec == 1) "1 Second" else "$clampedSec Seconds"
 
@@ -626,7 +635,7 @@ private fun CrossfadeSettingsPanel(
                 Spacer(Modifier.width(14.dp))
                 CrossfadeRadioRing(
                     selected = crossfadeMode == CrossfadeMode.AUTOMATIC,
-                    activeColor = controlBlue,
+                    activeColor = controlAccent,
                 )
             }
 
@@ -635,7 +644,7 @@ private fun CrossfadeSettingsPanel(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
-            // 2. Manual + expandable 1s..12s slider
+            // 2. Manual + expandable 1s..15s slider
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -654,16 +663,18 @@ private fun CrossfadeSettingsPanel(
                             fontWeight = FontWeight.Medium,
                         )
                         Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = secLabel,
-                            color = Color(0xFF8E959E),
+                        AnimatedCounterText(
+                            count = clampedSec,
+                            suffix = if (clampedSec == 1) " Second" else " Seconds",
+                            color = if (crossfadeMode == CrossfadeMode.MANUAL) controlAccent else Color(0xFF8E959E),
                             fontSize = 13.5.sp,
+                            fontWeight = if (crossfadeMode == CrossfadeMode.MANUAL) FontWeight.SemiBold else FontWeight.Normal,
                         )
                     }
                     Spacer(Modifier.width(14.dp))
                     CrossfadeRadioRing(
                         selected = crossfadeMode == CrossfadeMode.MANUAL,
-                        activeColor = controlBlue,
+                        activeColor = controlAccent,
                     )
                 }
 
@@ -683,23 +694,25 @@ private fun CrossfadeSettingsPanel(
                             color = Color(0xFF8E959E),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                         Spacer(Modifier.width(10.dp))
                         Slider(
                             value = clampedSec.toFloat(),
                             onValueChange = { raw ->
-                                val next = raw.roundToInt().coerceIn(1, 12)
+                                val next = raw.roundToInt().coerceIn(1, CrossfadeMode.MAX_MANUAL_SECONDS)
                                 if (next != clampedSec) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onChangeSeconds(next)
                                 }
                             },
-                            valueRange = 1f..12f,
-                            steps = 10,
+                            onValueChangeFinished = onChangeSecondsFinished,
+                            valueRange = 1f..CrossfadeMode.MAX_MANUAL_SECONDS.toFloat(),
+                            steps = CrossfadeMode.MAX_MANUAL_SECONDS - 2,
                             modifier = Modifier.weight(1f),
                             colors = SliderDefaults.colors(
-                                thumbColor = controlBlue,
-                                activeTrackColor = controlBlue,
+                                thumbColor = controlAccent,
+                                activeTrackColor = controlAccent,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.16f),
                                 activeTickColor = Color.Transparent,
                                 inactiveTickColor = Color.Transparent,
@@ -707,10 +720,11 @@ private fun CrossfadeSettingsPanel(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "12s",
+                            text = "${CrossfadeMode.MAX_MANUAL_SECONDS}s",
                             color = Color(0xFF8E959E),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                 }
@@ -738,7 +752,7 @@ private fun CrossfadeSettingsPanel(
                 )
                 CrossfadeRadioRing(
                     selected = crossfadeMode == CrossfadeMode.OFF,
-                    activeColor = controlBlue,
+                    activeColor = controlAccent,
                 )
             }
         }
@@ -746,9 +760,9 @@ private fun CrossfadeSettingsPanel(
         Spacer(Modifier.height(14.dp))
         Text(
             text = when (CrossfadeMode.coerce(crossfadeMode)) {
-                CrossfadeMode.AUTOMATIC -> "Auto-blends YouTube & Spotify songs cleanly without cutting short clips or long videos."
-                CrossfadeMode.MANUAL -> "Fades out the ending song while fading in the next queued song over $secLabel."
-                else -> "Songs will play back-to-back with no overlap."
+                CrossfadeMode.AUTOMATIC -> "Auto-blends YouTube & Spotify songs cleanly across both phones without cutting short clips or long videos."
+                CrossfadeMode.MANUAL -> "Fades out the ending song while fading in the next song over $secLabel · synced across both phones."
+                else -> "Songs will play back-to-back with no overlap · synced across both phones."
             },
             color = accent.copy(alpha = 0.85f),
             fontSize = 12.sp,
@@ -763,21 +777,36 @@ private fun CrossfadeRadioRing(
     selected: Boolean,
     activeColor: Color,
 ) {
+    val ringColor by animateColorAsState(
+        targetValue = if (selected) activeColor else Color.White.copy(alpha = 0.24f),
+        animationSpec = tween(180),
+        label = "radioRingColor",
+    )
+    val dotScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
+        label = "radioDotScale",
+    )
     Box(
         modifier = Modifier
             .size(22.dp)
             .clip(CircleShape)
             .border(
                 width = 2.dp,
-                color = if (selected) activeColor else Color.White.copy(alpha = 0.24f),
+                color = ringColor,
                 shape = CircleShape,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) {
+        if (dotScale > 0.01f) {
             Box(
                 modifier = Modifier
                     .size(11.dp)
+                    .graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                        alpha = dotScale.coerceIn(0f, 1f)
+                    }
                     .clip(CircleShape)
                     .background(activeColor),
             )
@@ -788,13 +817,15 @@ private fun CrossfadeRadioRing(
 /**
  * Swipeable Material 3 Up Next Queue Bottom Sheet.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueBottomSheet(
     palette: AmbientPalette,
     currentVideoId: String,
     currentSongTitle: String,
     isSpotifyTrack: Boolean,
+    playing: Boolean = true,
+    crossfadeActive: Boolean = false,
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     spotifyVideoIds: Set<String>,
@@ -832,11 +863,21 @@ internal fun QueueBottomSheet(
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(
-                        text = if (videoQueue.isEmpty()) "Queue khali hai" else "${videoQueue.size} song(s) in synced queue",
-                        color = Wa.DarkMuted,
-                        fontSize = 12.sp,
-                    )
+                    if (videoQueue.isEmpty()) {
+                        Text(
+                            text = "Queue khali hai",
+                            color = Wa.DarkMuted,
+                            fontSize = 12.sp,
+                        )
+                    } else {
+                        AnimatedCounterText(
+                            count = videoQueue.size,
+                            suffix = if (videoQueue.size == 1) " song in synced queue" else " songs in synced queue",
+                            color = Wa.DarkMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                    }
                 }
                 if (videoQueue.isNotEmpty()) {
                     Box(
@@ -897,11 +938,14 @@ internal fun QueueBottomSheet(
                             .background(accent.copy(alpha = 0.22f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(20.dp),
+                        AnimatedEqualizerBars(
+                            playing = playing,
+                            color = accent,
+                            barCount = 3,
+                            maxHeight = 14.dp,
+                            barWidth = 3.dp,
+                            barSpacing = 2.5.dp,
+                            crossfading = crossfadeActive,
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -964,62 +1008,74 @@ internal fun QueueBottomSheet(
                     ) { index, vid ->
                         val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
                         val fromSp = vid in spotifyVideoIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF151F27))
-                                .border(1.dp, Wa.DarkLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-                                .clickable {
-                                    onPlayFromQueue(vid)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        SwipeToRemoveQueueRow(
+                            key = vid,
+                            onRemove = { onRemoveFromQueue(vid) },
+                            modifier = Modifier.animateItemPlacement(
+                                spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            ),
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (fromSp) Color(0xFF1DB954).copy(alpha = 0.16f) else accent.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF151F27))
+                                    .border(1.dp, Wa.DarkLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        onPlayFromQueue(vid)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "${index + 1}",
-                                    color = if (fromSp) Color(0xFF1DB954) else accent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = title,
-                                    color = Wa.DarkText,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (fromSp) "Spotify Track · Tap to play now" else "YouTube · Tap to play now",
-                                    color = Wa.DarkMuted,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onRemoveFromQueue(vid) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Remove from queue",
-                                    tint = Wa.DarkMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (fromSp) Color(0xFF1DB954).copy(alpha = 0.16f) else accent.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "${index + 1}",
+                                        color = if (fromSp) Color(0xFF1DB954) else accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        color = Wa.DarkText,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (fromSp) "Spotify · Tap to play · Swipe left" else "YouTube · Tap to play · Swipe left",
+                                        color = Wa.DarkMuted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onRemoveFromQueue(vid) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove from queue",
+                                        tint = Wa.DarkMuted,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1346,6 +1402,15 @@ internal fun UnifiedAddSongSheet(
                                 )
                             }
                         }
+                    }
+                }
+            } else if (searching && !hasDetectedLink) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    repeat(3) {
+                        ShimmerLoadingRow(accent = accent)
                     }
                 }
             } else if (hasSearched && !searching && !hasDetectedLink) {

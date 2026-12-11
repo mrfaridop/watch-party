@@ -404,10 +404,11 @@ object SpotifyResolver {
                     }
                 }
             }
-            val futures = pool.invokeAll(tasks)
+            val futures = pool.invokeAll(tasks, 20L, java.util.concurrent.TimeUnit.SECONDS)
             val seen = HashSet<String>()
             val results = ArrayList<MatchedSpotifyTrack>(tracks.size)
             for (f in futures) {
+                if (f.isCancelled) continue
                 val item = try {
                     f.get()
                 } catch (_: Throwable) {

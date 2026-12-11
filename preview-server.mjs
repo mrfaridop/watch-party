@@ -7,9 +7,9 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.64';
-const BUILD_NUM = 78;
-const RELEASE_NOTES = 'Added Apple Music-style Crossfade inside Audio Mixer: Automatic smart crossfade, Manual 1s-12s slider, and Off mode powered by a real dual-deck equal-power ExoPlayer crossfade engine synced across both phones.';
+const VERSION = '0.3.69';
+const BUILD_NUM = 83;
+const RELEASE_NOTES = 'Jetpack Compose Motion Suite: sliding segmented tab capsules, live animated music equalizer bars, Play/Pause morph and YouTube-style double-tap seek ripples, smooth chat pop-in and queue reorder animations, rolling odometer counters, crossfade ambient glow and breathing Room aurora, swipe-left-to-remove queue rows, search shimmer skeletons, and sonar pulse rings on the live voice mic.';
 
 function fileSizeBytes(filePath) {
   try {

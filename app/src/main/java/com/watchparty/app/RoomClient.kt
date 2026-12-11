@@ -107,6 +107,7 @@ class RoomClient(
     private val onChatCleared: (Long) -> Unit = {},
     private val onVoiceSignal: (VoiceSignal) -> Unit = {},
     private val onMusicVolume: (Float) -> Unit = {},
+    private val onCrossfade: (Int, Int) -> Unit = { _, _ -> },
 ) {
     companion object {
         private const val TAG = "WatchPartyRoomFS"
@@ -117,6 +118,7 @@ class RoomClient(
         private const val SYNC_THROTTLE_MS = 12_000L
         private const val MAX_QUEUE_SIZE = 50
         private const val MAX_MSG_LEN = 500
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     private data class PendingPlayback(
@@ -203,6 +205,7 @@ class RoomClient(
     private var lastHandledActionKey = ""
     private var lastHandledReactionId = ""
     private var lastHandledVolumeSeq = 0L
+    private var lastHandledCrossfadeSeq = 0L
     private var lastEmittedQueue: List<String> = emptyList()
     private var lastServerQueue: List<String> = emptyList()
     private var inFlightQueueWrites = 0
@@ -215,6 +218,7 @@ class RoomClient(
     private var pendingPlayback: PendingPlayback? = null
     private var pendingQueue: List<String>? = null
     private var pendingVolume: Float? = null
+    private var pendingCrossfade: Pair<Int, Int>? = null
     private val pendingChats = ArrayDeque<String>()
     private val pendingVoiceSignals = ArrayDeque<PendingVoiceSignal>()
 
@@ -304,6 +308,7 @@ class RoomClient(
         val play: PendingPlayback?
         val queue: List<String>?
         val vol: Float?
+        val cf: Pair<Int, Int>?
         val chats: List<String>
         val signals: List<PendingVoiceSignal>
         synchronized(pendingLock) {
@@ -313,6 +318,8 @@ class RoomClient(
             pendingQueue = null
             vol = pendingVolume
             pendingVolume = null
+            cf = pendingCrossfade
+            pendingCrossfade = null
             chats = pendingChats.toList()
             pendingChats.clear()
             signals = pendingVoiceSignals.toList()
@@ -321,6 +328,7 @@ class RoomClient(
         play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action, it.queue) }
         queue?.let { sendQueue(it) }
         vol?.let { sendMusicVolume(it) }
+        cf?.let { (mode, sec) -> sendCrossfade(mode, sec) }
         chats.forEach { sendChat(it) }
         signals.forEach { sig ->
             sendVoiceSignal(
@@ -361,6 +369,10 @@ class RoomClient(
             "musicVolume" to 1.0,
             "volumeSeq" to 0L,
             "volumeBy" to "",
+            "crossfadeMode" to CrossfadeMode.AUTOMATIC,
+            "crossfadeSeconds" to CrossfadeMode.DEFAULT_MANUAL_SECONDS,
+            "crossfadeSeq" to 0L,
+            "crossfadeBy" to "",
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -445,6 +457,13 @@ class RoomClient(
         val volumeBy = snap.getString("volumeBy").orEmpty()
         bumpSeqAbove(volumeSeq)
 
+        val hasCrossfade = snap.contains("crossfadeMode") || snap.contains("crossfadeSeconds")
+        val remoteCfMode = CrossfadeMode.coerce((snap.getLong("crossfadeMode") ?: CrossfadeMode.AUTOMATIC.toLong()).toInt())
+        val remoteCfSec = CrossfadeMode.clampSeconds((snap.getLong("crossfadeSeconds") ?: CrossfadeMode.DEFAULT_MANUAL_SECONDS.toLong()).toInt())
+        val crossfadeSeq = snap.getLong("crossfadeSeq") ?: 0L
+        val crossfadeBy = snap.getString("crossfadeBy").orEmpty()
+        bumpSeqAbove(crossfadeSeq)
+
         val now = System.currentTimeMillis()
         if (actionBy == clientId && serverUpdatedMs != null && actionAt > 0L) {
             serverClockOffsetMs = actionAt - serverUpdatedMs
@@ -457,6 +476,7 @@ class RoomClient(
         var shouldEmitInitialVideo = false
         var initialAdjT = 0.0
         var shouldEmitVolume = false
+        var shouldEmitCrossfade = false
         var reactionEvent: ReactionEvent? = null
         var playerCmdToEmit: PlayerCmd? = null
 
@@ -473,8 +493,12 @@ class RoomClient(
                 lastHandledActionKey = actionKey
                 lastHandledReactionId = reactionId
                 lastHandledVolumeSeq = volumeSeq
+                lastHandledCrossfadeSeq = crossfadeSeq
                 if (hasMusicVolume) {
                     shouldEmitVolume = true
+                }
+                if (hasCrossfade && crossfadeSeq > 0L) {
+                    shouldEmitCrossfade = true
                 }
                 if (videoId.isNotBlank() && actionBy != clientId) {
                     currentVid = videoId
@@ -491,6 +515,12 @@ class RoomClient(
                     lastHandledVolumeSeq = volumeSeq
                     if (volumeBy != clientId) {
                         shouldEmitVolume = true
+                    }
+                }
+                if (hasCrossfade && crossfadeSeq > lastHandledCrossfadeSeq) {
+                    lastHandledCrossfadeSeq = crossfadeSeq
+                    if (crossfadeBy != clientId) {
+                        shouldEmitCrossfade = true
                     }
                 }
 
@@ -547,6 +577,9 @@ class RoomClient(
         queueChangedToEmit?.let { q -> postMain { onQueue(q) } }
         if (shouldEmitVolume) {
             postMain { onMusicVolume(remoteVol) }
+        }
+        if (shouldEmitCrossfade) {
+            postMain { onCrossfade(remoteCfMode, remoteCfSec) }
         }
         if (isInitial) {
             if (shouldEmitInitialVideo) {
@@ -1021,7 +1054,7 @@ class RoomClient(
         if (cleanEmoji.isBlank() || !running || !roomReady) return
         val now = System.currentTimeMillis()
         val rid = "r-${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        lastHandledReactionId = rid
+        synchronized(stateLock) { lastHandledReactionId = rid }
         val local = ReactionEvent(id = rid, emoji = cleanEmoji, name = safeDisplayName, mine = true, ts = now)
         postMain { onReaction(local) }
 
@@ -1061,6 +1094,37 @@ class RoomClient(
                             "musicVolume" to clamped,
                             "volumeSeq" to seq,
                             "volumeBy" to clientId,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            }
+        }
+    }
+
+    fun sendCrossfade(mode: Int, seconds: Int) {
+        val clampedMode = CrossfadeMode.coerce(mode)
+        val clampedSec = CrossfadeMode.clampSeconds(seconds)
+        if (!running) return
+        if (!roomReady) {
+            synchronized(pendingLock) { pendingCrossfade = clampedMode to clampedSec }
+            return
+        }
+        val seq = nextSeq()
+        synchronized(stateLock) {
+            lastHandledCrossfadeSeq = seq
+        }
+        scope.launch {
+            try {
+                roomWriteMutex.withLock {
+                    roomRef.update(
+                        mapOf(
+                            "crossfadeMode" to clampedMode,
+                            "crossfadeSeconds" to clampedSec,
+                            "crossfadeSeq" to seq,
+                            "crossfadeBy" to clientId,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()
@@ -1317,7 +1381,7 @@ class RoomClient(
         }
         if (toDelete.isEmpty()) return
         val col = roomRef.collection("voiceSignals")
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        cleanupScope.launch {
             toDelete.forEach { docId ->
                 try {
                     col.document(docId).delete().await()
@@ -1336,22 +1400,11 @@ class RoomClient(
         val uid = auth.currentUser?.uid ?: return
         val now = System.currentTimeMillis()
         scope.launch {
-            try {
-                peerRef.update(
-                    mapOf(
-                        "name" to safeDisplayName,
-                        "online" to true,
-                        "voiceActive" to localVoiceActive,
-                        "lastSeenMs" to now,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-            } catch (_: Throwable) {
+            peerWriteMutex.withLock {
+                if (!running || !roomReady) return@withLock
                 try {
-                    peerRef.set(
-                        hashMapOf<String, Any>(
-                            "clientId" to clientId,
-                            "uid" to uid,
+                    peerRef.update(
+                        mapOf(
                             "name" to safeDisplayName,
                             "online" to true,
                             "voiceActive" to localVoiceActive,
@@ -1360,6 +1413,20 @@ class RoomClient(
                         ),
                     ).await()
                 } catch (_: Throwable) {
+                    try {
+                        peerRef.set(
+                            hashMapOf<String, Any>(
+                                "clientId" to clientId,
+                                "uid" to uid,
+                                "name" to safeDisplayName,
+                                "online" to true,
+                                "voiceActive" to localVoiceActive,
+                                "lastSeenMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
             updatePairLivePresence(active = true, nowMs = now)
@@ -1393,7 +1460,7 @@ class RoomClient(
         val inviteRef = pairInviteRef
         val signalsCol = roomRef.collection("voiceSignals")
         val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        cleanupScope.launch {
             withTimeoutOrNull(1_500L) {
                 signalIdsToDelete.forEach { docId ->
                     try {

@@ -8,18 +8,26 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -83,11 +91,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -130,8 +140,12 @@ fun parseYoutubeMessageLink(input: String): ParsedYoutubeLink? {
     return ParsedYoutubeLink(videoId = videoId, playlistId = playlistId, matchedUrl = url)
 }
 
+private val CHAT_TIME_FMT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+}
+
 private fun chatTime(ts: Long): String =
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
+    CHAT_TIME_FMT.get()?.format(Date(ts)) ?: ""
 
 @Composable
 fun RoomScreen(
@@ -446,10 +460,10 @@ fun RoomScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(livePalette.surfaceTop, livePalette.surfaceMid, Wa.DarkBg),
-                ),
+            .ambientAuroraBackground(
+                palette = livePalette,
+                playing = currentVideoId.isNotBlank() && !controller.paused,
+                crossfading = controller.crossfadeActive,
             ),
     ) {
         val otherPeerName = peers.firstOrNull { it.id != vm.clientId }?.name?.takeIf { it.isNotBlank() }
@@ -463,6 +477,7 @@ fun RoomScreen(
             voiceStatus = voiceManager.voiceStatus,
             remoteSpeaking = voiceManager.remoteSpeaking,
             microSyncActive = controller.microSyncActive,
+            mixerHighlight = voiceManager.voiceEnabled || controller.crossfadeMode != CrossfadeMode.OFF,
             palette = livePalette,
             showRetry = showRetryConnect,
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
@@ -486,93 +501,104 @@ fun RoomScreen(
             )
         }
 
-        if (controller.tab == 0) {
-            BrowseScreen(
-                holder = browseHolder,
-                onLoadVideo = { id ->
-                    vm.markYoutubeVideo(id)
-                    vm.loadVideo(id)
-                    controller.startLocalPlayback(id)
-                    vm.addVideoSystemMessage(id, "You loaded")
-                    controller.tab = 1
-                },
-                onAddToQueue = { id ->
-                    vm.markYoutubeVideo(id)
-                    when (vm.addToQueue(id)) {
-                        MainViewModel.QueueAddResult.ADDED ->
-                            vm.addVideoSystemMessage(id, "Added to queue")
-                        MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
-                            vm.addSystemMessage("Song pehle se queue me hai")
-                        MainViewModel.QueueAddResult.QUEUE_FULL ->
-                            vm.addSystemMessage("Queue full hai (max ${vm.effectiveQueueCap()} songs)")
-                    }
-                },
-                onLoadPlaylist = { playlistId, seedId ->
-                    vm.loadPlaylist(playlistId, seedId) { vid ->
-                        controller.startLocalPlayback(vid)
-                    }
-                    controller.tab = 1
-                },
-                onAddPlaylistToQueue = { playlistId, seedId ->
-                    vm.addPlaylistToQueue(playlistId, seedId)
-                },
-                onLoadSpotifyLink = { sp, fallbackTracks, fallbackTitle ->
-                    vm.loadSpotifyLink(sp, fallbackTracks, fallbackTitle) { vid ->
-                        controller.startLocalPlayback(vid)
-                    }
-                    controller.tab = 1
-                },
-                onAddSpotifyLinkToQueue = { sp, fallbackTracks, fallbackTitle ->
-                    vm.addSpotifyToQueue(sp, fallbackTracks, fallbackTitle)
-                },
-                onLoadSpotifyTrackList = { tracks, label ->
-                    vm.loadSpotifyTrackList(tracks, label) { vid ->
-                        controller.startLocalPlayback(vid)
-                    }
-                    controller.tab = 1
-                },
-                onAddSpotifyTrackListToQueue = { tracks, label ->
-                    vm.addSpotifyTrackListToQueue(tracks, label)
-                },
-                onLoadSpotifyTrack = { track ->
-                    vm.loadSpotifyTrackMeta(track) { vid ->
-                        controller.startLocalPlayback(vid)
-                    }
-                    controller.tab = 1
-                },
-                onAddSpotifyTrackToQueue = { track ->
-                    vm.addSpotifyTrackMetaToQueue(track)
-                },
-                onLoadSearchSong = { song ->
-                    vm.loadSearchMusicSong(song) { vid ->
-                        controller.startLocalPlayback(vid)
-                    }
-                    controller.tab = 1
-                },
-                onAddSearchSongToQueue = { song ->
-                    vm.addSearchMusicSongToQueue(song)
-                },
-            )
-        } else {
-            val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: headerTitle
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(Color.Transparent)
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-            ) {
-                if (!imeVisible || currentVideoId.isNotBlank()) {
-                    PartyVideoCard(
-                        player = player,
-                        currentVideoId = currentVideoId,
-                        songTitle = currentSongTitle,
-                        connected = connected,
-                        peerCount = peers.size,
-                        canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty(),
-                        canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty(),
-                        paused = controller.paused,
-                        buffering = controller.buffering,
+        AnimatedContent(
+            targetState = controller.tab,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
+                    fadeOut(tween(130))
+            },
+            label = "roomTabContent",
+        ) { activeTab ->
+            if (activeTab == 0) {
+                BrowseScreen(
+                    holder = browseHolder,
+                    onLoadVideo = { id ->
+                        vm.markYoutubeVideo(id)
+                        vm.loadVideo(id)
+                        controller.startLocalPlayback(id)
+                        vm.addVideoSystemMessage(id, "You loaded")
+                        controller.tab = 1
+                    },
+                    onAddToQueue = { id ->
+                        vm.markYoutubeVideo(id)
+                        when (vm.addToQueue(id)) {
+                            MainViewModel.QueueAddResult.ADDED ->
+                                vm.addVideoSystemMessage(id, "Added to queue")
+                            MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
+                                vm.addSystemMessage("Song pehle se queue me hai")
+                            MainViewModel.QueueAddResult.QUEUE_FULL ->
+                                vm.addSystemMessage("Queue full hai (max ${vm.effectiveQueueCap()} songs)")
+                        }
+                    },
+                    onLoadPlaylist = { playlistId, seedId ->
+                        vm.loadPlaylist(playlistId, seedId) { vid ->
+                            controller.startLocalPlayback(vid)
+                        }
+                        controller.tab = 1
+                    },
+                    onAddPlaylistToQueue = { playlistId, seedId ->
+                        vm.addPlaylistToQueue(playlistId, seedId)
+                    },
+                    onLoadSpotifyLink = { sp, fallbackTracks, fallbackTitle ->
+                        vm.loadSpotifyLink(sp, fallbackTracks, fallbackTitle) { vid ->
+                            controller.startLocalPlayback(vid)
+                        }
+                        controller.tab = 1
+                    },
+                    onAddSpotifyLinkToQueue = { sp, fallbackTracks, fallbackTitle ->
+                        vm.addSpotifyToQueue(sp, fallbackTracks, fallbackTitle)
+                    },
+                    onLoadSpotifyTrackList = { tracks, label ->
+                        vm.loadSpotifyTrackList(tracks, label) { vid ->
+                            controller.startLocalPlayback(vid)
+                        }
+                        controller.tab = 1
+                    },
+                    onAddSpotifyTrackListToQueue = { tracks, label ->
+                        vm.addSpotifyTrackListToQueue(tracks, label)
+                    },
+                    onLoadSpotifyTrack = { track ->
+                        vm.loadSpotifyTrackMeta(track) { vid ->
+                            controller.startLocalPlayback(vid)
+                        }
+                        controller.tab = 1
+                    },
+                    onAddSpotifyTrackToQueue = { track ->
+                        vm.addSpotifyTrackMetaToQueue(track)
+                    },
+                    onLoadSearchSong = { song ->
+                        vm.loadSearchMusicSong(song) { vid ->
+                            controller.startLocalPlayback(vid)
+                        }
+                        controller.tab = 1
+                    },
+                    onAddSearchSongToQueue = { song ->
+                        vm.addSearchMusicSongToQueue(song)
+                    },
+                )
+            } else {
+                val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: headerTitle
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Transparent)
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+                ) {
+                    if (!imeVisible || currentVideoId.isNotBlank()) {
+                        PartyVideoCard(
+                            player = player,
+                            currentVideoId = currentVideoId,
+                            songTitle = currentSongTitle,
+                            connected = connected,
+                            peerCount = peers.size,
+                            canPrev = currentVideoId.isNotBlank() && videoHistory.isNotEmpty(),
+                            canNext = currentVideoId.isNotBlank() && videoQueue.isNotEmpty(),
+                            paused = controller.paused,
+                            buffering = controller.buffering,
+                            crossfadeActive = controller.crossfadeActive,
                         muted = controller.muted,
                         musicVolume = controller.musicVolume,
                         progress = progress,
@@ -647,6 +673,7 @@ fun RoomScreen(
                     ) {
                         NowPlayingActionStrip(
                             hasVideo = currentVideoId.isNotBlank(),
+                            playing = currentVideoId.isNotBlank() && !controller.paused,
                             songTitle = currentSongTitle,
                             isSpotifyTrack = isSpotifyTrack,
                             crossfadeActive = controller.crossfadeActive,
@@ -660,7 +687,12 @@ fun RoomScreen(
                             hasVideo = currentVideoId.isNotBlank(),
                             progress = progress,
                             playerStatus = controller.playerStatus,
+                            palette = livePalette,
                             onRetry = { player.retry() },
+                            onOpenYoutubeSignIn = {
+                                controller.tab = 0
+                                browseHolder.openYoutubeSignIn()
+                            },
                         )
 
                         ReactionsBar(palette = livePalette, onReact = { vm.sendReaction(it) })
@@ -733,6 +765,7 @@ fun RoomScreen(
                 )
             }
         }
+        }
     }
 
     if (showAudioMixerSheet) {
@@ -762,6 +795,7 @@ fun RoomScreen(
             onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
             onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
             onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },
+            onChangeCrossfadeSecondsFinished = { controller.commitCrossfadeSettings() },
             onToggleVoiceMute = { voiceManager.toggleMute() },
             onEnableOrRetryVoice = { ensureVoiceStarted() },
             onDismiss = { showAudioMixerSheet = false },
@@ -775,6 +809,8 @@ fun RoomScreen(
             currentVideoId = currentVideoId,
             currentSongTitle = currentSongTitle,
             isSpotifyTrack = isSpotifyTrack,
+            playing = currentVideoId.isNotBlank() && !controller.paused,
+            crossfadeActive = controller.crossfadeActive,
             videoQueue = videoQueue,
             videoTitles = videoTitles,
             spotifyVideoIds = spotifyVideoIds,
@@ -854,6 +890,7 @@ private fun RoomHeader(
     voiceStatus: VoiceStatus,
     remoteSpeaking: Boolean,
     microSyncActive: Boolean,
+    mixerHighlight: Boolean,
     palette: AmbientPalette,
     showRetry: Boolean,
     canPip: Boolean,
@@ -869,7 +906,7 @@ private fun RoomHeader(
             .fillMaxWidth()
             .background(Color.Transparent)
             .statusBarsPadding()
-            .padding(horizontal = 6.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
@@ -946,48 +983,78 @@ private fun RoomHeader(
                 )
             }
         }
+        Spacer(Modifier.width(6.dp))
         if (showRetry) {
-            IconButton(onClick = onRetryConnect, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Retry connection", tint = palette.accent)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .hyperClickable(pressedScale = 0.92f, onClick = onRetryConnect)
+                    .clip(CircleShape)
+                    .background(palette.container)
+                    .border(1.dp, palette.border, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = "Retry connection",
+                    tint = palette.accent,
+                    modifier = Modifier.size(18.dp),
+                )
             }
+            Spacer(Modifier.width(6.dp))
         }
+        // Compact Mixer icon button (saves ~45dp so room status never clips)
         Box(
             modifier = Modifier
-                .hyperClickable(pressedScale = 0.94f, onClick = onOpenMixer)
-                .clip(RoundedCornerShape(14.dp))
+                .size(38.dp)
+                .hyperClickable(pressedScale = 0.92f, onClick = onOpenMixer)
+                .clip(CircleShape)
                 .background(palette.container)
-                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .border(1.dp, palette.border, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = "Mixer",
+            MixerVectorIcon(
                 color = palette.accent,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
+                modifier = Modifier.size(18.dp),
             )
+            if (mixerHighlight) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
+                )
+            }
         }
         if (canPip) {
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .hyperClickable(pressedScale = 0.94f, onClick = onEnterPip)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(38.dp)
+                    .hyperClickable(pressedScale = 0.92f, onClick = onEnterPip)
+                    .clip(CircleShape)
                     .background(palette.surfaceMid.copy(alpha = 0.85f))
-                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                    .border(1.dp, palette.border, CircleShape),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "PiP",
+                PipVectorIcon(
                     color = Wa.DarkText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.SansSerif,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
         if (canClearChat) {
-            IconButton(onClick = onClearChat, modifier = Modifier.size(36.dp)) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .hyperClickable(pressedScale = 0.92f, onClick = onClearChat)
+                    .clip(CircleShape)
+                    .background(Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     Icons.Filled.Delete,
                     contentDescription = "Clear chat",
@@ -1006,46 +1073,22 @@ private fun RoomTabs(
     palette: AmbientPalette,
     onSelect: (Int) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(palette.surfaceMid.copy(alpha = 0.78f))
-            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val partyLabel = if (unreadCount > 0 && tab != 1) "Party · $unreadCount" else "Party"
-        listOf(0 to "Browse", 1 to partyLabel).forEach { (index, label) ->
-            val selected = tab == index
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(if (selected) palette.container else Color.Transparent)
-                    .then(
-                        if (selected) {
-                            Modifier.border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .clickable { onSelect(index) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (selected) palette.accent else Wa.DarkMuted,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontFamily = FontFamily.SansSerif,
-                )
-            }
-        }
-    }
+    val partyLabel = if (unreadCount > 0 && tab != 1) "Party · $unreadCount" else "Party"
+    SlidingSegmentedTabs(
+        labels = listOf("Browse", partyLabel),
+        selectedIndex = tab,
+        activeBg = palette.container,
+        activeBorder = palette.accent.copy(alpha = 0.52f),
+        activeTextColor = palette.accent,
+        inactiveTextColor = Wa.DarkMuted,
+        trackBg = palette.surfaceMid.copy(alpha = 0.82f),
+        trackBorder = palette.border,
+        onSelect = onSelect,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        height = 36.dp,
+        cornerRadius = 20.dp,
+        fontSize = 13.sp,
+    )
 }
 
 @Composable
@@ -1059,6 +1102,7 @@ private fun PartyVideoCard(
     canNext: Boolean,
     paused: Boolean,
     buffering: Boolean,
+    crossfadeActive: Boolean = false,
     muted: Boolean,
     musicVolume: Float,
     progress: PlayerProgressState,
@@ -1104,10 +1148,30 @@ private fun PartyVideoCard(
     onRemoveFromQueue: (String) -> Unit,
     onClearQueue: () -> Unit = {},
 ) {
+    val cfGlowAlpha = if (crossfadeActive) {
+        val inf = rememberInfiniteTransition(label = "cfPlayerGlow")
+        val a by inf.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(tween(780), RepeatMode.Reverse),
+            label = "cfGlowAlpha",
+        )
+        a
+    } else {
+        0f
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black),
+            .background(Color.Black)
+            .then(
+                if (crossfadeActive) {
+                    Modifier.border(1.5.dp, palette.accent.copy(alpha = cfGlowAlpha))
+                } else {
+                    Modifier
+                }
+            ),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (currentVideoId.isBlank()) {
@@ -1203,7 +1267,11 @@ private fun PartyVideoCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (showReplay) {
-                        ReplayOverlay(onReplay = onReplay, modifier = Modifier.matchParentSize())
+                        ReplayOverlay(
+                            onReplay = onReplay,
+                            accentColor = palette.accent,
+                            modifier = Modifier.matchParentSize(),
+                        )
                     } else {
                         VideoPlayerOverlay(
                             videoId = currentVideoId,
@@ -1260,6 +1328,7 @@ private fun PartyVideoCard(
                     QueueStrip(
                         videoQueue = videoQueue,
                         videoTitles = videoTitles,
+                        accentColor = palette.accent,
                         onPlayFromQueue = onPlayFromQueue,
                         onRemoveFromQueue = onRemoveFromQueue,
                         onClearQueue = onClearQueue,
@@ -1271,6 +1340,7 @@ private fun PartyVideoCard(
         if (floatingReactions.isNotEmpty()) {
             FloatingReactionsOverlay(
                 reactions = floatingReactions,
+                accentColor = palette.accent,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -1280,6 +1350,7 @@ private fun PartyVideoCard(
 @Composable
 private fun NowPlayingActionStrip(
     hasVideo: Boolean,
+    playing: Boolean,
     songTitle: String,
     isSpotifyTrack: Boolean,
     crossfadeActive: Boolean,
@@ -1288,30 +1359,46 @@ private fun NowPlayingActionStrip(
     onOpenQueue: () -> Unit,
     onOpenAddSong: () -> Unit,
 ) {
+    val stripBorderColor by animateColorAsState(
+        targetValue = if (crossfadeActive) palette.accent.copy(alpha = 0.72f) else palette.border,
+        animationSpec = tween(320),
+        label = "stripBorder",
+    )
+    val eqColor = when {
+        crossfadeActive -> palette.accent
+        isSpotifyTrack -> Color(0xFF1DB954)
+        else -> palette.accent
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(palette.surfaceMid.copy(alpha = 0.80f))
-            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+            .background(if (crossfadeActive) palette.container.copy(alpha = 0.65f) else palette.surfaceMid.copy(alpha = 0.80f))
+            .border(if (crossfadeActive) 1.25.dp else 1.dp, stripBorderColor, RoundedCornerShape(16.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        !hasVideo -> Wa.DarkMuted
-                        crossfadeActive -> palette.accent
-                        isSpotifyTrack -> Color(0xFF1DB954)
-                        else -> palette.accent
-                    },
-                ),
-        )
-        Spacer(Modifier.width(8.dp))
+        if (hasVideo) {
+            AnimatedEqualizerBars(
+                playing = playing,
+                color = eqColor,
+                barCount = 3,
+                maxHeight = 14.dp,
+                barWidth = 3.dp,
+                barSpacing = 2.dp,
+                crossfading = crossfadeActive,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Wa.DarkMuted),
+            )
+        }
+        Spacer(Modifier.width(9.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = if (hasVideo) songTitle.ifBlank { "Now Playing" } else "Ready for music",
@@ -1343,15 +1430,26 @@ private fun NowPlayingActionStrip(
                 .clip(RoundedCornerShape(12.dp))
                 .background(if (queueCount > 0) palette.container else Wa.DarkCard)
                 .border(1.dp, if (queueCount > 0) palette.border else Wa.DarkLine, RoundedCornerShape(12.dp))
-                .padding(horizontal = 9.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            Text(
-                text = if (queueCount > 0) "Queue · $queueCount" else "Queue",
-                color = if (queueCount > 0) palette.accent else Wa.DarkText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.SansSerif,
-            )
+            if (queueCount > 0) {
+                AnimatedCounterText(
+                    count = queueCount,
+                    prefix = "Queue · ",
+                    color = palette.accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            } else {
+                Text(
+                    text = "Queue",
+                    color = Wa.DarkText,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
         }
         Spacer(Modifier.width(6.dp))
         Box(
@@ -1359,7 +1457,7 @@ private fun NowPlayingActionStrip(
                 .hyperClickable(pressedScale = 0.93f, onClick = onOpenAddSong)
                 .clip(RoundedCornerShape(12.dp))
                 .background(palette.accent)
-                .padding(horizontal = 11.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
             Text(
                 text = "+ Add",
@@ -1377,37 +1475,66 @@ private fun PlayerStatusBanner(
     hasVideo: Boolean,
     progress: PlayerProgressState,
     playerStatus: String,
+    palette: AmbientPalette = AmbientPalette.Default,
     onRetry: () -> Unit,
+    onOpenYoutubeSignIn: () -> Unit,
 ) {
     if (!hasVideo || playerStatus.isBlank()) return
     val infoOnly = playerStatus.contains("load ho rahi", ignoreCase = true) ||
         playerStatus.contains("reconnect ho rahi", ignoreCase = true) ||
         playerStatus.contains("retry ho rahi", ignoreCase = true)
     if (infoOnly && progress.duration > 0.0) return
+    val isBlockMsg = playerStatus.contains("block", ignoreCase = true) ||
+        playerStatus.contains("sign-in", ignoreCase = true)
+    val bannerBg = if (infoOnly) palette.surfaceMid.copy(alpha = 0.72f) else Color(0xFF281219)
+    val bannerBorder = if (infoOnly) palette.border else Wa.Red.copy(alpha = 0.45f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bannerBg)
+            .border(1.dp, bannerBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = playerStatus,
-            color = if (infoOnly) Wa.DarkMuted else Wa.Red,
-            fontSize = 11.sp,
+            color = if (infoOnly) Wa.DarkMuted else Color(0xFFFFB0BE),
+            fontSize = 11.5.sp,
             lineHeight = 15.sp,
             fontFamily = FontFamily.SansSerif,
             modifier = Modifier.weight(1f),
         )
         if (!infoOnly) {
-            Spacer(Modifier.width(8.dp))
+            if (isBlockMsg) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF20303C))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(9.dp))
+                        .clickable(onClick = onOpenYoutubeSignIn)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Sign-In",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Wa.Green)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.accent)
                     .clickable(onClick = onRetry)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Text("Retry", color = Wa.DarkBg, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
+                Text("Retry", color = Color(0xFF06130F), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
             }
         }
     }
@@ -1429,21 +1556,22 @@ private fun ReactionsBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .height(38.dp)
                     .hyperClickable(pressedScale = 0.90f, haptic = true) {
                         onReact(emoji)
                     }
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(palette.surfaceMid.copy(alpha = 0.70f))
-                    .border(1.dp, palette.border, RoundedCornerShape(16.dp)),
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.surfaceMid.copy(alpha = 0.75f))
+                    .border(1.dp, palette.border, RoundedCornerShape(18.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = emoji, fontSize = 16.sp)
+                Text(text = emoji, fontSize = 17.sp)
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RoomChatSection(
     messages: List<ChatMsg>,
@@ -1500,7 +1628,16 @@ private fun RoomChatSection(
                 key = { it.id },
                 contentType = { if (it.name == "System") "system" else "chat" },
             ) { msg ->
-                ChatMessageRow(msg = msg)
+                ChatMessageRow(
+                    msg = msg,
+                    accentColor = palette.accent,
+                    modifier = Modifier.animateItemPlacement(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ),
+                )
             }
         }
 
@@ -1545,6 +1682,7 @@ private fun RoomChatSection(
                     voiceStatus = voiceStatus,
                     voiceMuted = voiceMuted,
                     remoteSpeaking = remoteSpeaking,
+                    remoteAudioLevel = remoteAudioLevel,
                     palette = palette,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1608,23 +1746,30 @@ private fun VoiceMicButton(
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
     remoteSpeaking: Boolean,
+    remoteAudioLevel: Float,
     palette: AmbientPalette,
     onClick: () -> Unit,
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(720),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "micPulseAlpha",
-    )
-
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     val isConnectingOrWaiting = voiceEnabled && !isLive && voiceStatus != VoiceStatus.ERROR
     val isError = voiceStatus == VoiceStatus.ERROR
+
+    val pulseAlpha = if (isLive && remoteSpeaking || isConnectingOrWaiting) {
+        val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+        val a by pulseTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(720),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "micPulseAlpha",
+        )
+        a
+    } else {
+        1.0f
+    }
+
     val bgColor = when {
         voiceEnabled && voiceMuted -> Color(0xFF3E1822)
         isError -> Color(0xFF3E1822)
@@ -1649,20 +1794,34 @@ private fun VoiceMicButton(
     }
 
     Box(
-        modifier = Modifier
-            .size(42.dp)
-            .hyperClickable(pressedScale = 0.90f, haptic = false, onClick = onClick)
-            .shadow(if (isLive) 6.dp else 1.dp, CircleShape)
-            .clip(CircleShape)
-            .background(bgColor)
-            .border(if (isLive && remoteSpeaking) 2.dp else 1.5.dp, borderColor, CircleShape),
+        modifier = Modifier.size(46.dp),
         contentAlignment = Alignment.Center,
     ) {
-        MicVectorIcon(
-            color = iconColor,
-            muted = voiceEnabled && voiceMuted,
-            modifier = Modifier.size(20.dp),
-        )
+        if (isLive && !voiceMuted) {
+            SonarPulseRings(
+                active = true,
+                speaking = remoteSpeaking,
+                audioLevel = remoteAudioLevel,
+                color = palette.accent,
+                modifier = Modifier.size(56.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .hyperClickable(pressedScale = 0.90f, haptic = false, onClick = onClick)
+                .shadow(if (isLive) 6.dp else 1.dp, CircleShape)
+                .clip(CircleShape)
+                .background(bgColor)
+                .border(if (isLive && remoteSpeaking) 2.dp else 1.5.dp, borderColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            MicVectorIcon(
+                color = iconColor,
+                muted = voiceEnabled && voiceMuted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -1925,7 +2084,96 @@ private fun MicVectorIcon(
 }
 
 @Composable
-private fun ChatMessageRow(msg: ChatMsg) {
+private fun MixerVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.11f).coerceAtLeast(1.8f)
+        val knobR = (w * 0.13f).coerceAtLeast(2.2f)
+        val rows = listOf(
+            0.22f to 0.34f,
+            0.50f to 0.68f,
+            0.78f to 0.42f,
+        )
+        rows.forEach { (yFrac, knobXFrac) ->
+            val y = h * yFrac
+            val kx = w * knobXFrac
+            drawLine(
+                color = color.copy(alpha = 0.55f),
+                start = Offset(w * 0.12f, y),
+                end = Offset(w * 0.88f, y),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = color,
+                radius = knobR,
+                center = Offset(kx, y),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PipVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.105f).coerceAtLeast(1.7f)
+        drawRoundRect(
+            color = color.copy(alpha = 0.90f),
+            topLeft = Offset(w * 0.10f, h * 0.18f),
+            size = Size(w * 0.80f, h * 0.64f),
+            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+            style = Stroke(width = strokeW),
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.48f, h * 0.46f),
+            size = Size(w * 0.34f, h * 0.26f),
+            cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+        )
+    }
+}
+
+@Composable
+private fun ChatMessageRow(
+    msg: ChatMsg,
+    accentColor: Color = Wa.Green,
+    modifier: Modifier = Modifier,
+) {
+    val shouldPopIn = remember(msg.id) {
+        val age = System.currentTimeMillis() - msg.ts
+        age in -5_000L..3_500L
+    }
+    val enterAnim = remember(msg.id) { Animatable(if (shouldPopIn) 0f else 1f) }
+    LaunchedEffect(msg.id) {
+        if (shouldPopIn) {
+            enterAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = 460f,
+                ),
+            )
+        }
+    }
+    val enterProgress = enterAnim.value
+    val rowModifier = modifier.graphicsLayer {
+        alpha = enterProgress.coerceIn(0f, 1f)
+        val inv = 1f - enterProgress
+        translationY = inv * 18f
+        val sc = 0.94f + 0.06f * enterProgress
+        scaleX = sc
+        scaleY = sc
+    }
+
     if (msg.name == "System") {
         val isJoined = msg.text.startsWith("✅")
         val isCancelled = msg.text.startsWith("❌")
@@ -1939,7 +2187,7 @@ private fun ChatMessageRow(msg: ChatMsg) {
             isCancelled -> Color(0xFFFFB4B4)
             else -> Wa.DarkMuted
         }
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
@@ -1959,13 +2207,13 @@ private fun ChatMessageRow(msg: ChatMsg) {
     } else {
         val isMe = msg.mine
         val bubbleShape = RoundedCornerShape(
-            topStart = 14.dp,
-            topEnd = 14.dp,
-            bottomStart = if (isMe) 14.dp else 4.dp,
-            bottomEnd = if (isMe) 4.dp else 14.dp,
+            topStart = 15.dp,
+            topEnd = 15.dp,
+            bottomStart = if (isMe) 15.dp else 4.dp,
+            bottomEnd = if (isMe) 4.dp else 15.dp,
         )
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = rowModifier.fillMaxWidth(),
             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
         ) {
             Box(
@@ -1974,11 +2222,22 @@ private fun ChatMessageRow(msg: ChatMsg) {
                     .shadow(if (isMe) 2.dp else 1.dp, bubbleShape)
                     .clip(bubbleShape)
                     .background(if (isMe) Wa.OutDark else Wa.InDark)
+                    .border(
+                        0.75.dp,
+                        if (isMe) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f),
+                        bubbleShape,
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Column {
                     if (!isMe) {
-                        Text(msg.name, color = Wa.Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.SansSerif)
+                        Text(
+                            msg.name,
+                            color = accentColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.SansSerif,
+                        )
                         Spacer(Modifier.height(2.dp))
                     }
                     Text(msg.text, color = Wa.DarkText, fontSize = 14.sp, lineHeight = 19.sp, fontFamily = FontFamily.SansSerif)
@@ -1989,6 +2248,7 @@ private fun ChatMessageRow(msg: ChatMsg) {
                         fontSize = 10.sp,
                         modifier = Modifier.align(Alignment.End),
                         fontFamily = FontFamily.SansSerif,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
             }

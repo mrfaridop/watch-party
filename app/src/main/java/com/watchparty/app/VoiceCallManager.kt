@@ -290,7 +290,7 @@ class VoiceCallManager(
                             }
                         }
                         mainHandler.post {
-                            if (!voiceEnabled || activeSessionId != sessionId) return@post
+                            if (!voiceEnabled || activeSessionId != sessionId || peerConnection !== pc) return@post
                             val normalized = (peakLevel * 5.0).toFloat().coerceIn(0f, 1f)
                             remoteAudioLevel = normalized
                             val now = SystemClock.elapsedRealtime()
@@ -898,6 +898,7 @@ class VoiceCallManager(
             iceTransportsType = PeerConnection.IceTransportsType.ALL
         }
 
+        var createdPc: PeerConnection? = null
         val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
 
@@ -989,12 +990,17 @@ class VoiceCallManager(
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
             override fun onAddStream(stream: MediaStream?) {
-                stream?.audioTracks?.forEach { track ->
-                    try {
-                        remoteAudioTrack = track
-                        track.setEnabled(true)
-                        track.setVolume(desiredRemoteVoiceVolume())
-                    } catch (_: Throwable) {
+                val tracks = stream?.audioTracks?.toList().orEmpty()
+                if (tracks.isEmpty()) return
+                mainHandler.post {
+                    if (!voiceEnabled || activeSessionId != sessionId || peerConnection !== createdPc) return@post
+                    tracks.forEach { track ->
+                        try {
+                            remoteAudioTrack = track
+                            track.setEnabled(true)
+                            track.setVolume(desiredRemoteVoiceVolume())
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }
@@ -1004,8 +1010,9 @@ class VoiceCallManager(
             override fun onRenegotiationNeeded() {}
 
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
-                val track = receiver?.track() as? AudioTrack
-                if (track != null) {
+                val track = receiver?.track() as? AudioTrack ?: return
+                mainHandler.post {
+                    if (!voiceEnabled || activeSessionId != sessionId || peerConnection !== createdPc) return@post
                     remoteAudioTrack = track
                     try {
                         track.setEnabled(true)
@@ -1016,6 +1023,7 @@ class VoiceCallManager(
             }
         }) ?: return false
 
+        createdPc = pc
         val track = localAudioTrack
         if (track != null) {
             pc.addTrack(track, listOf("wp-voice-stream"))
@@ -1135,6 +1143,7 @@ class VoiceCallManager(
         answererWatchdogJob?.cancel(); answererWatchdogJob = null
         voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
         remoteSpeaking = false
+        remoteAudioLevel = 0f
         remoteAudioTrack = null
         onMusicDuckChanged(1.0f)
         outgoingIceBuffer.clear()

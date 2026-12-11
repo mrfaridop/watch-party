@@ -362,7 +362,10 @@ class AdminControlManager {
         onDone: (String?) -> Unit = {},
     ) {
         val cleanUid = uid.trim()
-        if (firestore == null || auth == null || cleanUid.isBlank()) return
+        if (firestore == null || auth == null || cleanUid.isBlank()) {
+            onDone("Invalid user.")
+            return
+        }
         _state.value = _state.value.copy(actionBusyUid = cleanUid)
 
         scope.launch {
@@ -395,7 +398,10 @@ class AdminControlManager {
         val actor = auth?.currentUser
         val cleanUid = uid.trim()
         val cleanEmail = email.trim().lowercase()
-        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) return
+        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) {
+            onDone("Invalid user.")
+            return
+        }
         if (actor.email?.trim()?.lowercase() != PRIMARY_ADMIN_EMAIL) {
             onDone("Sirf Primary Admin Co-Admin bana sakta hai.")
             return
@@ -440,7 +446,10 @@ class AdminControlManager {
     ) {
         val actor = auth?.currentUser
         val cleanUid = uid.trim()
-        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) return
+        if (firestore == null || auth == null || actor == null || cleanUid.isBlank()) {
+            onDone("Invalid user.")
+            return
+        }
         if (actor.email?.trim()?.lowercase() != PRIMARY_ADMIN_EMAIL) {
             onDone("Sirf Primary Admin Co-Admin hata sakta hai.")
             return

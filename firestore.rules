@@ -157,7 +157,9 @@ service cloud.firestore {
           'roomCode', 'memberEmails', 'videoId', 'playing', 'position',
           'action', 'actionSeq', 'actionBy', 'actionAt', 'queue',
           'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy',
-          'chatClearedAt', 'musicVolume', 'volumeSeq', 'volumeBy', 'createdAt', 'updatedAt'
+          'chatClearedAt', 'musicVolume', 'volumeSeq', 'volumeBy',
+          'crossfadeMode', 'crossfadeSeconds', 'crossfadeSeq', 'crossfadeBy',
+          'createdAt', 'updatedAt'
         ])
         && data.roomCode is string
         && data.roomCode.size() == 12
@@ -188,6 +190,10 @@ service cloud.firestore {
         && (!('musicVolume' in data) || ((data.musicVolume is int || data.musicVolume is float) && data.musicVolume >= 0 && data.musicVolume <= 1))
         && (!('volumeSeq' in data) || (data.volumeSeq is int && data.volumeSeq >= 0))
         && (!('volumeBy' in data) || (data.volumeBy is string && data.volumeBy.size() <= 128))
+        && (!('crossfadeMode' in data) || (data.crossfadeMode is int && data.crossfadeMode >= 0 && data.crossfadeMode <= 2))
+        && (!('crossfadeSeconds' in data) || (data.crossfadeSeconds is int && data.crossfadeSeconds >= 1 && data.crossfadeSeconds <= 15))
+        && (!('crossfadeSeq' in data) || (data.crossfadeSeq is int && data.crossfadeSeq >= 0))
+        && (!('crossfadeBy' in data) || (data.crossfadeBy is string && data.crossfadeBy.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -558,7 +564,11 @@ service cloud.firestore {
           // Action: Clear chat marker
           incoming().diff(existing()).affectedKeys().hasOnly(['chatClearedAt', 'updatedAt']) ||
           // Action: Synced music volume
-          incoming().diff(existing()).affectedKeys().hasOnly(['musicVolume', 'volumeSeq', 'volumeBy', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['musicVolume', 'volumeSeq', 'volumeBy', 'updatedAt']) ||
+          // Action: Synced crossfade settings
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'crossfadeMode', 'crossfadeSeconds', 'crossfadeSeq', 'crossfadeBy', 'updatedAt'
+          ])
         );
 
       allow delete: if false;

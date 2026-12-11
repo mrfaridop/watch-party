@@ -72,6 +72,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _musicVolume = MutableStateFlow(1.0f)
     val musicVolume: StateFlow<Float> = _musicVolume.asStateFlow()
 
+    /** Synced room crossfade settings (mode to seconds) shared between both devices. */
+    private val _roomCrossfade = MutableStateFlow<Pair<Int, Int>?>(null)
+    val roomCrossfade: StateFlow<Pair<Int, Int>?> = _roomCrossfade.asStateFlow()
+
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
@@ -238,6 +242,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _videoHistory.value = emptyList()
         _spotifyVideoIds.value = emptySet()
         _musicVolume.value = 1.0f
+        _roomCrossfade.value = null
         _connection.value = "Connecting…"
 
         val c = RoomClient(
@@ -284,6 +289,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onVoiceSignal = { sig -> voiceSignals.tryEmit(sig) },
             onMusicVolume = { vol -> _musicVolume.value = vol.coerceIn(0f, 1f) },
+            onCrossfade = { mode, sec ->
+                _roomCrossfade.value = CrossfadeMode.coerce(mode) to CrossfadeMode.clampSeconds(sec)
+            },
         )
         client = c
         c.start()
@@ -634,7 +642,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _currentVideoId.value = ""
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
+        _spotifyVideoIds.value = emptySet()
         _musicVolume.value = 1.0f
+        _roomCrossfade.value = null
         _connection.value = "Offline"
     }
 
@@ -1230,6 +1240,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val clamped = volume.coerceIn(0f, 1f)
         _musicVolume.value = clamped
         client?.sendMusicVolume(clamped)
+    }
+
+    fun sendCrossfade(mode: Int, seconds: Int) {
+        val clampedMode = CrossfadeMode.coerce(mode)
+        val clampedSec = CrossfadeMode.clampSeconds(seconds)
+        _roomCrossfade.value = clampedMode to clampedSec
+        client?.sendCrossfade(clampedMode, clampedSec)
     }
 
     fun refresh() {

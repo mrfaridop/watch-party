@@ -2,6 +2,12 @@ package com.watchparty.app
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,12 +61,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 private enum class DeviceFilter(val label: String) {
     ALL("All"),
@@ -106,7 +115,16 @@ fun AdminScreen(
 
     SystemBars(light = false, color = Wa.DarkBg)
 
-    val nowTs = remember(devicesState.lastLoadedAtMs, devicesState.devices) { System.currentTimeMillis() }
+    var nowTs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowTs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(devicesState.lastLoadedAtMs) {
+        nowTs = System.currentTimeMillis()
+    }
     val blockedUids = remember(adminState.blockedUsers) { adminState.blockedUsers.map { it.uid }.toSet() }
     val coAdminUids = remember(adminState.coAdmins) { adminState.coAdmins.map { it.uid }.toSet() }
     val latestBuildCode = maxOf(updateState.currentVersionCode, updateState.latestRelease?.versionCode ?: 0)
@@ -188,125 +206,129 @@ fun AdminScreen(
             }
         }
 
-        // ---- Segmented Navigation Tabs ----
+        // ---- Segmented Navigation Tabs (Sliding capsule indicator) ----
         val tabs = listOf("Overview", "Devices", "Controls", "Updates")
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Wa.DarkHeader)
                 .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            tabs.forEachIndexed { idx, label ->
-                val selected = selectedTab == idx
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) Wa.Green else Wa.DarkCard)
-                        .hyperClickable(onClick = { selectedTab = idx }),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) Color.White else Wa.DarkMuted,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
+            SlidingSegmentedTabs(
+                labels = tabs,
+                selectedIndex = selectedTab,
+                activeBg = Wa.Green,
+                activeBorder = Wa.Green,
+                activeTextColor = Color.White,
+                inactiveTextColor = Wa.DarkMuted,
+                trackBg = Wa.DarkCard,
+                trackBorder = Wa.DarkLine,
+                onSelect = { selectedTab = it },
+                height = 34.dp,
+                cornerRadius = 12.dp,
+                fontSize = 12.sp,
+            )
         }
 
         HorizontalDivider(color = Wa.DarkLine)
 
         // ---- Tab Body ----
-        Column(
+        AnimatedContent(
+            targetState = selectedTab,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (selectedTab) {
-                0 -> AdminOverviewTab(
-                    devices = devicesState.devices,
-                    nowTs = nowTs,
-                    latestBuildCode = latestBuildCode,
-                    blockedCount = adminState.blockedUsers.size,
-                    coAdminCount = adminState.coAdmins.size,
-                    settings = adminState.remoteSettings,
-                )
+                .fillMaxWidth(),
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
+                    fadeOut(tween(120))
+            },
+            label = "adminTabBody",
+        ) { activeAdminTab ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (activeAdminTab) {
+                    0 -> AdminOverviewTab(
+                        devices = devicesState.devices,
+                        nowTs = nowTs,
+                        latestBuildCode = latestBuildCode,
+                        blockedCount = adminState.blockedUsers.size,
+                        coAdminCount = adminState.coAdmins.size,
+                        settings = adminState.remoteSettings,
+                    )
 
-                1 -> AdminDevicesTab(
-                    devicesState = devicesState,
-                    adminState = adminState,
-                    myUid = googleAccount.uid,
-                    nowTs = nowTs,
-                    latestBuildCode = latestBuildCode,
-                    blockedUids = blockedUids,
-                    coAdminUids = coAdminUids,
-                    searchQuery = searchQuery,
-                    onSearchChange = { searchQuery = it },
-                    activeFilter = activeFilter,
-                    onFilterChange = { activeFilter = it },
-                    onBlockClick = { dev ->
-                        blockTarget = dev
-                        blockReasonDraft = "Blocked by Admin"
-                    },
-                    onUnblockClick = { uid ->
-                        vm.unblockUser(uid) { err ->
-                            Toast.makeText(context, err ?: "User unblock ho gaya!", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onMakeCoAdmin = { dev ->
-                        vm.addCoAdmin(dev.uid, dev.email, dev.displayName) { err ->
-                            Toast.makeText(context, err ?: "${dev.displayName} ab Co-Admin hai!", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onRemoveCoAdmin = { uid ->
-                        vm.removeCoAdmin(uid) { err ->
-                            Toast.makeText(context, err ?: "Co-Admin hata diya gaya.", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onDeleteDevice = { installId ->
-                        vm.removeInstalledDevice(installId)
-                    },
-                    onCleanDuplicates = {
-                        vm.cleanDuplicateInstalledDevices()
-                        Toast.makeText(context, "Old duplicate devices clean ho rahe hain…", Toast.LENGTH_SHORT).show()
-                    },
-                )
+                    1 -> AdminDevicesTab(
+                        devicesState = devicesState,
+                        adminState = adminState,
+                        myUid = googleAccount.uid,
+                        nowTs = nowTs,
+                        latestBuildCode = latestBuildCode,
+                        blockedUids = blockedUids,
+                        coAdminUids = coAdminUids,
+                        searchQuery = searchQuery,
+                        onSearchChange = { searchQuery = it },
+                        activeFilter = activeFilter,
+                        onFilterChange = { activeFilter = it },
+                        onBlockClick = { dev ->
+                            blockTarget = dev
+                            blockReasonDraft = "Blocked by Admin"
+                        },
+                        onUnblockClick = { uid ->
+                            vm.unblockUser(uid) { err ->
+                                Toast.makeText(context, err ?: "User unblock ho gaya!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onMakeCoAdmin = { dev ->
+                            vm.addCoAdmin(dev.uid, dev.email, dev.displayName) { err ->
+                                Toast.makeText(context, err ?: "${dev.displayName} ab Co-Admin hai!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onRemoveCoAdmin = { uid ->
+                            vm.removeCoAdmin(uid) { err ->
+                                Toast.makeText(context, err ?: "Co-Admin hata diya gaya.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDeleteDevice = { installId ->
+                            vm.removeInstalledDevice(installId)
+                        },
+                        onCleanDuplicates = {
+                            vm.cleanDuplicateInstalledDevices()
+                            Toast.makeText(context, "Old duplicate devices clean ho rahe hain…", Toast.LENGTH_SHORT).show()
+                        },
+                    )
 
-                2 -> AdminControlsTab(
-                    currentSettings = adminState.remoteSettings,
-                    saving = adminState.savingSettings,
-                    currentBuildCode = updateState.currentVersionCode,
-                    onSave = { draft, regenBroadcast ->
-                        vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
-                            Toast.makeText(
-                                context,
-                                err ?: "Admin controls live save ho gaye!",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                )
+                    2 -> AdminControlsTab(
+                        currentSettings = adminState.remoteSettings,
+                        saving = adminState.savingSettings,
+                        currentBuildCode = updateState.currentVersionCode,
+                        onSave = { draft, regenBroadcast ->
+                            vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
+                                Toast.makeText(
+                                    context,
+                                    err ?: "Admin controls live save ho gaye!",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
 
-                3 -> AdminUpdatesTab(
-                    state = updateState,
-                    onPublish = { code, ver, apkUrl, pageUrl, notes ->
-                        vm.publishAppUpdate(code, ver, apkUrl, pageUrl, notes) { err ->
-                            Toast.makeText(
-                                context,
-                                err ?: "Update v$ver publish ho gaya!",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                )
+                    3 -> AdminUpdatesTab(
+                        state = updateState,
+                        onPublish = { code, ver, apkUrl, pageUrl, notes ->
+                            vm.publishAppUpdate(code, ver, apkUrl, pageUrl, notes) { err ->
+                                Toast.makeText(
+                                    context,
+                                    err ?: "Update v$ver publish ho gaya!",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -425,6 +447,7 @@ private fun AdminOverviewTab(
                             text = "${list.size} (${(ratio * 100).toInt()}%)",
                             color = Wa.DarkMuted,
                             fontSize = 12.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                     LinearProgressIndicator(
@@ -1036,6 +1059,7 @@ private fun AdminStatCard(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
+    val numericValue = value.trim().toIntOrNull()
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
@@ -1044,12 +1068,22 @@ private fun AdminStatCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
-            text = value,
-            color = accent,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold,
-        )
+        if (numericValue != null) {
+            AnimatedCounterText(
+                count = numericValue,
+                color = accent,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        } else {
+            Text(
+                text = value,
+                color = accent,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.ExtraBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+        }
         Text(
             text = label,
             color = Wa.DarkMuted,

@@ -14,6 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lightweight microphone foreground service so Android 14+ (targetSdk 34) never silences
@@ -24,7 +25,10 @@ class VoiceForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "watchparty_voice_call"
         private const val NOTIF_ID = 4102
+        private const val EXTRA_GEN = "gen"
 
+        private val serviceGen = AtomicLong(0L)
+        @Volatile private var activeGen = 0L
         @Volatile private var isForegroundStarted = false
         @Volatile private var stopRequested = false
 
@@ -35,8 +39,12 @@ class VoiceForegroundService : Service() {
             ) {
                 return
             }
+            val gen = serviceGen.incrementAndGet()
+            activeGen = gen
             stopRequested = false
-            val intent = Intent(appCtx, VoiceForegroundService::class.java)
+            val intent = Intent(appCtx, VoiceForegroundService::class.java).apply {
+                putExtra(EXTRA_GEN, gen)
+            }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     appCtx.startForegroundService(intent)
@@ -49,6 +57,7 @@ class VoiceForegroundService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
+            serviceGen.incrementAndGet()
             stopRequested = true
             if (!isForegroundStarted) {
                 return
@@ -63,6 +72,7 @@ class VoiceForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val intentGen = intent?.getLongExtra(EXTRA_GEN, activeGen) ?: activeGen
         ensureChannel()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -96,12 +106,13 @@ class VoiceForegroundService : Service() {
             isForegroundStarted = true
         } catch (_: Throwable) {
             isForegroundStarted = false
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        if (!hasMicPerm || stopRequested) {
-            stopSelf()
+        val isStale = stopRequested || intentGen < serviceGen.get()
+        if (!hasMicPerm || isStale) {
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -125,7 +136,6 @@ class VoiceForegroundService : Service() {
 
     override fun onDestroy() {
         isForegroundStarted = false
-        stopRequested = false
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {

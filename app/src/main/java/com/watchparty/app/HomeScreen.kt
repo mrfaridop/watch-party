@@ -6,10 +6,13 @@ import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,8 +73,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -389,8 +394,14 @@ private fun HomeMiniPlayerBar(
 
     val palette = controller.ambientPalette
     val miniAccent = palette.accent
+    val rawProgress = if (dur > 0.0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
+    val progressFraction by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 320),
+        label = "miniPlayerProgress",
+    )
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -402,106 +413,145 @@ private fun HomeMiniPlayerBar(
                     listOf(palette.surfaceTop, Color(0xFF0E161D)),
                 ),
             )
-            .border(1.dp, miniAccent.copy(alpha = 0.48f), RoundedCornerShape(24.dp))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, miniAccent.copy(alpha = 0.48f), RoundedCornerShape(24.dp)),
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(miniAccent.copy(alpha = 0.20f)),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            StatusDot(online = !paused, size = 10.dp, color = if (!paused) miniAccent else Wa.Amber)
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = headline,
-                color = Wa.DarkText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subline,
-                color = if (unread > 0) miniAccent else Wa.DarkMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (currentVideoId.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(miniAccent.copy(alpha = 0.20f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (currentVideoId.isNotBlank()) {
+                    AnimatedEqualizerBars(
+                        playing = !paused,
+                        color = if (!paused) miniAccent else Wa.Amber,
+                        barCount = 3,
+                        maxHeight = 14.dp,
+                        barWidth = 3.dp,
+                        barSpacing = 2.5.dp,
+                        crossfading = controller.crossfadeActive,
+                    )
+                } else {
+                    StatusDot(online = !paused, size = 10.dp, color = if (!paused) miniAccent else Wa.Amber)
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = headline,
+                    color = Wa.DarkText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subline,
+                    color = if (unread > 0) miniAccent else Wa.DarkMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+            if (currentVideoId.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(miniAccent)
+                        .clickable { controller.togglePlay() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedPlayPauseIcon(
+                        paused = paused,
+                        tint = Wa.DarkBg,
+                        playIconSize = 22.dp,
+                        pauseBarWidth = 3.5.dp,
+                        pauseBarHeight = 14.dp,
+                        pauseBarGap = 3.5.dp,
+                    )
+                }
+            }
+            if (hasNext) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Wa.DarkCard)
+                        .clickable { controller.handleNext() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SkipNextVectorIcon(
+                        color = Wa.DarkText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(miniAccent)
-                    .clickable { controller.togglePlay() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (paused) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play",
-                        tint = Wa.DarkBg,
-                        modifier = Modifier.size(20.dp),
-                    )
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Box(
-                            Modifier
-                                .size(width = 3.5.dp, height = 13.dp)
-                                .clip(RoundedCornerShape(1.5.dp))
-                                .background(Wa.DarkBg),
-                        )
-                        Box(
-                            Modifier
-                                .size(width = 3.5.dp, height = 13.dp)
-                                .clip(RoundedCornerShape(1.5.dp))
-                                .background(Wa.DarkBg),
-                        )
-                    }
-                }
-            }
-        }
-        if (hasNext) {
-            Spacer(Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
                     .background(Wa.DarkCard)
-                    .clickable { controller.handleNext() },
+                    .clickable(onClick = onCloseRoom),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "⏭",
-                    color = Wa.DarkText,
-                    fontSize = 14.sp,
-                    fontFamily = FontFamily.SansSerif,
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Leave room",
+                    tint = Wa.DarkMuted,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
-        Spacer(Modifier.width(6.dp))
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(Wa.DarkCard)
-                .clickable(onClick = onCloseRoom),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = "Leave room",
-                tint = Wa.DarkMuted,
-                modifier = Modifier.size(16.dp),
-            )
+        if (dur > 0.0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(Color.White.copy(alpha = 0.08f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction)
+                        .height(2.5.dp)
+                        .background(miniAccent),
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun SkipNextVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.16f, h * 0.18f)
+            lineTo(w * 0.68f, h * 0.50f)
+            lineTo(w * 0.16f, h * 0.82f)
+            close()
+        }
+        drawPath(path = path, color = color)
+        drawRect(
+            color = color,
+            topLeft = Offset(w * 0.72f, h * 0.20f),
+            size = androidx.compose.ui.geometry.Size(w * 0.14f, h * 0.60f),
+        )
     }
 }
 
@@ -1555,7 +1605,7 @@ private fun GoogleSignedInContent(
                 Spacer(Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .clickable {
                             draftName = effectiveDisplayName
@@ -1567,7 +1617,7 @@ private fun GoogleSignedInContent(
                         imageVector = Icons.Filled.Edit,
                         contentDescription = "Edit name",
                         tint = Wa.Muted,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
@@ -1823,7 +1873,7 @@ private fun FriendPairRow(
         Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(38.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center,
@@ -1832,7 +1882,7 @@ private fun FriendPairRow(
                 Icons.Filled.Close,
                 contentDescription = "Remove friend",
                 tint = Wa.Hint,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
     }

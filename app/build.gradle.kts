@@ -32,8 +32,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 78
-        versionName = "0.3.64"
+        versionCode = 83
+        versionName = "0.3.69"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -47,7 +47,7 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
-        resValue("string", "wp_release_notes", "Added Apple Music-style Crossfade inside Audio Mixer: Automatic smart crossfade, Manual 1s-12s slider, and Off mode powered by a real dual-deck equal-power ExoPlayer crossfade engine synced across both phones.")
+        resValue("string", "wp_release_notes", "Jetpack Compose Motion Suite: sliding segmented tab capsules, live animated music equalizer bars, Play/Pause morph and YouTube-style double-tap seek ripples, smooth chat pop-in and queue reorder animations, rolling odometer counters, crossfade ambient glow and breathing Room aurora, swipe-left-to-remove queue rows, search shimmer skeletons, and sonar pulse rings on the live voice mic.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
