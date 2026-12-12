@@ -1,11 +1,12 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Base64
 import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.gms.google-services")
     id("com.google.firebase.crashlytics")
 }
@@ -93,14 +94,14 @@ run {
 
 android {
     namespace = "com.watchparty.app"
-    compileSdk = 34
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.watchparty.app"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 85
-        versionName = "0.3.71"
+        targetSdk = 35
+        versionCode = 89
+        versionName = "0.3.75"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -116,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Added Firebase Crashlytics and Analytics SDK with automatic crash reporting, readable stack traces, user/room breadcrumbs, and Admin Panel test crash tools.")
+        resValue("string", "wp_release_notes", "Zero-delay crossfade pre-buffering: next queued song automatically pre-downloads & buffers on a silent standby ExoPlayer deck 20 seconds before crossfade/playback starts on both host and friend devices, with automatic cleanup if queue changes.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -165,10 +166,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 
-    buildFeatures { compose = true }
-    composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+    buildFeatures {
+        compose = true
+        resValues = true
+    }
 
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
@@ -176,17 +178,24 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.0")
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
     // Media3 ExoPlayer — native YouTube playback for the Party tab (Option B).
@@ -199,7 +208,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
     // Chromium Cronet native HTTP/3 (QUIC) + Brotli engine for faster YouTube streaming
-    implementation("org.chromium.net:cronet-embedded:119.6045.31")
+    implementation("org.chromium.net:cronet-embedded:143.7445.0")
     // Jetpack DataStore (async crash-safe replacement for SharedPreferences)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
@@ -213,7 +222,7 @@ dependencies {
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
-    // WebRTC peer-to-peer full-duplex voice chat with hardware AEC/NS
-    implementation("io.getstream:stream-webrtc-android:1.3.10")
+    // WebRTC M150 peer-to-peer full-duplex voice chat with hardware/AEC3 + Cloudflare TURN support
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

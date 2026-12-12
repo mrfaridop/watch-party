@@ -1011,8 +1011,8 @@ internal fun QueueBottomSheet(
                         SwipeToRemoveQueueRow(
                             key = vid,
                             onRemove = { onRemoveFromQueue(vid) },
-                            modifier = Modifier.animateItemPlacement(
-                                spring(
+                            modifier = Modifier.animateItem(
+                                placementSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow,
                                 ),

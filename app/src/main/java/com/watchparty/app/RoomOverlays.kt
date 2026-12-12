@@ -1930,8 +1930,8 @@ internal fun QueueStrip(
                 val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
                 Row(
                     modifier = Modifier
-                        .animateItemPlacement(
-                            animationSpec = spring(
+                        .animateItem(
+                            placementSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMediumLow,
                             ),

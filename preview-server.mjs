@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.71';
-const BUILD_NUM = 85;
+const VERSION = '0.3.75';
+const BUILD_NUM = 89;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Added Firebase Crashlytics and Analytics SDK with automatic crash reporting, readable stack traces, user/room breadcrumbs, and Admin Panel test crash tools.';
+const RELEASE_NOTES = 'Zero-delay crossfade pre-buffering: next queued song automatically pre-downloads & buffers on a silent standby ExoPlayer deck 20 seconds before crossfade/playback starts on both host and friend devices, with automatic cleanup if queue changes.';
 
 function fileSizeBytes(filePath) {
   try {

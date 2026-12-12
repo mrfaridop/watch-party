@@ -1,5 +1,8 @@
 package com.watchparty.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -55,6 +58,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class DeviceFilter(val label: String) {
     ALL("All"),
@@ -808,6 +813,11 @@ private fun AdminControlsTab(
     var opusOn by remember(currentSettings) { mutableStateOf(currentSettings.opusPriorityEnabled) }
     var invitesOn by remember(currentSettings) { mutableStateOf(currentSettings.inviteNotificationsEnabled) }
     var maxQueue by remember(currentSettings) { mutableIntStateOf(currentSettings.maxQueueSize.coerceIn(5, 50)) }
+    var turnEndpoint by remember(currentSettings) { mutableStateOf(currentSettings.cloudflareTurnEndpoint) }
+    var testingTurn by remember { mutableStateOf(false) }
+    var turnTestResult by remember { mutableStateOf<CloudflareTurnTestResult?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // ---- 1) Broadcast Banner ----
     AdminPanelCard(title = "Global Broadcast Banner") {
@@ -927,6 +937,109 @@ private fun AdminControlsTab(
         }
     }
 
+    // ---- 5) Voice Engine: WebRTC M150 + Cloudflare TURN (1 TB/mo Free) ----
+    AdminPanelCard(title = "Voice Engine · WebRTC M150 + Cloudflare TURN") {
+        val cfActive = CloudflareTurnProvider.isCloudflareTurnActive()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MiniBadge("WebRTC M150", Wa.Green)
+            MiniBadge(
+                text = if (cfActive) "Cloudflare TURN Live" else "CF STUN + Fallback",
+                color = if (cfActive) Color(0xFF25D366) else Color(0xFFFFB74D),
+            )
+        }
+        Text(
+            text = "India Mumbai/Delhi/Chennai edge relays (1 TB/mo FREE) ke liye apna Cloudflare TURN Worker URL daalein. Khali chhodne par Cloudflare STUN + OpenRelay fallback chalega.",
+            color = Wa.DarkMuted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+        WaTextField(
+            value = turnEndpoint,
+            onValueChange = {
+                turnEndpoint = it.take(256)
+                turnTestResult = null
+            },
+            placeholder = "https://watchparty-turn.yourname.workers.dev",
+            dark = true,
+            modifier = Modifier.fillMaxWidth(),
+            height = 44.dp,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Wa.DarkHeader)
+                    .border(1.dp, Wa.Green.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .hyperClickable(
+                        enabled = !testingTurn,
+                        onClick = {
+                            testingTurn = true
+                            turnTestResult = null
+                            scope.launch {
+                                val res = CloudflareTurnProvider.testEndpoint(turnEndpoint)
+                                turnTestResult = res
+                                testingTurn = false
+                            }
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (testingTurn) "Testing…" else "Test TURN",
+                    color = Wa.Green,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Wa.DarkHeader)
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
+                    .hyperClickable(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "Cloudflare TURN Worker",
+                                    CloudflareTurnProvider.WORKER_JS_TEMPLATE,
+                                ),
+                            )
+                            Toast.makeText(context, "Cloudflare Worker code copied!", Toast.LENGTH_SHORT).show()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Copy Worker Code",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        turnTestResult?.let { res ->
+            Text(
+                text = res.message,
+                color = if (res.ok) Color(0xFF25D366) else Color(0xFFFF6B6B),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
     GradientButton(
         text = if (saving) "Saving Controls…" else "Save All Controls Live",
         enabled = !saving,
@@ -952,6 +1065,7 @@ private fun AdminControlsTab(
                 opusPriorityEnabled = opusOn,
                 inviteNotificationsEnabled = invitesOn,
                 maxQueueSize = maxQueue,
+                cloudflareTurnEndpoint = turnEndpoint.trim(),
             )
             onSave(draft, broadcastChanged)
         },

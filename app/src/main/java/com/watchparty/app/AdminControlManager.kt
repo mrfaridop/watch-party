@@ -30,6 +30,7 @@ data class AdminRemoteSettings(
     val opusPriorityEnabled: Boolean = true,
     val inviteNotificationsEnabled: Boolean = true,
     val maxQueueSize: Int = 50,
+    val cloudflareTurnEndpoint: String = "",
 )
 
 data class BlockedUserInfo(
@@ -78,11 +79,13 @@ class AdminControlManager {
 
     private fun applyRuntimeFlags(settings: AdminRemoteSettings) {
         YoutubeResolver.preferOpusHigh = settings.opusPriorityEnabled
+        CloudflareTurnProvider.updateEndpoint(settings.cloudflareTurnEndpoint)
     }
 
     fun clearSession() {
         _state.value = AdminControlState()
         YoutubeResolver.preferOpusHigh = true
+        CloudflareTurnProvider.updateEndpoint("")
     }
 
     /**
@@ -126,6 +129,7 @@ class AdminControlManager {
                         opusPriorityEnabled = snap.getBoolean("opusPriorityEnabled") ?: true,
                         inviteNotificationsEnabled = snap.getBoolean("inviteNotificationsEnabled") ?: true,
                         maxQueueSize = (snap.getLong("maxQueueSize") ?: 50L).toInt().coerceIn(5, 50),
+                        cloudflareTurnEndpoint = snap.getString("cloudflareTurnEndpoint").orEmpty().trim().take(256),
                     )
                 }
             } catch (ce: CancellationException) {
@@ -250,6 +254,11 @@ class AdminControlManager {
         val cleanMaint = draft.maintenanceMessage.trim().take(300)
         val cleanMinBuild = draft.minSupportedVersionCode.coerceIn(0, 1_000_000)
         val cleanQueue = draft.maxQueueSize.coerceIn(5, 50)
+        val rawTurnUrl = draft.cloudflareTurnEndpoint.trim().take(256)
+        if (rawTurnUrl.isNotEmpty() && !rawTurnUrl.startsWith("https://")) {
+            onDone("Cloudflare TURN URL https:// se start hona chahiye.")
+            return
+        }
         val nextBroadcastId = when {
             !draft.broadcastEnabled -> draft.broadcastId.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
             regenerateBroadcastId || draft.broadcastId.isBlank() ->
@@ -264,6 +273,7 @@ class AdminControlManager {
             maintenanceMessage = cleanMaint,
             minSupportedVersionCode = cleanMinBuild,
             maxQueueSize = cleanQueue,
+            cloudflareTurnEndpoint = rawTurnUrl,
         )
 
         _state.value = _state.value.copy(savingSettings = true, error = null)
@@ -281,6 +291,7 @@ class AdminControlManager {
                     "opusPriorityEnabled" to normalized.opusPriorityEnabled,
                     "inviteNotificationsEnabled" to normalized.inviteNotificationsEnabled,
                     "maxQueueSize" to normalized.maxQueueSize,
+                    "cloudflareTurnEndpoint" to normalized.cloudflareTurnEndpoint,
                     "updatedByUid" to user.uid,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )

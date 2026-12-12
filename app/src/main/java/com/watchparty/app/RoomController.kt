@@ -679,6 +679,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     LaunchedEffect(currentVideoId, videoQueue.firstOrNull()) {
         val nextId = videoQueue.firstOrNull()
+        player.clearStandbyIfNot(nextId)
         if (currentVideoId.isNotBlank() && !nextId.isNullOrBlank()) {
             delay(1_200L)
             player.preloadNext(nextId)
@@ -792,6 +793,28 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         controller.refAt = n
                     }
                     return@readState
+                }
+                // Pre-download & buffer the next queued song on a silent standby deck ~20s before
+                // it starts playing (crossfade lead-in + 20s), on BOTH host and friend devices!
+                val nextQueuedId = vm.videoQueue.value.firstOrNull()
+                if (
+                    !p &&
+                    !controller.showReplay &&
+                    dur > 10.0 &&
+                    t > 1.0 &&
+                    !nextQueuedId.isNullOrBlank() &&
+                    nextQueuedId != currentVideoId
+                ) {
+                    val trackIsSpotifyPre = currentVideoId in vm.spotifyVideoIds.value
+                    val cfSecPre = controller.computeCrossfadeSeconds(trackIsSpotifyPre, isManualSkip = false)
+                    val remainingSecPre = dur - t
+                    val prebufferLeadSec = cfSecPre + 20.0
+                    if (remainingSecPre <= prebufferLeadSec && remainingSecPre > 0.5) {
+                        player.prebufferNext(
+                            videoId = nextQueuedId,
+                            isSpotifyTrack = nextQueuedId in vm.spotifyVideoIds.value,
+                        )
+                    }
                 }
                 // Automatic Apple Music-style crossfade lead-in trigger when a queued track is up next
                 val friendOnline = vm.peers.value.any { it.id != vm.clientId }

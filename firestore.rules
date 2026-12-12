@@ -359,7 +359,7 @@ service cloud.firestore {
           'broadcastEnabled', 'broadcastId', 'broadcastTitle', 'broadcastMessage',
           'maintenanceEnabled', 'maintenanceMessage', 'minSupportedVersionCode',
           'opusPriorityEnabled', 'inviteNotificationsEnabled', 'maxQueueSize',
-          'updatedByUid', 'updatedAt'
+          'cloudflareTurnEndpoint', 'updatedByUid', 'updatedAt'
         ])
         && data.broadcastEnabled is bool
         && data.broadcastId is string
@@ -380,6 +380,17 @@ service cloud.firestore {
         && data.maxQueueSize is int
         && data.maxQueueSize >= 5
         && data.maxQueueSize <= 50
+        && (
+          !('cloudflareTurnEndpoint' in data)
+          || (
+            data.cloudflareTurnEndpoint is string
+            && data.cloudflareTurnEndpoint.size() <= 256
+            && (
+              data.cloudflareTurnEndpoint.size() == 0
+              || (data.cloudflareTurnEndpoint.size() >= 8 && data.cloudflareTurnEndpoint.matches('^https://.*$'))
+            )
+          )
+        )
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.updatedAt is timestamp;
@@ -712,7 +723,7 @@ service cloud.firestore {
               'broadcastEnabled', 'broadcastId', 'broadcastTitle', 'broadcastMessage',
               'maintenanceEnabled', 'maintenanceMessage', 'minSupportedVersionCode',
               'opusPriorityEnabled', 'inviteNotificationsEnabled', 'maxQueueSize',
-              'updatedByUid', 'updatedAt'
+              'cloudflareTurnEndpoint', 'updatedByUid', 'updatedAt'
             ])
           )
         );

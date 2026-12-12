@@ -519,6 +519,12 @@
           "type": "integer",
           "description": "Maximum shared room queue size between 5 and 50."
         },
+        "cloudflareTurnEndpoint": {
+          "type": "string",
+          "description": "Optional HTTPS Cloudflare Worker URL that issues ephemeral Cloudflare Calls TURN iceServers (empty string disables).",
+          "maxLength": 256,
+          "pattern": "^(|https://.*)$"
+        },
         "updatedByUid": {
           "type": "string",
           "minLength": 1,

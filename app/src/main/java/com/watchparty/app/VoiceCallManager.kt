@@ -2,13 +2,18 @@ package com.watchparty.app
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.Executors
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -83,8 +88,13 @@ class VoiceCallManager(
 
     private val appCtx = context.applicationContext
     private val audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val connectivityManager =
+        appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val webrtcDisposeExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "wp-webrtc-dispose").apply { isDaemon = true }
+    }
 
     var voiceEnabled by mutableStateOf(false)
         private set
@@ -108,6 +118,10 @@ class VoiceCallManager(
         private set
     var remoteAudioLevel by mutableStateOf(0f)
         private set
+    var voicePingMs by mutableStateOf<Int?>(null)
+        private set
+    var pausedForExternalCall by mutableStateOf(false)
+        private set
 
     private var factory: PeerConnectionFactory? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
@@ -127,9 +141,19 @@ class VoiceCallManager(
     private var offerTimeoutJob: Job? = null
     private var answererWatchdogJob: Job? = null
     private var voiceLevelMonitorJob: Job? = null
+    private var turnPrepJob: Job? = null
+    private var networkSwitchReconnectJob: Job? = null
+    private var audioDeviceDebounceJob: Job? = null
     private var lastRemoteSpeechAtMs: Long = 0L
+    private var lastPingUiUpdateMs: Long = 0L
     private var offerRetryCount = 0
     private var iceReconnectCount = 0
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastActiveNetworkHandle: Long = -1L
+    private var networkWasLost = false
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var audioModeListener: AudioManager.OnModeChangedListener? = null
 
     private var lastSignalPeerId: String = ""
     private var lastSignalAtElapsedMs: Long = 0L
@@ -138,30 +162,6 @@ class VoiceCallManager(
     private val outgoingIceBuffer = ArrayList<String>()
     private val pendingRemoteIce = HashMap<String, MutableList<IceCandidate>>()
     private val bufferedPreEnableSignals = ArrayList<Pair<Long, VoiceSignal>>()
-
-    // Direct STUN (Google + Cloudflare) + OpenRelay public TURN fallback for 5G/4G symmetric CGNAT.
-    private val iceServers = listOf(
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-        PeerConnection.IceServer.builder("stun:openrelay.metered.ca:80").createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80?transport=tcp")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
-            .setUsername("openrelayproject")
-            .setPassword("openrelayproject")
-            .createIceServer(),
-    )
 
     init {
         AppSettingsStore.init(appCtx)
@@ -213,7 +213,7 @@ class VoiceCallManager(
         if (!voiceEnabled) return false
         selfMuted = !selfMuted
         try {
-            localAudioTrack?.setEnabled(!selfMuted)
+            localAudioTrack?.setEnabled(!selfMuted && !pausedForExternalCall)
         } catch (_: Throwable) {
         }
         return selfMuted
@@ -266,17 +266,30 @@ class VoiceCallManager(
         onMusicDuckChanged(factor)
     }
 
+    private fun formatConnectedStatus(): String {
+        val ping = voicePingMs
+        return if (ping != null && ping in 1..2000) {
+            "Voice Live · $remoteVoiceName · ${ping}ms"
+        } else {
+            "Voice Live · $remoteVoiceName"
+        }
+    }
+
     private fun startVoiceLevelMonitor(pc: PeerConnection, sessionId: String) {
         voiceLevelMonitorJob?.cancel()
         lastRemoteSpeechAtMs = 0L
+        lastPingUiUpdateMs = 0L
         remoteSpeaking = false
         remoteAudioLevel = 0f
+        voicePingMs = null
         updateMusicDuckState()
         voiceLevelMonitorJob = scope.launch {
             while (voiceEnabled && activeSessionId == sessionId && peerConnection === pc) {
                 try {
                     pc.getStats { report ->
                         var peakLevel = 0.0
+                        var measuredRttMs: Int? = null
+                        var rttFromNominated = false
                         for (stat in report.statsMap.values) {
                             val t = stat.type
                             if (t == "inbound-rtp" || t == "track" || t == "media-source") {
@@ -287,6 +300,20 @@ class VoiceCallManager(
                                     val lvl = (stat.members["audioLevel"] as? Number)?.toDouble() ?: 0.0
                                     if (lvl > peakLevel) peakLevel = lvl
                                 }
+                            } else if (t == "candidate-pair") {
+                                val state = stat.members["state"]?.toString()
+                                val nominated = stat.members["nominated"] == true
+                                val writable = stat.members["writable"] == true
+                                if (state == "succeeded" && (nominated || writable)) {
+                                    val rttSec = (stat.members["currentRoundTripTime"] as? Number)?.toDouble()
+                                    if (rttSec != null && rttSec > 0.0 && rttSec < 5.0) {
+                                        val ms = (rttSec * 1000.0).toInt().coerceIn(1, 2000)
+                                        if (measuredRttMs == null || (nominated && !rttFromNominated)) {
+                                            measuredRttMs = ms
+                                            rttFromNominated = nominated
+                                        }
+                                    }
+                                }
                             }
                         }
                         mainHandler.post {
@@ -294,6 +321,15 @@ class VoiceCallManager(
                             val normalized = (peakLevel * 5.0).toFloat().coerceIn(0f, 1f)
                             remoteAudioLevel = normalized
                             val now = SystemClock.elapsedRealtime()
+                            if (measuredRttMs != null &&
+                                (voicePingMs == null || (now - lastPingUiUpdateMs) >= 1_200L)
+                            ) {
+                                voicePingMs = measuredRttMs
+                                lastPingUiUpdateMs = now
+                                if (voiceStatus == VoiceStatus.CONNECTED && !pausedForExternalCall) {
+                                    statusMessage = formatConnectedStatus()
+                                }
+                            }
                             if (peakLevel >= 0.012) {
                                 lastRemoteSpeechAtMs = now
                                 if (!remoteSpeaking) {
@@ -316,7 +352,8 @@ class VoiceCallManager(
     private fun tuneOpusSdp(rawSdp: String): String {
         val opusPayload = Regex("a=rtpmap:(\\d+) opus/48000", RegexOption.IGNORE_CASE)
             .find(rawSdp)?.groupValues?.getOrNull(1) ?: return rawSdp
-        val desiredParams = "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000"
+        val desiredParams =
+            "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;ptime=20;minptime=10"
         val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(rawSdp)
         return if (fmtpMatch != null) {
             val existing = fmtpMatch.groupValues[1].trim().trimEnd(';')
@@ -327,7 +364,10 @@ class VoiceCallManager(
                         !it.startsWith("maxaveragebitrate=") &&
                         !it.startsWith("usedtx=") &&
                         !it.startsWith("useinbandfec=") &&
-                        !it.startsWith("maxplaybackrate=")
+                        !it.startsWith("maxplaybackrate=") &&
+                        !it.startsWith("sprop-maxcapturerate=") &&
+                        !it.startsWith("ptime=") &&
+                        !it.startsWith("minptime=")
                 }
                 .joinToString(";")
             val replacement = if (filtered.isNotBlank()) {
@@ -347,6 +387,9 @@ class VoiceCallManager(
         if (voiceEnabled) {
             offerRetryCount = 0
             iceReconnectCount = 0
+            if (voiceStatus == VoiceStatus.ERROR) {
+                CloudflareTurnProvider.invalidateCache()
+            }
             closePeerConnectionOnly()
             onSendVoiceActive(true, true)
             val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
@@ -404,7 +447,7 @@ class VoiceCallManager(
 
             offerRetryCount = 0
             iceReconnectCount = 0
-            if (peerConnection != null || answererWatchdogJob?.isActive == true) {
+            if (peerConnection != null || answererWatchdogJob?.isActive == true || turnPrepJob?.isActive == true) {
                 closePeerConnectionOnly()
             }
             voiceStatus = VoiceStatus.WAITING_FRIEND
@@ -417,7 +460,7 @@ class VoiceCallManager(
         }
 
         if (activeTargetClientId == remoteOnVoice.id &&
-            (peerConnection != null || answererWatchdogJob?.isActive == true)
+            (peerConnection != null || answererWatchdogJob?.isActive == true || turnPrepJob?.isActive == true)
         ) {
             return
         }
@@ -468,15 +511,18 @@ class VoiceCallManager(
 
         voiceEnabled = true
         selfMuted = false
+        pausedForExternalCall = isExternalPhoneCallActive()
         offerRetryCount = 0
         iceReconnectCount = 0
         try {
-            localAudioTrack?.setEnabled(true)
+            localAudioTrack?.setEnabled(!pausedForExternalCall)
         } catch (_: Throwable) {
         }
         VoiceForegroundService.start(appCtx)
         onVoiceCallModeChanged(true)
         configureAudioForVoiceCall(true)
+        startSystemCallbacks()
+        CloudflareTurnProvider.prefetchAsync()
         onSendVoiceActive(true, false)
 
         val now = System.currentTimeMillis()
@@ -505,10 +551,13 @@ class VoiceCallManager(
     private fun stopVoiceMode() {
         voiceEnabled = false
         selfMuted = false
+        pausedForExternalCall = false
         offerRetryCount = 0
         iceReconnectCount = 0
         voiceStatus = VoiceStatus.OFF
         statusMessage = ""
+        voicePingMs = null
+        stopSystemCallbacks()
         confirmedRemoteVoicePeers.clear()
         bufferedPreEnableSignals.clear()
         closePeerConnectionOnly()
@@ -518,6 +567,209 @@ class VoiceCallManager(
         onClearSignals()
         configureAudioForVoiceCall(false)
         onVoiceCallModeChanged(false)
+    }
+
+    private fun startSystemCallbacks() {
+        stopSystemCallbacks()
+
+        // 1. Instant Wi-Fi <-> 5G network switch recovery
+        val cm = connectivityManager
+        if (cm != null) {
+            lastActiveNetworkHandle = -1L
+            networkWasLost = false
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val handle = network.networkHandle
+                    mainHandler.post {
+                        if (!voiceEnabled) return@post
+                        val prev = lastActiveNetworkHandle
+                        lastActiveNetworkHandle = handle
+                        val switched = (prev != -1L && prev != handle) || networkWasLost
+                        networkWasLost = false
+                        if (switched) {
+                            handleNetworkSwitchRecovery()
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val handle = network.networkHandle
+                    mainHandler.post {
+                        if (!voiceEnabled) return@post
+                        if (lastActiveNetworkHandle == handle) {
+                            networkWasLost = true
+                        }
+                    }
+                }
+            }
+            try {
+                cm.registerDefaultNetworkCallback(cb)
+                networkCallback = cb
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 2. Mid-call Bluetooth earbuds / wired earphone hot-swap audio routing refresh
+        val devCb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                if (addedDevices.isNullOrEmpty() || !addedDevices.any(::isVoiceRelevantAudioDevice)) return
+                scheduleAudioRoutingRefresh()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                if (removedDevices.isNullOrEmpty() || !removedDevices.any(::isVoiceRelevantAudioDevice)) return
+                scheduleAudioRoutingRefresh()
+            }
+        }
+        try {
+            audioManager.registerAudioDeviceCallback(devCb, mainHandler)
+            audioDeviceCallback = devCb
+        } catch (_: Throwable) {
+        }
+
+        // 3. Pause Watch Party mic cleanly during incoming SIM / WhatsApp phone calls (API 31+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val modeListener = AudioManager.OnModeChangedListener { mode ->
+                mainHandler.post {
+                    if (!voiceEnabled) return@post
+                    val externalCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+                    if (externalCall && !pausedForExternalCall) {
+                        pausedForExternalCall = true
+                        try {
+                            localAudioTrack?.setEnabled(false)
+                        } catch (_: Throwable) {
+                        }
+                        if (voiceStatus == VoiceStatus.CONNECTED) {
+                            statusMessage = "Phone call · Mic paused"
+                        }
+                    } else if (!externalCall && mode == AudioManager.MODE_NORMAL && pausedForExternalCall) {
+                        pausedForExternalCall = false
+                        try {
+                            localAudioTrack?.setEnabled(!selfMuted)
+                        } catch (_: Throwable) {
+                        }
+                        configureAudioForVoiceCall(true)
+                        applyRemoteVoiceGain()
+                        if (voiceStatus == VoiceStatus.CONNECTED) {
+                            statusMessage = formatConnectedStatus()
+                        }
+                    }
+                }
+            }
+            try {
+                audioManager.addOnModeChangedListener(appCtx.mainExecutor, modeListener)
+                audioModeListener = modeListener
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun stopSystemCallbacks() {
+        networkSwitchReconnectJob?.cancel(); networkSwitchReconnectJob = null
+        audioDeviceDebounceJob?.cancel(); audioDeviceDebounceJob = null
+
+        val netCb = networkCallback
+        networkCallback = null
+        if (netCb != null) {
+            try {
+                connectivityManager?.unregisterNetworkCallback(netCb)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val devCb = audioDeviceCallback
+        audioDeviceCallback = null
+        if (devCb != null) {
+            try {
+                audioManager.unregisterAudioDeviceCallback(devCb)
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val modeListener = audioModeListener
+            audioModeListener = null
+            if (modeListener != null) {
+                try {
+                    audioManager.removeOnModeChangedListener(modeListener)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun isVoiceRelevantAudioDevice(info: AudioDeviceInfo): Boolean {
+        return when (info.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE -> true
+            else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        }
+    }
+
+    private fun scheduleAudioRoutingRefresh() {
+        audioDeviceDebounceJob?.cancel()
+        audioDeviceDebounceJob = scope.launch {
+            delay(250L)
+            if (voiceEnabled && !pausedForExternalCall) {
+                refreshAudioRouting()
+            }
+        }
+    }
+
+    private fun handleNetworkSwitchRecovery() {
+        networkSwitchReconnectJob?.cancel()
+        networkSwitchReconnectJob = scope.launch {
+            delay(600L)
+            if (!voiceEnabled) return@launch
+            val remote = latestPeers.firstOrNull { it.id != myClientId && it.voiceActive }
+                ?: latestPeers.firstOrNull { it.id == activeTargetClientId }
+                ?: return@launch
+
+            val iceState = peerConnection?.iceConnectionState()
+            val needsRecovery = voiceStatus == VoiceStatus.ERROR ||
+                peerConnection == null ||
+                iceState == PeerConnection.IceConnectionState.DISCONNECTED ||
+                iceState == PeerConnection.IceConnectionState.FAILED ||
+                iceState == PeerConnection.IceConnectionState.CHECKING ||
+                iceState == PeerConnection.IceConnectionState.NEW
+            if (!needsRecovery) return@launch
+
+            if (voiceStatus == VoiceStatus.ERROR) {
+                CloudflareTurnProvider.invalidateCache()
+            } else {
+                CloudflareTurnProvider.prefetchAsync()
+            }
+            offerRetryCount = 0
+            iceReconnectCount = 0
+
+            val isPrimaryCaller = myClientId < remote.id
+            if (isPrimaryCaller || voiceStatus == VoiceStatus.ERROR) {
+                closePeerConnectionOnly()
+                sendOfferTo(remote)
+            } else {
+                // Give primary caller a brief head-start on network switch to avoid glare, then take over.
+                delay(1_200L)
+                if (!voiceEnabled || voiceStatus == VoiceStatus.CONNECTED) return@launch
+                val freshRemote = latestPeers.firstOrNull { it.id == remote.id && it.voiceActive } ?: remote
+                closePeerConnectionOnly()
+                sendOfferTo(freshRemote)
+            }
+        }
+    }
+
+    private fun isExternalPhoneCallActive(): Boolean {
+        return try {
+            val mode = audioManager.mode
+            mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun ensureFactoryAndLocalAudio() {
@@ -551,6 +803,10 @@ class VoiceCallManager(
                 .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
                     override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
                         Log.w(TAG, "AudioRecord init error: $errorMessage")
+                        CrashReporter.recordNonFatal(
+                            "VoiceAudio",
+                            IllegalStateException("AudioRecord init error: $errorMessage"),
+                        )
                     }
 
                     override fun onWebRtcAudioRecordStartError(
@@ -558,15 +814,27 @@ class VoiceCallManager(
                         errorMessage: String?,
                     ) {
                         Log.w(TAG, "AudioRecord start error ($errorCode): $errorMessage")
+                        CrashReporter.recordNonFatal(
+                            "VoiceAudio",
+                            IllegalStateException("AudioRecord start error ($errorCode): $errorMessage"),
+                        )
                     }
 
                     override fun onWebRtcAudioRecordError(errorMessage: String?) {
                         Log.w(TAG, "AudioRecord error: $errorMessage")
+                        CrashReporter.recordNonFatal(
+                            "VoiceAudio",
+                            IllegalStateException("AudioRecord error: $errorMessage"),
+                        )
                     }
                 })
                 .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
                     override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
                         Log.w(TAG, "AudioTrack init error: $errorMessage")
+                        CrashReporter.recordNonFatal(
+                            "VoiceAudio",
+                            IllegalStateException("AudioTrack init error: $errorMessage"),
+                        )
                     }
 
                     override fun onWebRtcAudioTrackStartError(
@@ -574,10 +842,18 @@ class VoiceCallManager(
                         errorMessage: String?,
                     ) {
                         Log.w(TAG, "AudioTrack start error ($errorCode): $errorMessage")
+                        CrashReporter.recordNonFatal(
+                            "VoiceAudio",
+                            IllegalStateException("AudioTrack start error ($errorCode): $errorMessage"),
+                        )
                     }
 
                     override fun onWebRtcAudioTrackError(errorMessage: String?) {
                         Log.w(TAG, "AudioTrack error: $errorMessage")
+                        CrashReporter.recordNonFatal(
+                            "VoiceAudio",
+                            IllegalStateException("AudioTrack error: $errorMessage"),
+                        )
                     }
                 })
                 .createAudioDeviceModule()
@@ -646,8 +922,32 @@ class VoiceCallManager(
 
     private fun sendOfferTo(remotePeer: Peer) {
         answererWatchdogJob?.cancel(); answererWatchdogJob = null
+        turnPrepJob?.cancel(); turnPrepJob = null
         val sessionId = "v-${System.currentTimeMillis()}-${myClientId.take(6)}"
-        if (!createPeerConnection(remotePeer.id, sessionId)) {
+        if (CloudflareTurnProvider.configuredEndpointUrl.isBlank() ||
+            CloudflareTurnProvider.isCloudflareTurnActive()
+        ) {
+            sendOfferToWithIce(remotePeer, sessionId, CloudflareTurnProvider.getCachedIceServersImmediate())
+            return
+        }
+        voiceStatus = VoiceStatus.CONNECTING
+        statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+        activeTargetClientId = remotePeer.id
+        activeSessionId = sessionId
+        turnPrepJob = scope.launch {
+            val resolvedIce = CloudflareTurnProvider.getIceServersForCall()
+            turnPrepJob = null
+            if (!voiceEnabled || activeSessionId != sessionId) return@launch
+            sendOfferToWithIce(remotePeer, sessionId, resolvedIce)
+        }
+    }
+
+    private fun sendOfferToWithIce(
+        remotePeer: Peer,
+        sessionId: String,
+        iceServers: List<PeerConnection.IceServer>,
+    ) {
+        if (!createPeerConnection(remotePeer.id, sessionId, iceServers)) {
             voiceStatus = VoiceStatus.ERROR
             statusMessage = "Voice connection error"
             return
@@ -731,7 +1031,30 @@ class VoiceCallManager(
         }
 
         answererWatchdogJob?.cancel(); answererWatchdogJob = null
-        if (!createPeerConnection(signal.senderClientId, signal.sessionId)) return
+        turnPrepJob?.cancel(); turnPrepJob = null
+        if (CloudflareTurnProvider.configuredEndpointUrl.isBlank() ||
+            CloudflareTurnProvider.isCloudflareTurnActive()
+        ) {
+            handleOfferWithIce(signal, CloudflareTurnProvider.getCachedIceServersImmediate())
+            return
+        }
+        voiceStatus = VoiceStatus.CONNECTING
+        statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+        activeTargetClientId = signal.senderClientId
+        activeSessionId = signal.sessionId
+        turnPrepJob = scope.launch {
+            val resolvedIce = CloudflareTurnProvider.getIceServersForCall()
+            turnPrepJob = null
+            if (!voiceEnabled || activeSessionId != signal.sessionId) return@launch
+            handleOfferWithIce(signal, resolvedIce)
+        }
+    }
+
+    private fun handleOfferWithIce(
+        signal: VoiceSignal,
+        iceServers: List<PeerConnection.IceServer>,
+    ) {
+        if (!createPeerConnection(signal.senderClientId, signal.sessionId, iceServers)) return
         val pc = peerConnection ?: return
         val expectedSession = signal.sessionId
         voiceStatus = VoiceStatus.CONNECTING
@@ -880,7 +1203,11 @@ class VoiceCallManager(
         }
     }
 
-    private fun createPeerConnection(targetClientId: String, sessionId: String): Boolean {
+    private fun createPeerConnection(
+        targetClientId: String,
+        sessionId: String,
+        iceServers: List<PeerConnection.IceServer>,
+    ): Boolean {
         closePeerConnectionOnly(preserveRemoteIceForSession = sessionId)
         val pcf = factory ?: return false
 
@@ -894,7 +1221,7 @@ class VoiceCallManager(
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceTransportsType = PeerConnection.IceTransportsType.ALL
         }
 
@@ -915,7 +1242,11 @@ class VoiceCallManager(
                             offerRetryCount = 0
                             iceReconnectCount = 0
                             voiceStatus = VoiceStatus.CONNECTED
-                            statusMessage = "Voice Live · $remoteVoiceName"
+                            statusMessage = if (pausedForExternalCall) {
+                                "Phone call · Mic paused"
+                            } else {
+                                formatConnectedStatus()
+                            }
                             applyRemoteVoiceGain()
                             val activePc = peerConnection
                             if (activePc != null) {
@@ -933,6 +1264,7 @@ class VoiceCallManager(
                             voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
                             remoteSpeaking = false
                             remoteAudioLevel = 0f
+                            voicePingMs = null
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
                             updateMusicDuckState()
@@ -942,6 +1274,7 @@ class VoiceCallManager(
                             voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
                             remoteSpeaking = false
                             remoteAudioLevel = 0f
+                            voicePingMs = null
                             voiceStatus = VoiceStatus.CONNECTING
                             statusMessage = "Voice reconnect ho raha hai…"
                             updateMusicDuckState()
@@ -951,6 +1284,7 @@ class VoiceCallManager(
                             voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
                             remoteSpeaking = false
                             remoteAudioLevel = 0f
+                            voicePingMs = null
                             if (voiceEnabled && activeSessionId == sessionId) {
                                 voiceStatus = VoiceStatus.WAITING_FRIEND
                             }
@@ -981,7 +1315,7 @@ class VoiceCallManager(
                         flushOutgoingIce(targetClientId, sessionId)
                     } else if (iceFlushJob?.isActive != true) {
                         iceFlushJob = scope.launch {
-                            delay(250L)
+                            delay(90L)
                             flushOutgoingIce(targetClientId, sessionId)
                         }
                     }
@@ -1076,6 +1410,10 @@ class VoiceCallManager(
             return
         }
         val attempt = ++iceReconnectCount
+        if (attempt >= 2) {
+            // Force fresh ephemeral Cloudflare TURN credentials after repeated ICE failures.
+            CloudflareTurnProvider.invalidateCache()
+        }
         val isPrimaryCaller = myClientId < targetClientId
         val baseBackoffMs = when {
             immediate && attempt == 1 -> 1_200L
@@ -1116,6 +1454,8 @@ class VoiceCallManager(
 
     private fun configureAudioForVoiceCall(active: Boolean) {
         try {
+            // Never hijack an active SIM or WhatsApp phone call.
+            if (isExternalPhoneCallActive()) return
             // Stay in MODE_NORMAL so Android keeps stereo speakers / Bluetooth A2DP
             // in original Hi-Fi music quality rather than switching to mono call audio.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1136,6 +1476,7 @@ class VoiceCallManager(
     }
 
     private fun closePeerConnectionOnly(preserveRemoteIceForSession: String? = null) {
+        turnPrepJob?.cancel(); turnPrepJob = null
         iceReconnectJob?.cancel(); iceReconnectJob = null
         iceCheckingTimeoutJob?.cancel(); iceCheckingTimeoutJob = null
         iceFlushJob?.cancel(); iceFlushJob = null
@@ -1144,6 +1485,7 @@ class VoiceCallManager(
         voiceLevelMonitorJob?.cancel(); voiceLevelMonitorJob = null
         remoteSpeaking = false
         remoteAudioLevel = 0f
+        voicePingMs = null
         remoteAudioTrack = null
         onMusicDuckChanged(1.0f)
         outgoingIceBuffer.clear()
@@ -1160,45 +1502,74 @@ class VoiceCallManager(
         localSdpSent = false
         activeTargetClientId = ""
         activeSessionId = ""
-        try {
-            peerConnection?.close()
-            peerConnection?.dispose()
-        } catch (_: Throwable) {
-        }
+        val oldPc = peerConnection
         peerConnection = null
+        if (oldPc != null) {
+            try {
+                webrtcDisposeExecutor.execute {
+                    try {
+                        oldPc.close()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        oldPc.dispose()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun releaseLocalAudioOnly() {
-        try {
-            localAudioTrack?.dispose()
-        } catch (_: Throwable) {
-        }
+        val oldTrack = localAudioTrack
         localAudioTrack = null
-        try {
-            audioSource?.dispose()
-        } catch (_: Throwable) {
-        }
+        val oldSource = audioSource
         audioSource = null
+        if (oldTrack != null || oldSource != null) {
+            try {
+                webrtcDisposeExecutor.execute {
+                    try {
+                        oldTrack?.dispose()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        oldSource?.dispose()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun destroy() {
         if (voiceEnabled) {
             stopVoiceMode()
         } else {
+            stopSystemCallbacks()
             closePeerConnectionOnly()
             releaseLocalAudioOnly()
             configureAudioForVoiceCall(false)
         }
-        try {
-            factory?.dispose()
-        } catch (_: Throwable) {
-        }
+        val oldFactory = factory
         factory = null
+        val oldAdm = audioDeviceModule
+        audioDeviceModule = null
         try {
-            audioDeviceModule?.release()
+            webrtcDisposeExecutor.execute {
+                try {
+                    oldFactory?.dispose()
+                } catch (_: Throwable) {
+                }
+                try {
+                    oldAdm?.release()
+                } catch (_: Throwable) {
+                }
+            }
+            webrtcDisposeExecutor.shutdown()
         } catch (_: Throwable) {
         }
-        audioDeviceModule = null
         mainHandler.removeCallbacksAndMessages(null)
         scope.cancel()
     }

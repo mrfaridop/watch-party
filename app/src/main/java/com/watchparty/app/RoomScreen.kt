@@ -1631,8 +1631,8 @@ private fun RoomChatSection(
                 ChatMessageRow(
                     msg = msg,
                     accentColor = palette.accent,
-                    modifier = Modifier.animateItemPlacement(
-                        animationSpec = spring(
+                    modifier = Modifier.animateItem(
+                        placementSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMediumLow,
                         ),

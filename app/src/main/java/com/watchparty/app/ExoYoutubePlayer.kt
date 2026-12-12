@@ -264,6 +264,49 @@ class ExoYoutubePlayer(context: Context) {
     private var crossfadeRampJob: kotlinx.coroutines.Job? = null
     private var crossfadeTimeoutJob: kotlinx.coroutines.Job? = null
 
+    // Pre-buffered standby deck (prepared ~20s before next song plays for 0ms crossfade start)
+    private data class StandbyMediaInfo(
+        val source: MediaSource,
+        val audioUrl: String?,
+        val audioKbps: Int,
+        val audioCodec: String,
+    )
+
+    private data class PromotedStandbyDeck(
+        val videoId: String,
+        val trackSelector: DefaultTrackSelector?,
+        val player: ExoPlayer,
+        val streams: YoutubeResolver.Streams,
+        val sourceName: String,
+        val heightsDesc: List<Int>,
+        val selectedHeight: Int,
+        val activeLiveHeight: Int,
+        val audioPreset: Int,
+        val audioKbps: Int,
+        val audioCodec: String,
+        val audioUrl: String?,
+        val isSpotify: Boolean,
+        val isReady: Boolean,
+    )
+
+    private var standbyTrackSelector: DefaultTrackSelector? = null
+    private var standbyPlayer: ExoPlayer? = null
+    private var standbyListener: Player.Listener? = null
+    @Volatile private var standbyVideoId: String = ""
+    @Volatile private var standbyStreams: YoutubeResolver.Streams? = null
+    @Volatile private var standbySourceName: String = ""
+    @Volatile private var standbyReady: Boolean = false
+    @Volatile private var standbyHeightsDesc: List<Int> = emptyList()
+    @Volatile private var standbySelectedHeight: Int = 0
+    @Volatile private var standbyActiveHeight: Int = 0
+    @Volatile private var standbyAudioPreset: Int = 0
+    @Volatile private var standbyAudioKbps: Int = 0
+    @Volatile private var standbyAudioCodec: String = ""
+    @Volatile private var standbyAudioUrl: String? = null
+    @Volatile private var standbyIsSpotify: Boolean = false
+    @Volatile private var standbyGen: Long = 0L
+    private var standbyJob: kotlinx.coroutines.Job? = null
+
     private val root = FrameLayout(uiCtx)
 
     private val playerView: PlayerView? = try {
@@ -300,7 +343,7 @@ class ExoYoutubePlayer(context: Context) {
         null
     }
 
-    private fun createDeck(): Pair<DefaultTrackSelector?, ExoPlayer?> {
+    private fun createDeck(isStandby: Boolean = false): Pair<DefaultTrackSelector?, ExoPlayer?> {
         val ts = try {
             DefaultTrackSelector(appCtx).apply {
                 parameters = buildUponParameters()
@@ -318,7 +361,7 @@ class ExoYoutubePlayer(context: Context) {
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,
-                    /* maxBufferMs = */ 45_000,
+                    /* maxBufferMs = */ if (isStandby) 30_000 else 45_000,
                     /* bufferForPlaybackMs = */ 1_000,
                     /* bufferForPlaybackAfterRebufferMs = */ 2_000,
                 )
@@ -333,12 +376,12 @@ class ExoYoutubePlayer(context: Context) {
                             .setUsage(C.USAGE_MEDIA)
                             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                             .build(),
-                        !voiceCallActive,
+                        if (isStandby) false else !voiceCallActive,
                     )
                 } catch (_: Throwable) {
                 }
                 try {
-                    setHandleAudioBecomingNoisy(true)
+                    setHandleAudioBecomingNoisy(!isStandby)
                 } catch (_: Throwable) {
                 }
                 try {
@@ -346,6 +389,10 @@ class ExoYoutubePlayer(context: Context) {
                 } catch (_: Throwable) {
                 }
                 repeatMode = Player.REPEAT_MODE_OFF
+                if (isStandby) {
+                    volume = 0f
+                    playWhenReady = false
+                }
             }
         } catch (_: Throwable) {
             null
@@ -1084,11 +1131,44 @@ class ExoYoutubePlayer(context: Context) {
         if (videoId.isBlank()) return
         if (videoId == currentVideoId && (mediaReady || resolving)) return
         cancelCrossfade(snapToFull = true)
+        val promoted = detachStandbyForPromotion(videoId)
+        if (promoted != null) {
+            val oldMain = player
+            val oldListener = mainPlayerListener
+            mainPlayerListener = null
+            if (oldMain != null) {
+                try {
+                    if (oldListener != null) oldMain.removeListener(oldListener)
+                } catch (_: Throwable) {
+                }
+                try {
+                    if (playerView?.player === oldMain) playerView.player = null
+                } catch (_: Throwable) {
+                }
+                try {
+                    oldMain.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    oldMain.release()
+                } catch (_: Throwable) {
+                }
+            }
+            pendingSurfaceSwap = false
+            crossfadeInGain = 1.0f
+            crossfadeOutGain = 0.0f
+            pendingCrossfadeSec = 0.0
+            applyPromotedDeckAsMain(promoted, autoStartPlay = false)
+            swapSurfaceToMainPlayer()
+            return
+        }
+        clearStandbyDeck()
         startLoad(videoId, fresh = true, attempt = 0, useCache = true)
     }
 
     /**
-     * Loads [videoId] on a fresh ExoPlayer deck while keeping the current track playing
+     * Loads [videoId] on a fresh ExoPlayer deck (or promotes the pre-buffered standby deck
+     * immediately with 0ms buffering delay!) while keeping the current track playing
      * seamlessly in an audio-only outgoing deck and blending them with an equal-power
      * cosine/sine crossfade over [crossfadeSec] seconds.
      */
@@ -1110,7 +1190,18 @@ class ExoYoutubePlayer(context: Context) {
         // Release any older outgoing deck before promoting currentExo -> outgoingPlayer
         cancelCrossfade(snapToFull = false)
 
-        val (newTs, newExo) = createDeck()
+        val promoted = detachStandbyForPromotion(videoId)
+        val newTs: DefaultTrackSelector?
+        val newExo: ExoPlayer?
+        if (promoted != null) {
+            newTs = promoted.trackSelector
+            newExo = promoted.player
+        } else {
+            clearStandbyDeck()
+            val created = createDeck(isStandby = false)
+            newTs = created.first
+            newExo = created.second
+        }
         if (newExo == null) {
             load(videoId)
             return
@@ -1164,10 +1255,26 @@ class ExoYoutubePlayer(context: Context) {
 
         crossfadeOutGain = 1.0f
         crossfadeInGain = 0.0f
-        pendingCrossfadeSec = crossfadeSec.coerceIn(1.0, 15.0)
+        val clampedCfSec = crossfadeSec.coerceIn(1.0, 15.0)
+        pendingCrossfadeSec = clampedCfSec
         // Keep the retiring video visible on PlayerView until the incoming deck hits STATE_READY,
         // avoiding a 1-2s black flash while resolving/buffering the next track.
         pendingSurfaceSwap = true
+
+        if (promoted != null) {
+            applyPromotedDeckAsMain(promoted, autoStartPlay = true)
+            setCrossfadeActive(true)
+            val alreadyReady = promoted.isReady || newExo.playbackState == Player.STATE_READY
+            if (alreadyReady) {
+                // Zero-delay crossfade! Standby deck is already pre-buffered at 0:00.
+                pendingCrossfadeSec = 0.0
+                startEqualPowerCrossfadeRamp(clampedCfSec)
+                return
+            }
+            // Standby deck is partially buffered; safety watchdog covers slow networks.
+            scheduleCrossfadeTimeoutWatchdog()
+            return
+        }
 
         trackSelector = newTs
         player = newExo
@@ -1175,8 +1282,13 @@ class ExoYoutubePlayer(context: Context) {
         applyVolume()
         onActiveExoPlayerChanged?.invoke(newExo)
         setCrossfadeActive(true)
+        scheduleCrossfadeTimeoutWatchdog()
 
-        // Safety watchdog: if incoming track takes too long to resolve, fade outgoing smoothly
+        startLoad(videoId, fresh = true, attempt = 0, useCache = true)
+    }
+
+    private fun scheduleCrossfadeTimeoutWatchdog() {
+        crossfadeTimeoutJob?.cancel()
         crossfadeTimeoutJob = scope.launch(Dispatchers.Main) {
             delay(7_000L)
             if (outgoingPlayer != null && crossfadeRampJob?.isActive != true) {
@@ -1193,8 +1305,6 @@ class ExoYoutubePlayer(context: Context) {
                 setCrossfadeActive(false)
             }
         }
-
-        startLoad(videoId, fresh = true, attempt = 0, useCache = true)
     }
 
     /** Pre-warms stream resolution for the next queued video so Next/auto-advance is instant. */
@@ -1202,6 +1312,320 @@ class ExoYoutubePlayer(context: Context) {
         if (videoId.isNullOrBlank() || videoId.length != 11) return
         if (videoId == currentVideoId) return
         YoutubeResolver.preload(videoId)
+    }
+
+    /**
+     * Pre-downloads & buffers the next queued song on a silent standby ExoPlayer deck
+     * ~20 seconds before crossfade/playback starts, eliminating buffering lag during crossfade.
+     */
+    fun prebufferNext(videoId: String?, isSpotifyTrack: Boolean = false) {
+        if (videoId.isNullOrBlank() || videoId.length != 11) {
+            clearStandbyDeck()
+            return
+        }
+        if (videoId == currentVideoId) return
+        if (videoId == standbyVideoId && (standbyPlayer != null || standbyJob?.isActive == true)) {
+            return
+        }
+        clearStandbyDeck()
+        standbyVideoId = videoId
+        standbyIsSpotify = isSpotifyTrack
+        val gen = ++standbyGen
+        standbyJob = scope.launch(Dispatchers.IO) {
+            try {
+                AppSettingsStore.awaitLoaded()
+                val prefH = AppSettingsStore.getPreferredQuality(appCtx)
+                val prefAudio = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = isSpotifyTrack)
+                if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@launch
+                val streams = try {
+                    YoutubeResolver.resolveStreams(videoId)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (streams == null || !streams.playable() || !streams.error.isNullOrBlank()) return@launch
+                if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@launch
+
+                withContext(Dispatchers.Main) {
+                    if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@withContext
+                    val (sTs, sExo) = createDeck(isStandby = true)
+                    if (sExo == null) return@withContext
+                    try {
+                        val heightsDesc = streams.qualities.map { it.height }
+                        val initialHeight = pickTargetMp4Height(heightsDesc)
+                        val initialOption = streams.qualities.firstOrNull { it.height == initialHeight }
+                            ?: streams.qualities.minByOrNull { it.height }
+
+                        val adaptive = isAdaptiveManifestStream(streams)
+                        val chosenHeights = if (adaptive) emptyList() else heightsDesc
+                        val chosenSelectedH = if (adaptive) {
+                            prefH
+                        } else {
+                            if (prefH == 0) 0 else (initialOption?.height ?: 0)
+                        }
+                        val chosenActiveH = if (adaptive) 0 else (initialOption?.height ?: 0)
+
+                        sExo.trackSelectionParameters = sExo.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                            .clearVideoSizeConstraints()
+                            .setForceLowestBitrate(false)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
+                            .build()
+
+                        val mediaInfo = buildStandbySourceInfo(
+                            streams = streams,
+                            option = if (!adaptive) initialOption else null,
+                            audioPreset = prefAudio,
+                        )
+
+                        var appliedAdaptiveVideo = false
+                        var appliedAdaptiveAudio = false
+                        val listener = object : Player.Listener {
+                            override fun onPlaybackStateChanged(state: Int) {
+                                if (sExo !== standbyPlayer || standbyGen != gen) return
+                                if (state == Player.STATE_READY) {
+                                    standbyReady = true
+                                }
+                            }
+
+                            override fun onTracksChanged(tracks: Tracks) {
+                                if (sExo !== standbyPlayer || standbyGen != gen) return
+                                if (!adaptive) return
+                                if (!appliedAdaptiveAudio) {
+                                    val hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                                    if (hasAudio) {
+                                        appliedAdaptiveAudio = true
+                                        val (kbps, codec) = applyAdaptiveAudioPreset(sExo, tracks, prefAudio)
+                                        if (kbps > 0) standbyAudioKbps = kbps
+                                        if (codec.isNotBlank()) standbyAudioCodec = codec
+                                    }
+                                }
+                                if (!appliedAdaptiveVideo) {
+                                    val hSet = LinkedHashSet<Int>()
+                                    for (g in tracks.groups) {
+                                        if (g.type != C.TRACK_TYPE_VIDEO) continue
+                                        for (i in 0 until g.length) {
+                                            val h = g.getTrackFormat(i).height
+                                            if (h > 0) hSet.add(YoutubeResolver.normalizeHeight(h))
+                                        }
+                                    }
+                                    if (hSet.isNotEmpty()) {
+                                        appliedAdaptiveVideo = true
+                                        val sorted = hSet.sortedDescending()
+                                        standbyHeightsDesc = sorted
+                                        if (prefH > 0) {
+                                            val matchedH = applyAdaptiveManualHeight(sExo, tracks, prefH)
+                                            standbySelectedHeight = if (matchedH > 0) matchedH else (sorted.minByOrNull { kotlin.math.abs(it - prefH) } ?: prefH)
+                                            standbyActiveHeight = standbySelectedHeight
+                                        } else {
+                                            standbySelectedHeight = 0
+                                        }
+                                    }
+                                }
+                            }
+
+                            override fun onPlayerError(error: PlaybackException) {
+                                if (sExo !== standbyPlayer || standbyGen != gen) return
+                                clearStandbyDeck()
+                            }
+                        }
+
+                        standbyTrackSelector = sTs
+                        standbyPlayer = sExo
+                        standbyListener = listener
+                        standbyStreams = streams
+                        standbySourceName = streams.source
+                        standbyReady = false
+                        standbyHeightsDesc = chosenHeights
+                        standbySelectedHeight = chosenSelectedH
+                        standbyActiveHeight = chosenActiveH
+                        standbyAudioPreset = prefAudio
+                        standbyAudioKbps = mediaInfo.audioKbps
+                        standbyAudioCodec = mediaInfo.audioCodec
+                        standbyAudioUrl = mediaInfo.audioUrl
+
+                        sExo.addListener(listener)
+                        sExo.volume = 0f
+                        sExo.playWhenReady = false
+                        sExo.setMediaSource(mediaInfo.source, /* resetPosition = */ true)
+                        sExo.prepare()
+                    } catch (_: Throwable) {
+                        try { sExo.release() } catch (_: Throwable) {}
+                        if (standbyGen == gen) clearStandbyDeck()
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Releases the standby deck if the next queued song changed or was removed. */
+    fun clearStandbyIfNot(expectedNextVideoId: String?) {
+        if (standbyVideoId.isNotBlank() && standbyVideoId != expectedNextVideoId) {
+            clearStandbyDeck()
+        }
+    }
+
+    /** Stops and releases any pre-buffered standby ExoPlayer deck cleanly. */
+    fun clearStandbyDeck() {
+        standbyGen++
+        standbyJob?.cancel()
+        standbyJob = null
+        val old = standbyPlayer
+        val oldListener = standbyListener
+        standbyPlayer = null
+        standbyTrackSelector = null
+        standbyListener = null
+        standbyVideoId = ""
+        standbyStreams = null
+        standbySourceName = ""
+        standbyReady = false
+        standbyHeightsDesc = emptyList()
+        standbySelectedHeight = 0
+        standbyActiveHeight = 0
+        standbyAudioPreset = 0
+        standbyAudioKbps = 0
+        standbyAudioCodec = ""
+        standbyAudioUrl = null
+        standbyIsSpotify = false
+        if (old != null) {
+            try {
+                if (oldListener != null) old.removeListener(oldListener)
+            } catch (_: Throwable) {
+            }
+            try {
+                old.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                old.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun detachStandbyForPromotion(videoId: String): PromotedStandbyDeck? {
+        val sExo = standbyPlayer ?: return null
+        val sStreams = standbyStreams ?: return null
+        if (standbyVideoId != videoId) return null
+        if (sExo.playbackState == Player.STATE_IDLE || sExo.playbackState == Player.STATE_ENDED) {
+            clearStandbyDeck()
+            return null
+        }
+        val oldListener = standbyListener
+        val promoted = PromotedStandbyDeck(
+            videoId = videoId,
+            trackSelector = standbyTrackSelector,
+            player = sExo,
+            streams = sStreams,
+            sourceName = standbySourceName,
+            heightsDesc = standbyHeightsDesc,
+            selectedHeight = standbySelectedHeight,
+            activeLiveHeight = standbyActiveHeight,
+            audioPreset = standbyAudioPreset,
+            audioKbps = standbyAudioKbps,
+            audioCodec = standbyAudioCodec,
+            audioUrl = standbyAudioUrl,
+            isSpotify = standbyIsSpotify,
+            isReady = standbyReady || sExo.playbackState == Player.STATE_READY,
+        )
+        // Clear standby references without stopping/releasing sExo!
+        standbyGen++
+        standbyJob?.cancel()
+        standbyJob = null
+        standbyPlayer = null
+        standbyTrackSelector = null
+        standbyListener = null
+        standbyVideoId = ""
+        standbyStreams = null
+        standbySourceName = ""
+        standbyReady = false
+        standbyHeightsDesc = emptyList()
+        standbySelectedHeight = 0
+        standbyActiveHeight = 0
+        standbyAudioPreset = 0
+        standbyAudioKbps = 0
+        standbyAudioCodec = ""
+        standbyAudioUrl = null
+        standbyIsSpotify = false
+        try {
+            if (oldListener != null) sExo.removeListener(oldListener)
+        } catch (_: Throwable) {
+        }
+        return promoted
+    }
+
+    private fun applyPromotedDeckAsMain(promoted: PromotedStandbyDeck, autoStartPlay: Boolean) {
+        val sExo = promoted.player
+        try {
+            sExo.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                !voiceCallActive,
+            )
+        } catch (_: Throwable) {
+        }
+        try {
+            sExo.setHandleAudioBecomingNoisy(true)
+        } catch (_: Throwable) {
+        }
+
+        val gen = ++resolveGen
+        endedGen = -1L
+        resolving = false
+        pendingTarget = promoted.videoId
+        currentVideoId = promoted.videoId
+        currentTrackIsSpotify = promoted.isSpotify
+        currentStreams = promoted.streams
+        activeSource = promoted.sourceName
+        availableHeights = promoted.heightsDesc
+        selectedHeight = promoted.selectedHeight
+        activeLiveHeight = promoted.activeLiveHeight
+        selectedAudioPreset = promoted.audioPreset
+        activeAudioKbps = promoted.audioKbps
+        activeAudioCodec = promoted.audioCodec
+        selectedAudioOptionUrl = promoted.audioUrl
+        hasCaptionsTrack = promoted.streams.captions.isNotEmpty()
+        appliedInitialTrackGen = if (promoted.heightsDesc.isNotEmpty()) gen else -1L
+        appliedInitialAudioGen = if (promoted.audioKbps > 0 || promoted.audioCodec.isNotBlank()) gen else -1L
+        pendingPlayState = null
+        pendingSeekMs = null
+        errorRetries = 0
+        retrySeq = 0
+        retrySeekMs = 0L
+        failedSources.clear()
+        microSyncMultiplier = 1.0f
+        mediaReady = true
+
+        trackSelector = promoted.trackSelector
+        player = sExo
+        attachMainPlayerListener(sExo)
+        applyVolume()
+        applyEffectivePlaybackSpeed()
+
+        if (autoStartPlay) {
+            try {
+                if (sExo.currentPosition > 500L) sExo.seekTo(0L)
+            } catch (_: Throwable) {
+            }
+            sExo.playWhenReady = true
+            resumeAfterRetry = true
+        } else {
+            resumeAfterRetry = false
+        }
+
+        onActiveExoPlayerChanged?.invoke(sExo)
+        promoted.streams.title?.takeIf { it.isNotBlank() }?.let { title ->
+            onTitleResolved?.invoke(promoted.videoId, title)
+        }
+        ActivePlayerBridge.updateMetadata(promoted.streams.title, promoted.streams.author)
+        onCaptionsAvailabilityChanged?.invoke(hasCaptionsTrack, captionsEnabled)
+        onStatus?.invoke("")
+        if (promoted.heightsDesc.isNotEmpty()) {
+            onQualitiesChanged?.invoke(promoted.heightsDesc, selectedHeight, activeLiveHeight)
+        }
+        notifyAudioQualityChanged(promoted.streams)
     }
 
     fun retry() {
@@ -1650,6 +2074,88 @@ class ExoYoutubePlayer(context: Context) {
         return attachCaptions(base, streams)
     }
 
+    /**
+     * Side-effect-free MediaSource builder for the standby pre-buffer deck so preparing
+     * the upcoming track never mutates the currently playing track's audio/video badge state.
+     */
+    private fun buildStandbySourceInfo(
+        streams: YoutubeResolver.Streams,
+        option: YoutubeResolver.QualityOption?,
+        audioPreset: Int,
+    ): StandbyMediaInfo {
+        val chosenAudio = resolveAudioOptionForPreset(streams, audioPreset)
+        if (option != null) {
+            val dsFactory = buildChunkedDataSourceFactory(streams)
+            val resolvedAudioUrl = chosenAudio?.url ?: streams.audioUrl
+            if (!option.videoUrl.isNullOrBlank() && !resolvedAudioUrl.isNullOrBlank()) {
+                val video = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(buildMediaItem(option.videoUrl, streams))
+                val audio = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(buildMediaItem(resolvedAudioUrl, streams))
+                val merged = MergingMediaSource(
+                    /* adjustPeriodTimeOffsets = */ true,
+                    /* clipDurations = */ true,
+                    video,
+                    audio,
+                )
+                return StandbyMediaInfo(
+                    source = attachCaptions(merged, streams),
+                    audioUrl = resolvedAudioUrl,
+                    audioKbps = chosenAudio?.bitrateKbps ?: 0,
+                    audioCodec = chosenAudio?.codec.orEmpty(),
+                )
+            }
+            if (!option.muxedUrl.isNullOrBlank()) {
+                val muxed = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(buildMediaItem(option.muxedUrl, streams))
+                return StandbyMediaInfo(
+                    source = attachCaptions(muxed, streams),
+                    audioUrl = null,
+                    audioKbps = 0,
+                    audioCodec = "",
+                )
+            }
+        }
+        val hlsUrl = streams.hlsUrl?.takeIf { it.isNotBlank() }
+        val dashUrl = streams.dashUrl?.takeIf { it.isNotBlank() }
+        val videoUrl = streams.videoUrl?.takeIf { it.isNotBlank() }
+        val audioUrl = (chosenAudio?.url ?: streams.audioUrl)?.takeIf { it.isNotBlank() }
+        val muxedUrl = streams.muxedUrl?.takeIf { it.isNotBlank() }
+        return when {
+            hlsUrl != null -> {
+                val hls = HlsMediaSource.Factory(buildHlsDataSourceFactory(streams))
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(buildMediaItem(hlsUrl, streams))
+                StandbyMediaInfo(attachCaptions(hls, streams), null, 0, "")
+            }
+            dashUrl != null -> {
+                val dash = DashMediaSource.Factory(buildHlsDataSourceFactory(streams))
+                    .createMediaSource(buildMediaItem(dashUrl, streams))
+                StandbyMediaInfo(attachCaptions(dash, streams), null, 0, "")
+            }
+            videoUrl != null && audioUrl != null -> {
+                val dsFactory = buildChunkedDataSourceFactory(streams)
+                val video = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(buildMediaItem(videoUrl, streams))
+                val audio = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(buildMediaItem(audioUrl, streams))
+                val merged = MergingMediaSource(true, true, video, audio)
+                StandbyMediaInfo(
+                    source = attachCaptions(merged, streams),
+                    audioUrl = audioUrl,
+                    audioKbps = chosenAudio?.bitrateKbps ?: 0,
+                    audioCodec = chosenAudio?.codec.orEmpty(),
+                )
+            }
+            muxedUrl != null -> {
+                val muxed = ProgressiveMediaSource.Factory(buildChunkedDataSourceFactory(streams))
+                    .createMediaSource(buildMediaItem(muxedUrl, streams))
+                StandbyMediaInfo(attachCaptions(muxed, streams), null, 0, "")
+            }
+            else -> throw IllegalStateException("No playable stream URL")
+        }
+    }
+
     private fun isReadyForControl(): Boolean = mediaReady && pendingTarget == currentVideoId
 
     fun play(t: Double) {
@@ -1817,6 +2323,7 @@ class ExoYoutubePlayer(context: Context) {
 
     fun destroy() {
         resolveGen++
+        clearStandbyDeck()
         cancelCrossfade(snapToFull = false)
         scope.cancel()
         try { playerView?.player = null } catch (_: Throwable) {}
