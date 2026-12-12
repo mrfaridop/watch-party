@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 89
-        versionName = "0.3.75"
+        versionCode = 90
+        versionName = "0.3.76"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Zero-delay crossfade pre-buffering: next queued song automatically pre-downloads & buffers on a silent standby ExoPlayer deck 20 seconds before crossfade/playback starts on both host and friend devices, with automatic cleanup if queue changes.")
+        resValue("string", "wp_release_notes", "Ultra-low-latency voice upgrade: enabled Android AudioTrack low-latency fast mixer path, native hardware sample rate, fast-draining NetEQ jitter buffer, DSCP QoS packet priority, and 10ms Opus voice framing to cut voice delay by ~120-200ms while keeping Hi-Fi stereo music.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

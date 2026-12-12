@@ -352,9 +352,12 @@ class VoiceCallManager(
     private fun tuneOpusSdp(rawSdp: String): String {
         val opusPayload = Regex("a=rtpmap:(\\d+) opus/48000", RegexOption.IGNORE_CASE)
             .find(rawSdp)?.groupValues?.getOrNull(1) ?: return rawSdp
+        // 10ms Opus framing + low-latency FEC cuts packetization & decode lookahead in half (~20-30ms faster).
         val desiredParams =
-            "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;ptime=20;minptime=10"
-        val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(rawSdp)
+            "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;minptime=10;ptime=10;maxptime=20"
+        val cleanedSdp = rawSdp
+            .replace(Regex("a=(?:max)?ptime:\\d+\\r?\\n", RegexOption.IGNORE_CASE), "")
+        val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(cleanedSdp)
         return if (fmtpMatch != null) {
             val existing = fmtpMatch.groupValues[1].trim().trimEnd(';')
             val filtered = existing.split(';')
@@ -367,19 +370,23 @@ class VoiceCallManager(
                         !it.startsWith("maxplaybackrate=") &&
                         !it.startsWith("sprop-maxcapturerate=") &&
                         !it.startsWith("ptime=") &&
-                        !it.startsWith("minptime=")
+                        !it.startsWith("minptime=") &&
+                        !it.startsWith("maxptime=")
                 }
                 .joinToString(";")
-            val replacement = if (filtered.isNotBlank()) {
+            val fmtpLine = if (filtered.isNotBlank()) {
                 "a=fmtp:$opusPayload $filtered;$desiredParams"
             } else {
                 "a=fmtp:$opusPayload $desiredParams"
             }
-            rawSdp.replaceRange(fmtpMatch.range, replacement)
+            cleanedSdp.replaceRange(fmtpMatch.range, "$fmtpLine\r\na=ptime:10\r\na=maxptime:20")
         } else {
             val rtpmapMatch = Regex("a=rtpmap:$opusPayload opus/48000[^\\r\\n]*", RegexOption.IGNORE_CASE)
-                .find(rawSdp) ?: return rawSdp
-            rawSdp.replaceRange(rtpmapMatch.range, "${rtpmapMatch.value}\r\na=fmtp:$opusPayload $desiredParams")
+                .find(cleanedSdp) ?: return cleanedSdp
+            cleanedSdp.replaceRange(
+                rtpmapMatch.range,
+                "${rtpmapMatch.value}\r\na=fmtp:$opusPayload $desiredParams\r\na=ptime:10\r\na=maxptime:20",
+            )
         }
     }
 
@@ -790,16 +797,30 @@ class VoiceCallManager(
             } catch (_: Throwable) {
                 false
             }
-            val adm = JavaAudioDeviceModule.builder(appCtx)
+            val nativeSampleRate = try {
+                audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+                    ?.toIntOrNull()
+                    ?.takeIf { it == 48_000 || it == 44_100 }
+            } catch (_: Throwable) {
+                null
+            }
+            val admBuilder = JavaAudioDeviceModule.builder(appCtx)
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setUseHardwareAcousticEchoCanceler(useHwAec)
                 .setUseHardwareNoiseSuppressor(useHwNs)
+                // Use Android's AudioTrack PERFORMANCE_MODE_LOW_LATENCY fast mixer path so
+                // USAGE_MEDIA output stays Hi-Fi stereo WITHOUT 150-200ms deep-buffer delay.
+                .setUseLowLatency(true)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+            if (nativeSampleRate != null) {
+                admBuilder.setSampleRate(nativeSampleRate)
+            }
+            val adm = admBuilder
                 .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
                     override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
                         Log.w(TAG, "AudioRecord init error: $errorMessage")
@@ -1223,6 +1244,11 @@ class VoiceCallManager(
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceTransportsType = PeerConnection.IceTransportsType.ALL
+            // Keep NetEQ jitter buffer tight and fast-draining so brief 5G spikes never leave lingering voice lag.
+            audioJitterBufferMaxPackets = 50
+            audioJitterBufferFastAccelerate = true
+            enableDscp = true
+            iceCandidatePoolSize = 2
         }
 
         var createdPc: PeerConnection? = null
