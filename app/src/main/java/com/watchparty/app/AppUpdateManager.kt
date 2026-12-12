@@ -9,8 +9,10 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,14 +74,25 @@ class AppUpdateManager(private val appContext: Context) {
         private const val MAX_REDIRECTS = 5
         private const val MIN_VALID_APK_BYTES = 500_000L
         private const val MAX_APK_BYTES = 250_000_000L
+        private const val RESUME_CHECK_MIN_INTERVAL_MS = 90_000L
         private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+    private var latestReleaseListener: ListenerRegistration? = null
+    private var observingUid: String? = null
     private val downloadGen = AtomicLong(0L)
     private var autoPublishedVersionCode: Int = 0
+    @Volatile
+    private var autoDownloadAttemptedVersionCode: Int = 0
+    @Volatile
+    private var activeDownloadVersionCode: Int = 0
+    @Volatile
+    private var pendingAutoInstallOnComplete: Boolean = false
+    @Volatile
+    private var lastUpdateCheckAtMs: Long = 0L
 
     private val currentVersionCode: Int
     private val currentVersionName: String
@@ -186,6 +199,9 @@ class AppUpdateManager(private val appContext: Context) {
 
     fun clearSession() {
         checkJob?.cancel()
+        latestReleaseListener?.remove()
+        latestReleaseListener = null
+        observingUid = null
         autoPublishedVersionCode = 0
         _state.update {
             it.copy(
@@ -196,15 +212,75 @@ class AppUpdateManager(private val appContext: Context) {
         }
     }
 
+    fun checkForUpdatesIfStale(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheckAtMs < RESUME_CHECK_MIN_INTERVAL_MS) return
+        if (_state.value.checking || _state.value.downloading) return
+        checkForUpdates(firestore = firestore, auth = auth, manual = false)
+    }
+
+    private fun ensureRealtimeReleaseListener(
+        firestore: FirebaseFirestore?,
+        user: com.google.firebase.auth.FirebaseUser?,
+    ) {
+        if (firestore == null || user == null) {
+            latestReleaseListener?.remove()
+            latestReleaseListener = null
+            observingUid = null
+            return
+        }
+        if (latestReleaseListener != null && observingUid == user.uid) return
+        latestReleaseListener?.remove()
+        observingUid = user.uid
+        try {
+            latestReleaseListener = firestore.collection("appConfig")
+                .document("latestRelease")
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
+                    val rel = parseReleaseSnapshot(snap) ?: return@addSnapshotListener
+                    val best = pickBestRelease(_state.value.latestRelease, rel) ?: rel
+                    val available = best.versionCode > currentVersionCode
+                    val existingApk = if (available) {
+                        val candidate = apkFileFor(best)
+                        if (isValidApkFile(candidate)) candidate.absolutePath else null
+                    } else {
+                        null
+                    }
+                    _state.update {
+                        it.copy(
+                            latestRelease = best,
+                            updateAvailable = available,
+                            downloadedApkPath = existingApk ?: it.downloadedApkPath?.takeIf { path ->
+                                available && path == apkFileFor(best).absolutePath && isValidApkFile(File(path))
+                            },
+                        )
+                    }
+                    if (available && existingApk == null) {
+                        maybeStartAutoDownload(best)
+                    }
+                }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Realtime update listener failed: ${t.message}")
+        }
+    }
+
     fun checkForUpdates(
         firestore: FirebaseFirestore?,
         auth: FirebaseAuth?,
         manual: Boolean = false,
         onChecked: ((updateAvailable: Boolean, message: String) -> Unit)? = null,
     ) {
+        lastUpdateCheckAtMs = System.currentTimeMillis()
+        if (manual) {
+            autoDownloadAttemptedVersionCode = 0
+        }
         checkJob?.cancel()
         checkJob = scope.launch {
             val user = auth?.currentUser
+            ensureRealtimeReleaseListener(firestore, user)
             val userEmail = user?.email?.trim()?.lowercase().orEmpty()
             var admin = user != null && user.isEmailVerified && userEmail == ADMIN_EMAIL
 
@@ -284,9 +360,17 @@ class AppUpdateManager(private val appContext: Context) {
                     )
                 }
 
+                if (available && best != null && existingApk == null) {
+                    maybeStartAutoDownload(best)
+                }
+
                 if (onChecked != null) {
                     val msg = if (available && best != null) {
-                        "Naya update v${best.versionName} available hai!"
+                        if (existingApk != null) {
+                            "Update v${best.versionName} ready hai — Install dabao!"
+                        } else {
+                            "Naya update v${best.versionName} auto-download ho raha hai!"
+                        }
                     } else {
                         "App up to date hai (v$currentVersionName)"
                     }
@@ -381,27 +465,32 @@ class AppUpdateManager(private val appContext: Context) {
         }
     }
 
+    private fun parseReleaseSnapshot(snap: DocumentSnapshot): AppReleaseInfo? {
+        if (!snap.exists()) return null
+        val versionCode = (snap.getLong("versionCode") ?: 0L).toInt()
+        val versionName = snap.getString("versionName")?.trim().orEmpty()
+        val apkUrl = snap.getString("apkUrl")?.trim().orEmpty()
+        val downloadPageUrl = snap.getString("downloadPageUrl")?.trim().orEmpty()
+        val releaseNotes = snap.getString("releaseNotes")?.trim().orEmpty()
+        val apkSizeBytes = (snap.getLong("apkSizeBytes") ?: 0L).coerceAtLeast(0L)
+        if (versionCode <= 0 || versionName.isBlank() || !apkUrl.startsWith("https://")) {
+            return null
+        }
+        return AppReleaseInfo(
+            versionCode = versionCode,
+            versionName = versionName.take(32),
+            apkUrl = apkUrl.take(512),
+            downloadPageUrl = downloadPageUrl.take(512).takeIf { it.startsWith("https://") }.orEmpty(),
+            releaseNotes = releaseNotes.take(600),
+            apkSizeBytes = apkSizeBytes,
+        )
+    }
+
     private suspend fun fetchReleaseFromFirestore(firestore: FirebaseFirestore): Pair<Boolean, AppReleaseInfo?> {
         return try {
             val snap = firestore.collection("appConfig").document("latestRelease").get().await()
             if (!snap.exists()) return true to null
-            val versionCode = (snap.getLong("versionCode") ?: 0L).toInt()
-            val versionName = snap.getString("versionName")?.trim().orEmpty()
-            val apkUrl = snap.getString("apkUrl")?.trim().orEmpty()
-            val downloadPageUrl = snap.getString("downloadPageUrl")?.trim().orEmpty()
-            val releaseNotes = snap.getString("releaseNotes")?.trim().orEmpty()
-            val apkSizeBytes = (snap.getLong("apkSizeBytes") ?: 0L).coerceAtLeast(0L)
-            if (versionCode <= 0 || versionName.isBlank() || !apkUrl.startsWith("https://")) {
-                return true to null
-            }
-            true to AppReleaseInfo(
-                versionCode = versionCode,
-                versionName = versionName.take(32),
-                apkUrl = apkUrl.take(512),
-                downloadPageUrl = downloadPageUrl.take(512).takeIf { it.startsWith("https://") }.orEmpty(),
-                releaseNotes = releaseNotes.take(600),
-                apkSizeBytes = apkSizeBytes,
-            )
+            true to parseReleaseSnapshot(snap)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -533,6 +622,32 @@ class AppUpdateManager(private val appContext: Context) {
         }
     }
 
+    private fun maybeStartAutoDownload(release: AppReleaseInfo) {
+        if (release.versionCode <= currentVersionCode) return
+        if (!release.apkUrl.startsWith("https://")) return
+        val targetFile = apkFileFor(release)
+        if (isValidApkFile(targetFile)) {
+            _state.update {
+                it.copy(
+                    downloadedApkPath = targetFile.absolutePath,
+                    downloading = false,
+                    downloadProgress = 1f,
+                    error = null,
+                )
+            }
+            return
+        }
+        if (downloadJob?.isActive == true) return
+        if (autoDownloadAttemptedVersionCode == release.versionCode) return
+        autoDownloadAttemptedVersionCode = release.versionCode
+        Log.i(TAG, "Auto-downloading Watch Party v${release.versionName} (Build ${release.versionCode})")
+        startDownloadInternal(
+            release = release,
+            autoTriggerInstall = false,
+            isAutoBackground = true,
+        )
+    }
+
     fun startDownloadAndInstall(context: Context, release: AppReleaseInfo) {
         val targetFile = apkFileFor(release)
         if (isValidApkFile(targetFile)) {
@@ -554,8 +669,36 @@ class AppUpdateManager(private val appContext: Context) {
             return
         }
 
+        // If background auto-download is already downloading this exact version, attach install-on-complete
+        // instead of restarting the download from 0%.
+        if (downloadJob?.isActive == true && activeDownloadVersionCode == release.versionCode) {
+            pendingAutoInstallOnComplete = true
+            _state.update {
+                it.copy(
+                    error = null,
+                    statusMessage = "Download chal raha hai — complete hote hi installer khul jayega…",
+                )
+            }
+            return
+        }
+
+        startDownloadInternal(
+            release = release,
+            autoTriggerInstall = true,
+            isAutoBackground = false,
+        )
+    }
+
+    private fun startDownloadInternal(
+        release: AppReleaseInfo,
+        autoTriggerInstall: Boolean,
+        isAutoBackground: Boolean,
+    ) {
+        val targetFile = apkFileFor(release)
         val prevJob = downloadJob
         val myGen = downloadGen.incrementAndGet()
+        activeDownloadVersionCode = release.versionCode
+        pendingAutoInstallOnComplete = autoTriggerInstall
         downloadJob = scope.launch {
             prevJob?.cancelAndJoin()
             _state.update {
@@ -565,7 +708,11 @@ class AppUpdateManager(private val appContext: Context) {
                     downloadedBytes = 0L,
                     totalBytes = release.apkSizeBytes,
                     error = null,
-                    statusMessage = "Download shuru ho raha hai…",
+                    statusMessage = if (isAutoBackground) {
+                        "Naya update v${release.versionName} auto-download ho raha hai…"
+                    } else {
+                        "Download shuru ho raha hai…"
+                    },
                     needsInstallPermission = false,
                 )
             }
@@ -578,18 +725,22 @@ class AppUpdateManager(private val appContext: Context) {
                 val contentType = conn.contentType.orEmpty().lowercase()
 
                 if (code != HttpURLConnection.HTTP_OK || contentType.contains("text/html")) {
-                    // Server requires browser session (e.g. Google login / Drive page) -> open in browser cleanly.
+                    // Server requires browser session (e.g. Google login / Drive page) -> open in browser cleanly
+                    // only when user explicitly initiated the download.
                     partFile.delete()
+                    val shouldOpenBrowser = !isAutoBackground || pendingAutoInstallOnComplete
                     _state.update {
                         it.copy(
                             downloading = false,
                             downloadProgress = 0f,
-                            statusMessage = "Browser me download page open ho raha hai…",
+                            statusMessage = if (shouldOpenBrowser) "Browser me download page open ho raha hai…" else null,
                             error = null,
                         )
                     }
-                    withContext(Dispatchers.Main) {
-                        openDownloadInBrowser(appContext, release)
+                    if (shouldOpenBrowser) {
+                        withContext(Dispatchers.Main) {
+                            openDownloadInBrowser(appContext, release)
+                        }
                     }
                     return@launch
                 }
@@ -665,6 +816,7 @@ class AppUpdateManager(private val appContext: Context) {
                 }
                 cleanupOldApks(keepFile = targetFile)
 
+                val shouldTriggerInstallNow = autoTriggerInstall || pendingAutoInstallOnComplete
                 _state.update {
                     it.copy(
                         downloading = false,
@@ -672,26 +824,35 @@ class AppUpdateManager(private val appContext: Context) {
                         downloadedBytes = downloaded,
                         totalBytes = downloaded,
                         downloadedApkPath = targetFile.absolutePath,
-                        statusMessage = "Download complete! Installer khul raha hai…",
+                        statusMessage = if (shouldTriggerInstallNow) {
+                            "Download complete! Installer khul raha hai…"
+                        } else {
+                            "v${release.versionName} auto-download ho gaya — Install dabao!"
+                        },
                         error = null,
                     )
                 }
 
-                withContext(Dispatchers.Main) {
-                    triggerApkInstall(appContext, targetFile)
+                if (shouldTriggerInstallNow) {
+                    withContext(Dispatchers.Main) {
+                        triggerApkInstall(appContext, targetFile)
+                    }
                 }
             } catch (_: HtmlFallbackException) {
                 partFile.delete()
+                val shouldOpenBrowser = !isAutoBackground || pendingAutoInstallOnComplete
                 _state.update {
                     it.copy(
                         downloading = false,
                         downloadProgress = 0f,
-                        statusMessage = "Browser me direct download open ho raha hai…",
+                        statusMessage = if (shouldOpenBrowser) "Browser me direct download open ho raha hai…" else null,
                         error = null,
                     )
                 }
-                withContext(Dispatchers.Main) {
-                    openDownloadInBrowser(appContext, release)
+                if (shouldOpenBrowser) {
+                    withContext(Dispatchers.Main) {
+                        openDownloadInBrowser(appContext, release)
+                    }
                 }
             } catch (ce: CancellationException) {
                 partFile.delete()
@@ -709,15 +870,25 @@ class AppUpdateManager(private val appContext: Context) {
                 partFile.delete()
                 Log.e(TAG, "APK download failed", t)
                 if (downloadGen.get() == myGen) {
+                    val showError = !isAutoBackground || pendingAutoInstallOnComplete
                     _state.update {
                         it.copy(
                             downloading = false,
                             downloadProgress = 0f,
-                            error = "Download fail hua. Neeche 'Open in Browser' se download kar sakte ho.",
+                            statusMessage = null,
+                            error = if (showError) {
+                                "Download fail hua. Neeche 'Open in Browser' se download kar sakte ho."
+                            } else {
+                                null
+                            },
                         )
                     }
                 }
             } finally {
+                if (downloadGen.get() == myGen) {
+                    activeDownloadVersionCode = 0
+                    pendingAutoInstallOnComplete = false
+                }
                 conn?.disconnect()
             }
         }
@@ -756,6 +927,12 @@ class AppUpdateManager(private val appContext: Context) {
     }
 
     fun cancelDownload() {
+        val cancelledVer = _state.value.latestRelease?.versionCode ?: activeDownloadVersionCode
+        if (cancelledVer > 0) {
+            autoDownloadAttemptedVersionCode = cancelledVer
+        }
+        activeDownloadVersionCode = 0
+        pendingAutoInstallOnComplete = false
         downloadGen.incrementAndGet()
         downloadJob?.cancel()
         downloadJob = null
@@ -857,6 +1034,9 @@ class AppUpdateManager(private val appContext: Context) {
     fun close() {
         checkJob?.cancel()
         downloadJob?.cancel()
+        latestReleaseListener?.remove()
+        latestReleaseListener = null
+        observingUid = null
         scope.cancel()
     }
 }

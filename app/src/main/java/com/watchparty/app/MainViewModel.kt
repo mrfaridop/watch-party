@@ -349,6 +349,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun checkForUpdatesIfStale() {
+        updateManager.checkForUpdatesIfStale(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+        )
+    }
+
     fun startAppUpdateDownload(context: android.content.Context, release: AppReleaseInfo) {
         updateManager.startDownloadAndInstall(context, release)
     }

@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.77';
-const BUILD_NUM = 91;
+const VERSION = '0.3.78';
+const BUILD_NUM = 92;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'WhatsApp-grade Background Keep-Alive: added 1-tap Battery Unrestricted permission prompt, Xiaomi HyperOS & OEM Autostart shortcut, BootCompleted receiver, CPU WakeLock + Low-Latency Wi-Fi Lock on voice & media services, and stopWithTask protection so calls and sync stay active when minimized or screen-off.';
+const RELEASE_NOTES = 'Smooth Voice Audio + Auto-Download Updates: restored 20ms Opus framing with balanced NetEQ jitter buffer, gated low-latency fast-mixer strictly to native 48 kHz devices, cleaned WebRTC audio filters, optimized 350ms deduplicated voice stats polling, and added automatic background APK download with 1-tap Install as soon as a new update is detected.';
 
 function fileSizeBytes(filePath) {
   try {

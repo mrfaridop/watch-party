@@ -319,7 +319,11 @@ class VoiceCallManager(
                         mainHandler.post {
                             if (!voiceEnabled || activeSessionId != sessionId || peerConnection !== pc) return@post
                             val normalized = (peakLevel * 5.0).toFloat().coerceIn(0f, 1f)
-                            remoteAudioLevel = normalized
+                            if (kotlin.math.abs(remoteAudioLevel - normalized) >= 0.04f ||
+                                (normalized == 0f && remoteAudioLevel != 0f)
+                            ) {
+                                remoteAudioLevel = normalized
+                            }
                             val now = SystemClock.elapsedRealtime()
                             if (measuredRttMs != null &&
                                 (voicePingMs == null || (now - lastPingUiUpdateMs) >= 1_200L)
@@ -344,7 +348,7 @@ class VoiceCallManager(
                     }
                 } catch (_: Throwable) {
                 }
-                delay(200L)
+                delay(350L)
             }
         }
     }
@@ -352,9 +356,9 @@ class VoiceCallManager(
     private fun tuneOpusSdp(rawSdp: String): String {
         val opusPayload = Regex("a=rtpmap:(\\d+) opus/48000", RegexOption.IGNORE_CASE)
             .find(rawSdp)?.groupValues?.getOrNull(1) ?: return rawSdp
-        // 10ms Opus framing + low-latency FEC cuts packetization & decode lookahead in half (~20-30ms faster).
+        // Standard 20ms Opus framing + in-band FEC gives smooth, jitter-resilient mobile audio.
         val desiredParams =
-            "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;minptime=10;ptime=10;maxptime=20"
+            "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;minptime=10;ptime=20;maxptime=40"
         val cleanedSdp = rawSdp
             .replace(Regex("a=(?:max)?ptime:\\d+\\r?\\n", RegexOption.IGNORE_CASE), "")
         val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(cleanedSdp)
@@ -379,13 +383,13 @@ class VoiceCallManager(
             } else {
                 "a=fmtp:$opusPayload $desiredParams"
             }
-            cleanedSdp.replaceRange(fmtpMatch.range, "$fmtpLine\r\na=ptime:10\r\na=maxptime:20")
+            cleanedSdp.replaceRange(fmtpMatch.range, "$fmtpLine\r\na=ptime:20\r\na=maxptime:40")
         } else {
             val rtpmapMatch = Regex("a=rtpmap:$opusPayload opus/48000[^\\r\\n]*", RegexOption.IGNORE_CASE)
                 .find(cleanedSdp) ?: return cleanedSdp
             cleanedSdp.replaceRange(
                 rtpmapMatch.range,
-                "${rtpmapMatch.value}\r\na=fmtp:$opusPayload $desiredParams\r\na=ptime:10\r\na=maxptime:20",
+                "${rtpmapMatch.value}\r\na=fmtp:$opusPayload $desiredParams\r\na=ptime:20\r\na=maxptime:40",
             )
         }
     }
@@ -798,27 +802,26 @@ class VoiceCallManager(
                 false
             }
             val nativeSampleRate = try {
-                audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
-                    ?.toIntOrNull()
-                    ?.takeIf { it == 48_000 || it == 44_100 }
+                audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
             } catch (_: Throwable) {
                 null
             }
+            val supports48kFastPath = nativeSampleRate == 48_000
             val admBuilder = JavaAudioDeviceModule.builder(appCtx)
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setUseHardwareAcousticEchoCanceler(useHwAec)
                 .setUseHardwareNoiseSuppressor(useHwNs)
-                // Use Android's AudioTrack PERFORMANCE_MODE_LOW_LATENCY fast mixer path so
-                // USAGE_MEDIA output stays Hi-Fi stereo WITHOUT 150-200ms deep-buffer delay.
-                .setUseLowLatency(true)
+                // Only enable Android's low-latency fast-mixer path when hardware natively runs at
+                // 48 kHz (Opus's native rate) to avoid 44.1 kHz resampling overhead & underruns.
+                .setUseLowLatency(supports48kFastPath)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
-            if (nativeSampleRate != null) {
-                admBuilder.setSampleRate(nativeSampleRate)
+            if (supports48kFastPath) {
+                admBuilder.setSampleRate(48_000)
             }
             val adm = admBuilder
                 .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
@@ -887,10 +890,7 @@ class VoiceCallManager(
         if (audioSource == null) {
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googDAEchoCancellation", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl2", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googExperimentalAutoGainControl", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "true"))
@@ -1244,9 +1244,9 @@ class VoiceCallManager(
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceTransportsType = PeerConnection.IceTransportsType.ALL
-            // Keep NetEQ jitter buffer tight and fast-draining so brief 5G spikes never leave lingering voice lag.
-            audioJitterBufferMaxPackets = 50
-            audioJitterBufferFastAccelerate = true
+            // Balanced NetEQ jitter buffer smooths mobile 4G/5G jitter bursts without robotic audio stretching.
+            audioJitterBufferMaxPackets = 80
+            audioJitterBufferFastAccelerate = false
             enableDscp = true
             iceCandidatePoolSize = 2
         }

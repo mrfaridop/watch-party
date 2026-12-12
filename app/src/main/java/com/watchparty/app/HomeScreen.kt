@@ -155,6 +155,7 @@ fun HomeScreen(
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     vm.refreshInstallPermissionState(context)
+                    vm.checkForUpdatesIfStale()
                     keepAliveStatus = BackgroundKeepAlive.readStatus(context)
                 }
             }
@@ -255,6 +256,9 @@ fun HomeScreen(
                             onClick = {
                                 vm.clearUpdateMessages()
                                 showUpdateDialog = true
+                            },
+                            onInstallReady = {
+                                vm.installDownloadedUpdate(context)
                             },
                         )
                         Spacer(Modifier.height(12.dp))
@@ -690,13 +694,24 @@ private fun HomeUpdateBanner(
     release: AppReleaseInfo,
     state: AppUpdateState,
     onClick: () -> Unit,
+    onInstallReady: () -> Unit,
 ) {
-    val pct = if (state.downloadProgress >= 0f) (state.downloadProgress * 100f).toInt().coerceIn(0, 100) else -1
-    val subtitle = when {
-        state.downloading && pct >= 0 -> "Downloading v${release.versionName}… $pct%"
+    val pct = if (state.downloading && state.downloadProgress >= 0f) {
+        (state.downloadProgress * 100f).toInt().coerceIn(0, 100)
+    } else {
+        -1
+    }
+    val isReady = !state.downloading && state.downloadedApkPath != null
+    val title = when {
         state.downloading -> "Downloading v${release.versionName}…"
-        state.downloadedApkPath != null -> "v${release.versionName} ready — tap to install"
-        else -> "New version v${release.versionName} ready to install"
+        isReady -> "Update v${release.versionName} ready"
+        else -> "Watch Party update available"
+    }
+    val subtitle = when {
+        state.downloading && pct >= 0 -> "Auto-downloading update… $pct%"
+        state.downloading -> "Auto-downloading update…"
+        isReady -> "Auto-downloaded · Tap Install now"
+        else -> "New version v${release.versionName} available"
     }
 
     Column(
@@ -744,7 +759,7 @@ private fun HomeUpdateBanner(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "Watch Party update available",
+                    text = title,
                     color = Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -761,12 +776,30 @@ private fun HomeUpdateBanner(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Open update",
-                tint = Color(0xFFD3E8E2),
-                modifier = Modifier.size(22.dp),
-            )
+            if (isReady) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Wa.Green)
+                        .hyperClickable(pressedScale = 0.94f, onClick = onInstallReady)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Install",
+                        color = Color(0xFF082018),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Open update",
+                    tint = Color(0xFFD3E8E2),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
         if (state.downloading) {
             Spacer(Modifier.height(10.dp))
