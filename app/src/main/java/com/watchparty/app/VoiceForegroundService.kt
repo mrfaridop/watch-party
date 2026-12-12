@@ -9,16 +9,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Lightweight microphone foreground service so Android 14+ (targetSdk 34) never silences
- * active WebRTC voice chat when the app is minimized, in Picture-in-Picture, or screen-off.
+ * Hardened microphone foreground service with CPU WakeLock + Low-Latency Wi-Fi Lock so
+ * Android 14+/HyperOS never silences or throttles active WebRTC voice chat when minimized,
+ * in Picture-in-Picture, or screen-off.
  */
 class VoiceForegroundService : Service() {
 
@@ -26,6 +29,7 @@ class VoiceForegroundService : Service() {
         private const val CHANNEL_ID = "watchparty_voice_call"
         private const val NOTIF_ID = 4102
         private const val EXTRA_GEN = "gen"
+        private const val MAX_WAKELOCK_MS = 12L * 60L * 60L * 1000L
 
         private val serviceGen = AtomicLong(0L)
         @Volatile private var activeGen = 0L
@@ -69,7 +73,52 @@ class VoiceForegroundService : Service() {
         }
     }
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireKeepAliveLocks() {
+        if (wakeLock?.isHeld != true) {
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WatchParty:VoiceCall")?.apply {
+                    setReferenceCounted(false)
+                    acquire(MAX_WAKELOCK_MS)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (wifiLock?.isHeld != true) {
+            try {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(lockMode, "WatchParty:VoiceWifi")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Throwable) {
+        }
+        wakeLock = null
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Throwable) {
+        }
+        wifiLock = null
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val intentGen = intent?.getLongExtra(EXTRA_GEN, activeGen) ?: activeGen
@@ -86,7 +135,7 @@ class VoiceForegroundService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setContentTitle("Watch Party Voice Active")
-            .setContentText("Mic active for Watch Party voice chat")
+            .setContentText("Voice call active · Low-latency background mode")
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -106,15 +155,26 @@ class VoiceForegroundService : Service() {
             isForegroundStarted = true
         } catch (_: Throwable) {
             isForegroundStarted = false
+            releaseKeepAliveLocks()
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
         val isStale = stopRequested || intentGen < serviceGen.get()
         if (!hasMicPerm || isStale) {
+            releaseKeepAliveLocks()
             stopSelf(startId)
+            return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        acquireKeepAliveLocks()
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (stopRequested) {
+            releaseKeepAliveLocks()
+            stopSelf()
+        }
     }
 
     private fun ensureChannel() {
@@ -136,6 +196,7 @@ class VoiceForegroundService : Service() {
 
     override fun onDestroy() {
         isForegroundStarted = false
+        releaseKeepAliveLocks()
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {

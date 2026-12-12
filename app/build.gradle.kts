@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 90
-        versionName = "0.3.76"
+        versionCode = 91
+        versionName = "0.3.77"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Ultra-low-latency voice upgrade: enabled Android AudioTrack low-latency fast mixer path, native hardware sample rate, fast-draining NetEQ jitter buffer, DSCP QoS packet priority, and 10ms Opus voice framing to cut voice delay by ~120-200ms while keeping Hi-Fi stereo music.")
+        resValue("string", "wp_release_notes", "WhatsApp-grade Background Keep-Alive: added 1-tap Battery Unrestricted permission prompt, Xiaomi HyperOS & OEM Autostart shortcut, BootCompleted receiver, CPU WakeLock + Low-Latency Wi-Fi Lock on voice & media services, and stopWithTask protection so calls and sync stay active when minimized or screen-off.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

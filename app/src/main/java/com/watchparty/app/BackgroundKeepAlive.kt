@@ -1,0 +1,203 @@
+package com.watchparty.app
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+
+data class KeepAliveStatus(
+    val batteryUnrestricted: Boolean,
+    val notificationsGranted: Boolean,
+    val hasOemAutostartScreen: Boolean,
+    val oemLabel: String,
+)
+
+/**
+ * WhatsApp-style Android background survival helper:
+ * - Checks and requests Battery Optimization exemption ("Unrestricted / No restrictions").
+ * - Opens Xiaomi/HyperOS, OnePlus, Oppo, Realme, Vivo, Honor/Huawei OEM Autostart settings.
+ * - Handles boot & app-update broadcasts so channels and settings stay initialized.
+ */
+object BackgroundKeepAlive {
+
+    private val oemAutostartIntents: List<Pair<String, String>> = listOf(
+        // Xiaomi / Redmi / POCO (MIUI & HyperOS)
+        "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+        // OnePlus / OxygenOS / ColorOS / Realme / Oppo
+        "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+        "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+        "com.oppo.safe" to "com.oppo.safe.permission.startup.StartupAppListActivity",
+        "com.oplus.battery" to "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity",
+        "com.oneplus.security" to "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+        // Vivo / iQOO
+        "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+        "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+        // Huawei / Honor
+        "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+        "com.huawei.systemmanager" to "com.huawei.systemmanager.optimize.process.ProtectActivity",
+        // Asus / Samsung fallback
+        "com.asus.mobilemanager" to "com.asus.mobilemanager.powersaver.PowerSaverSettings",
+    )
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        return try {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isNotificationPermissionGranted(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context.applicationContext,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun resolveOemAutostartIntent(context: Context): Intent? {
+        val pm = context.packageManager
+        for ((pkg, cls) in oemAutostartIntents) {
+            val intent = Intent().apply {
+                component = ComponentName(pkg, cls)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val resolved = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            if (resolved != null) return intent
+        }
+        return null
+    }
+
+    fun detectOemLabel(): String {
+        val m = Build.MANUFACTURER.orEmpty().trim()
+        return when {
+            m.equals("xiaomi", true) || m.equals("redmi", true) || m.equals("poco", true) -> "HyperOS / MIUI"
+            m.equals("oneplus", true) -> "OxygenOS"
+            m.equals("realme", true) || m.equals("oppo", true) -> "ColorOS / Realme"
+            m.equals("vivo", true) || m.equals("iqoo", true) -> "Funtouch / OriginOS"
+            m.equals("samsung", true) -> "One UI"
+            m.isNotBlank() -> m.replaceFirstChar { it.uppercase() }
+            else -> "Android"
+        }
+    }
+
+    fun readStatus(context: Context): KeepAliveStatus {
+        return KeepAliveStatus(
+            batteryUnrestricted = isBatteryOptimizationIgnored(context),
+            notificationsGranted = isNotificationPermissionGranted(context),
+            hasOemAutostartScreen = resolveOemAutostartIntent(context) != null,
+            oemLabel = detectOemLabel(),
+        )
+    }
+
+    /** Opens the direct Android system dialog to allow Watch Party unrestricted background battery. */
+    fun requestIgnoreBatteryOptimizations(context: Context): Boolean {
+        val pkgUri = Uri.parse("package:${context.packageName}")
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(directIntent)
+            return true
+        } catch (_: Throwable) {
+        }
+        val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(listIntent)
+            return true
+        } catch (_: Throwable) {
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    /** Opens Xiaomi/HyperOS/OEM Autostart screen (or falls back to App Info -> Battery & Autostart). */
+    fun openOemAutostartOrAppSettings(context: Context): Boolean {
+        val oemIntent = resolveOemAutostartIntent(context)
+        if (oemIntent != null) {
+            try {
+                context.startActivity(oemIntent)
+                return true
+            } catch (_: Throwable) {
+            }
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    fun openNotificationSettings(context: Context): Boolean {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            openAppDetailsSettings(context)
+        }
+    }
+
+    fun openAppDetailsSettings(context: Context): Boolean {
+        return try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}
+
+/**
+ * Re-initializes Watch Party notification channels and local settings immediately after device reboot
+ * or app update so incoming invites and background services stay ready.
+ */
+class BootCompletedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (
+            action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
+            val appCtx = context.applicationContext
+            try {
+                AppSettingsStore.init(appCtx)
+            } catch (_: Throwable) {
+            }
+            try {
+                RoomInviteNotifier.ensureChannel(appCtx)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+}

@@ -139,12 +139,14 @@ fun HomeScreen(
         activity?.moveTaskToBack(true)
     }
 
+    var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
+
     // Check for app updates on launch and whenever Google Sign-In state resolves.
     LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
         vm.checkForUpdates(manual = false)
     }
 
-    // Refresh "Install unknown apps" permission state when user returns from Android Settings.
+    // Refresh "Install unknown apps" and background keep-alive status when returning from Settings.
     DisposableEffect(lifecycleOwner, context) {
         val lifecycle = lifecycleOwner?.lifecycle
         if (lifecycle == null) {
@@ -153,6 +155,7 @@ fun HomeScreen(
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     vm.refreshInstallPermissionState(context)
+                    keepAliveStatus = BackgroundKeepAlive.readStatus(context)
                 }
             }
             lifecycle.addObserver(observer)
@@ -303,6 +306,20 @@ fun HomeScreen(
                 )
             }
         }
+
+            Spacer(Modifier.height(12.dp))
+            BackgroundKeepAliveCard(
+                status = keepAliveStatus,
+                onEnableBatteryUnrestricted = {
+                    BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context)
+                },
+                onEnableNotifications = {
+                    BackgroundKeepAlive.openNotificationSettings(context)
+                },
+                onOpenAutostart = {
+                    BackgroundKeepAlive.openOemAutostartOrAppSettings(context)
+                },
+            )
         }
 
         if (activeRoom != null && activeController != null) {
@@ -1887,3 +1904,179 @@ private fun FriendPairRow(
         }
     }
 }
+
+@Composable
+private fun BackgroundKeepAliveCard(
+    status: KeepAliveStatus,
+    onEnableBatteryUnrestricted: () -> Unit,
+    onEnableNotifications: () -> Unit,
+    onOpenAutostart: () -> Unit,
+) {
+    val allCoreGranted = status.batteryUnrestricted && status.notificationsGranted
+
+    if (allCoreGranted) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Wa.LightCard)
+                .border(1.dp, Wa.Green.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(online = true, size = 8.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Background Active · Unrestricted",
+                    color = Wa.Ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "WakeLock + Low-Latency Wi-Fi Lock active",
+                    color = Wa.Muted,
+                    fontSize = 10.5.sp,
+                )
+            }
+            if (status.hasOemAutostartScreen) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Wa.Green.copy(alpha = 0.14f))
+                        .border(1.dp, Wa.Green.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenAutostart)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Autostart",
+                        color = Wa.GreenDark,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    SectionCard(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        padding = 16.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            SectionLabel("Background Keep-Alive")
+            Text(
+                text = "WhatsApp Mode",
+                color = Wa.GreenDark,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Battery Unrestricted aur Autostart on karo taaki screen off ya background me call, music sync aur invites kabhi band na hon.",
+            color = Wa.Muted,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        KeepAliveActionRow(
+            title = "Battery: Unrestricted",
+            subtitle = if (status.batteryUnrestricted) "Enabled · Doze mode se safe" else "Tap karke No restrictions allow karo",
+            enabled = status.batteryUnrestricted,
+            actionLabel = if (status.batteryUnrestricted) "ON" else "Allow",
+            onClick = onEnableBatteryUnrestricted,
+        )
+
+        if (!status.notificationsGranted) {
+            Spacer(Modifier.height(8.dp))
+            KeepAliveActionRow(
+                title = "Notifications",
+                subtitle = "Friend invites aur active call alerts ke liye",
+                enabled = false,
+                actionLabel = "Allow",
+                onClick = onEnableNotifications,
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        KeepAliveActionRow(
+            title = "${status.oemLabel} Autostart",
+            subtitle = if (status.hasOemAutostartScreen) {
+                "Background Autostart on karne ke liye open karo"
+            } else {
+                "App Info -> Battery / Background usage check karo"
+            },
+            enabled = false,
+            actionLabel = "Open",
+            onClick = onOpenAutostart,
+        )
+    }
+}
+
+@Composable
+private fun KeepAliveActionRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Wa.LightCard)
+            .border(
+                1.dp,
+                if (enabled) Wa.Green.copy(alpha = 0.35f) else Wa.LightLine,
+                RoundedCornerShape(14.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatusDot(online = enabled, size = 8.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Wa.Ink,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = Wa.Muted,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (enabled) Wa.Green.copy(alpha = 0.16f) else Wa.Green)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = actionLabel,
+                color = if (enabled) Wa.GreenDark else Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+

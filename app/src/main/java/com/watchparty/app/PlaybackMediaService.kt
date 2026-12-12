@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaMetadata
@@ -300,7 +301,28 @@ class PlaybackMediaService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var boundExoPlayer: ExoPlayer? = null
     private var activeForwarding: SyncForwardingPlayer? = null
+    private var mediaWakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun acquireMediaWakeLock() {
+        if (mediaWakeLock?.isHeld == true) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            mediaWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WatchParty:MediaSync")?.apply {
+                setReferenceCounted(false)
+                acquire(12L * 60L * 60L * 1000L)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseMediaWakeLock() {
+        try {
+            if (mediaWakeLock?.isHeld == true) mediaWakeLock?.release()
+        } catch (_: Throwable) {
+        }
+        mediaWakeLock = null
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -352,12 +374,14 @@ class PlaybackMediaService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, forwarding)
             .setSessionActivity(sessionActivity)
             .build()
+        acquireMediaWakeLock()
     }
 
     internal fun releaseSessionAndStop(expectedPlayer: ExoPlayer? = null) {
         if (expectedPlayer != null && boundExoPlayer !== expectedPlayer) return
         boundExoPlayer = null
         activeForwarding = null
+        releaseMediaWakeLock()
         mediaSession?.run {
             try {
                 release()
@@ -376,6 +400,7 @@ class PlaybackMediaService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val exo = ActivePlayerBridge.player
         if (exo == null || !exo.playWhenReady) {
+            releaseMediaWakeLock()
             stopSelf()
         }
     }
@@ -384,6 +409,7 @@ class PlaybackMediaService : MediaSessionService() {
         ActivePlayerBridge.unregisterService(this)
         boundExoPlayer = null
         activeForwarding = null
+        releaseMediaWakeLock()
         mediaSession?.run {
             try {
                 release()
