@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -43,6 +45,12 @@ enum class VoiceStatus {
     CONNECTING,
     CONNECTED,
     ERROR,
+}
+
+private enum class MicCaptureProfile {
+    MODERN_VOIP,
+    COMPAT_MIC,
+    FALLBACK_VOICE_REC,
 }
 
 /**
@@ -163,6 +171,38 @@ class VoiceCallManager(
     private val pendingRemoteIce = HashMap<String, MutableList<IceCandidate>>()
     private val bufferedPreEnableSignals = ArrayList<Pair<Long, VoiceSignal>>()
 
+    private var activeMicProfile: MicCaptureProfile = initialMicCaptureProfile()
+    @Volatile
+    private var micCaptureStartedAtMs: Long = 0L
+    @Volatile
+    private var micNonZeroSampleSeen: Boolean = false
+    private var micFallbackJob: Job? = null
+    private var micProfileFallbackInProgress: Boolean = false
+
+    private fun initialMicCaptureProfile(): MicCaptureProfile {
+        val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
+        val brand = Build.BRAND.orEmpty().lowercase()
+        val hardware = Build.HARDWARE.orEmpty().lowercase()
+        val isLegacyMtkOrTranssion = manufacturer.contains("tecno") ||
+            manufacturer.contains("infinix") ||
+            manufacturer.contains("itel") ||
+            manufacturer.contains("transsion") ||
+            brand.contains("tecno") ||
+            brand.contains("infinix") ||
+            brand.contains("itel") ||
+            hardware.startsWith("mt")
+        // Android 8-10 (API 26-29) and older MediaTek/Transsion HALs frequently silence or reject
+        // VOICE_COMMUNICATION + hardware AEC/NS + low-latency AudioRecord while in MODE_NORMAL.
+        // Using AudioSource.MIC with WebRTC's built-in software AEC3/NS works reliably like Snapchat.
+        return if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q ||
+            (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R && isLegacyMtkOrTranssion)
+        ) {
+            MicCaptureProfile.COMPAT_MIC
+        } else {
+            MicCaptureProfile.MODERN_VOIP
+        }
+    }
+
     init {
         AppSettingsStore.init(appCtx)
         scope.launch {
@@ -212,8 +252,10 @@ class VoiceCallManager(
     fun toggleMute(): Boolean {
         if (!voiceEnabled) return false
         selfMuted = !selfMuted
+        val micActive = !selfMuted && !pausedForExternalCall
         try {
-            localAudioTrack?.setEnabled(!selfMuted && !pausedForExternalCall)
+            localAudioTrack?.setEnabled(micActive)
+            audioDeviceModule?.setMicrophoneMute(!micActive)
         } catch (_: Throwable) {
         }
         return selfMuted
@@ -343,6 +385,19 @@ class VoiceCallManager(
                             } else if (remoteSpeaking && (now - lastRemoteSpeechAtMs) >= 900L) {
                                 remoteSpeaking = false
                                 updateMusicDuckState()
+                            }
+                            // Self-healing dead-mic watchdog: if AudioRecord is running unmuted for 3.5s
+                            // and outputs literally 0x0000 digital silence (classic OEM HAL bug), switch
+                            // to a safer mic capture profile automatically.
+                            val captureStart = micCaptureStartedAtMs
+                            if (!selfMuted &&
+                                !pausedForExternalCall &&
+                                !micProfileFallbackInProgress &&
+                                captureStart > 0L &&
+                                !micNonZeroSampleSeen &&
+                                (now - captureStart) >= 3_500L
+                            ) {
+                                triggerMicProfileFallback("silent_pcm")
                             }
                         }
                     }
@@ -527,6 +582,7 @@ class VoiceCallManager(
         iceReconnectCount = 0
         try {
             localAudioTrack?.setEnabled(!pausedForExternalCall)
+            audioDeviceModule?.setMicrophoneMute(pausedForExternalCall)
         } catch (_: Throwable) {
         }
         VoiceForegroundService.start(appCtx)
@@ -560,6 +616,10 @@ class VoiceCallManager(
     }
 
     private fun stopVoiceMode() {
+        micFallbackJob?.cancel(); micFallbackJob = null
+        micProfileFallbackInProgress = false
+        micCaptureStartedAtMs = 0L
+        micNonZeroSampleSeen = false
         voiceEnabled = false
         selfMuted = false
         pausedForExternalCall = false
@@ -648,6 +708,7 @@ class VoiceCallManager(
                         pausedForExternalCall = true
                         try {
                             localAudioTrack?.setEnabled(false)
+                            audioDeviceModule?.setMicrophoneMute(true)
                         } catch (_: Throwable) {
                         }
                         if (voiceStatus == VoiceStatus.CONNECTED) {
@@ -657,6 +718,7 @@ class VoiceCallManager(
                         pausedForExternalCall = false
                         try {
                             localAudioTrack?.setEnabled(!selfMuted)
+                            audioDeviceModule?.setMicrophoneMute(selfMuted)
                         } catch (_: Throwable) {
                         }
                         configureAudioForVoiceCall(true)
@@ -786,33 +848,49 @@ class VoiceCallManager(
     private fun ensureFactoryAndLocalAudio() {
         ensureWebRtcInit(appCtx)
         if (factory == null) {
-            // Best-of-both-worlds audio setup for loud voice over Hi-Fi stereo music:
-            // - Capture mic with VOICE_COMMUNICATION + hardware AEC/NS when supported so Android
-            //   engages its high-gain voice preamp and cancels speaker music bleed cleanly.
-            // - Output remote voice on USAGE_MEDIA in MODE_NORMAL so Bluetooth A2DP / speakers
-            //   stay in full Hi-Fi stereo without degrading to mono telephone audio.
-            val useHwAec = try {
+            // Audio capture strategy:
+            // - MODERN_VOIP (Android 11+ modern HALs): VOICE_COMMUNICATION + HW AEC/NS + 48 kHz fast path.
+            // - COMPAT_MIC (Android <= 10, TECNO/Infinix/Itel/MediaTek legacy HALs, or fallback):
+            //   AudioSource.MIC + WebRTC software AEC3/NS + standard latency + native default sample rate,
+            //   avoiding broken OEM DSP / silent-buffer bugs in MODE_NORMAL.
+            // - FALLBACK_VOICE_REC (emergency fallback): AudioSource.VOICE_RECOGNITION + software AEC3/NS.
+            val profile = activeMicProfile
+            val useModernVoip = profile == MicCaptureProfile.MODERN_VOIP
+            val audioSourceType = when (profile) {
+                MicCaptureProfile.MODERN_VOIP -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                MicCaptureProfile.COMPAT_MIC -> MediaRecorder.AudioSource.MIC
+                MicCaptureProfile.FALLBACK_VOICE_REC -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            }
+            val useHwAec = useModernVoip && try {
                 JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
             } catch (_: Throwable) {
                 false
             }
-            val useHwNs = try {
+            val useHwNs = useModernVoip && try {
                 JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
             } catch (_: Throwable) {
                 false
             }
-            val nativeSampleRate = try {
-                audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
-            } catch (_: Throwable) {
+            val nativeSampleRate = if (useModernVoip) {
+                try {
+                    audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
                 null
             }
-            val supports48kFastPath = nativeSampleRate == 48_000
+            val supports48kFastPath = useModernVoip && nativeSampleRate == 48_000
+            micCaptureStartedAtMs = 0L
+            micNonZeroSampleSeen = false
+
             val admBuilder = JavaAudioDeviceModule.builder(appCtx)
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioSource(audioSourceType)
                 .setUseHardwareAcousticEchoCanceler(useHwAec)
                 .setUseHardwareNoiseSuppressor(useHwNs)
-                // Only enable Android's low-latency fast-mixer path when hardware natively runs at
-                // 48 kHz (Opus's native rate) to avoid 44.1 kHz resampling overhead & underruns.
+                // Only enable Android's low-latency fast-mixer path on Android 11+ when hardware
+                // natively runs at 48 kHz (Opus's native rate) to prevent Android 10 / 44.1 kHz
+                // AudioRecord failures and buffer underruns.
                 .setUseLowLatency(supports48kFastPath)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -820,36 +898,62 @@ class VoiceCallManager(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
+                .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
+                    override fun onWebRtcAudioRecordStart() {
+                        micCaptureStartedAtMs = SystemClock.elapsedRealtime()
+                        micNonZeroSampleSeen = false
+                    }
+
+                    override fun onWebRtcAudioRecordStop() {
+                        micCaptureStartedAtMs = 0L
+                    }
+                })
+                .setSamplesReadyCallback { samples ->
+                    if (micNonZeroSampleSeen) return@setSamplesReadyCallback
+                    val data = samples.data ?: return@setSamplesReadyCallback
+                    var i = 0
+                    val len = data.size - 1
+                    while (i < len) {
+                        if (data[i].toInt() != 0 || data[i + 1].toInt() != 0) {
+                            micNonZeroSampleSeen = true
+                            break
+                        }
+                        i += 16
+                    }
+                }
             if (supports48kFastPath) {
                 admBuilder.setSampleRate(48_000)
             }
             val adm = admBuilder
                 .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
                     override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
-                        Log.w(TAG, "AudioRecord init error: $errorMessage")
+                        Log.w(TAG, "AudioRecord init error ($profile): $errorMessage")
                         CrashReporter.recordNonFatal(
                             "VoiceAudio",
-                            IllegalStateException("AudioRecord init error: $errorMessage"),
+                            IllegalStateException("AudioRecord init error ($profile): $errorMessage"),
                         )
+                        mainHandler.post { triggerMicProfileFallback("init_error") }
                     }
 
                     override fun onWebRtcAudioRecordStartError(
                         errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
                         errorMessage: String?,
                     ) {
-                        Log.w(TAG, "AudioRecord start error ($errorCode): $errorMessage")
+                        Log.w(TAG, "AudioRecord start error ($profile, $errorCode): $errorMessage")
                         CrashReporter.recordNonFatal(
                             "VoiceAudio",
-                            IllegalStateException("AudioRecord start error ($errorCode): $errorMessage"),
+                            IllegalStateException("AudioRecord start error ($profile, $errorCode): $errorMessage"),
                         )
+                        mainHandler.post { triggerMicProfileFallback("start_error_$errorCode") }
                     }
 
                     override fun onWebRtcAudioRecordError(errorMessage: String?) {
-                        Log.w(TAG, "AudioRecord error: $errorMessage")
+                        Log.w(TAG, "AudioRecord error ($profile): $errorMessage")
                         CrashReporter.recordNonFatal(
                             "VoiceAudio",
-                            IllegalStateException("AudioRecord error: $errorMessage"),
+                            IllegalStateException("AudioRecord error ($profile): $errorMessage"),
                         )
+                        mainHandler.post { triggerMicProfileFallback("record_error") }
                     }
                 })
                 .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
@@ -899,7 +1003,85 @@ class VoiceCallManager(
         }
         if (localAudioTrack == null) {
             localAudioTrack = pcf.createAudioTrack("wp-voice-track", audioSource).apply {
-                setEnabled(!selfMuted)
+                setEnabled(!selfMuted && !pausedForExternalCall)
+            }
+        }
+    }
+
+    private fun triggerMicProfileFallback(reason: String) {
+        if (!voiceEnabled || micProfileFallbackInProgress) return
+        val nextProfile = when (activeMicProfile) {
+            MicCaptureProfile.MODERN_VOIP -> MicCaptureProfile.COMPAT_MIC
+            MicCaptureProfile.COMPAT_MIC -> MicCaptureProfile.FALLBACK_VOICE_REC
+            MicCaptureProfile.FALLBACK_VOICE_REC -> return
+        }
+        micProfileFallbackInProgress = true
+        activeMicProfile = nextProfile
+        micCaptureStartedAtMs = 0L
+        micNonZeroSampleSeen = false
+        Log.w(TAG, "Switching voice mic profile to $nextProfile (reason=$reason)")
+        CrashReporter.recordNonFatal(
+            "VoiceMicFallback",
+            IllegalStateException("Mic fallback -> $nextProfile ($reason) on ${Build.MANUFACTURER} ${Build.MODEL} API ${Build.VERSION.SDK_INT}"),
+        )
+
+        micFallbackJob?.cancel()
+        val prevTargetId = activeTargetClientId
+        micFallbackJob = scope.launch {
+            try {
+                closePeerConnectionOnly()
+                releaseFactoryAndAudioModule()
+                // Wait for off-main-thread WebRTC & AudioRecord native release to finish cleanly
+                // so Android 10 / MediaTek AudioHAL does not reject the new AudioRecord open.
+                val disposeBarrier = CompletableDeferred<Unit>()
+                try {
+                    webrtcDisposeExecutor.execute { disposeBarrier.complete(Unit) }
+                } catch (_: Throwable) {
+                    disposeBarrier.complete(Unit)
+                }
+                withTimeoutOrNull(2_000L) { disposeBarrier.await() }
+                delay(150L)
+                if (!voiceEnabled) return@launch
+                ensureFactoryAndLocalAudio()
+                configureAudioForVoiceCall(true)
+                try {
+                    localAudioTrack?.setEnabled(!selfMuted && !pausedForExternalCall)
+                    audioDeviceModule?.setMicrophoneMute(selfMuted || pausedForExternalCall)
+                } catch (_: Throwable) {
+                }
+                val remote = latestPeers.firstOrNull { it.id != myClientId && it.voiceActive }
+                    ?: latestPeers.firstOrNull { prevTargetId.isNotBlank() && it.id == prevTargetId }
+                if (remote != null) {
+                    offerRetryCount = 0
+                    iceReconnectCount = 0
+                    sendOfferTo(remote)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Mic profile fallback failed: ${t.message}")
+            } finally {
+                micProfileFallbackInProgress = false
+            }
+        }
+    }
+
+    private fun releaseFactoryAndAudioModule() {
+        val oldTrack = localAudioTrack
+        localAudioTrack = null
+        val oldSource = audioSource
+        audioSource = null
+        val oldFactory = factory
+        factory = null
+        val oldAdm = audioDeviceModule
+        audioDeviceModule = null
+        if (oldTrack != null || oldSource != null || oldFactory != null || oldAdm != null) {
+            try {
+                webrtcDisposeExecutor.execute {
+                    try { oldTrack?.dispose() } catch (_: Throwable) {}
+                    try { oldSource?.dispose() } catch (_: Throwable) {}
+                    try { oldFactory?.dispose() } catch (_: Throwable) {}
+                    try { oldAdm?.release() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -1570,6 +1752,8 @@ class VoiceCallManager(
     }
 
     fun destroy() {
+        micFallbackJob?.cancel(); micFallbackJob = null
+        micProfileFallbackInProgress = false
         if (voiceEnabled) {
             stopVoiceMode()
         } else {
