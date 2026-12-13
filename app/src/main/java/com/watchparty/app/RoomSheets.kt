@@ -68,8 +68,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -147,6 +153,9 @@ internal fun AudioMixerBottomSheet(
     remoteSpeaking: Boolean,
     remoteAudioLevel: Float,
     remoteVoiceName: String,
+    voiceDiagnostics: VoiceDiagnosticsSnapshot,
+    onRefreshVoiceDiagnostics: () -> Unit,
+    onCycleMicMode: () -> Unit,
     onMusicVolumeChange: (Float) -> Unit,
     onMusicVolumeFinished: () -> Unit,
     onToggleMusicMute: () -> Unit,
@@ -162,10 +171,21 @@ internal fun AudioMixerBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val accent by animateColorAsState(palette.accent, tween(350), label = "mixerAccent")
     val friendLabel = remoteVoiceName.ifBlank { "Friend" }
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     var showingCrossfade by remember { mutableStateOf(false) }
+    var showingDiagnostics by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showingDiagnostics) {
+        if (showingDiagnostics) {
+            while (true) {
+                onRefreshVoiceDiagnostics()
+                delay(400L)
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -466,6 +486,30 @@ internal fun AudioMixerBottomSheet(
                 }
             }
 
+            // Live Voice Diagnostics (Mic & WebRTC Debug Card)
+            VoiceDiagnosticsCard(
+                expanded = showingDiagnostics,
+                diagnostics = voiceDiagnostics,
+                accent = accent,
+                onToggleExpand = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (!showingDiagnostics) onRefreshVoiceDiagnostics()
+                    showingDiagnostics = !showingDiagnostics
+                },
+                onCycleMicMode = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCycleMicMode()
+                },
+                onCopyReport = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(
+                        ClipData.newPlainText("Voice Diagnostics", voiceDiagnostics.toCopyableText()),
+                    )
+                    Toast.makeText(context, "Diagnostics copied!", Toast.LENGTH_SHORT).show()
+                },
+            )
+
             // Quick mic control button
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -543,6 +587,250 @@ internal fun AudioMixerBottomSheet(
                 onBack = { showingCrossfade = false },
             )
         }
+    }
+}
+
+@Composable
+private fun VoiceDiagnosticsCard(
+    expanded: Boolean,
+    diagnostics: VoiceDiagnosticsSnapshot,
+    accent: Color,
+    onToggleExpand: () -> Unit,
+    onCycleMicMode: () -> Unit,
+    onCopyReport: () -> Unit,
+) {
+    val hasError = diagnostics.lastError != "None" && diagnostics.lastError.isNotBlank()
+    val micSilentWarning = diagnostics.micSilencedBySystem || (
+        diagnostics.audioRecordRunning &&
+            diagnostics.localZeroFrames > 50L &&
+            diagnostics.localNonZeroFrames == 0L
+        )
+    val micBadgeText = when {
+        !diagnostics.micPermissionGranted -> "NO PERM"
+        diagnostics.micSilencedBySystem -> "MIC BLOCKED"
+        micSilentWarning -> "SILENT 0%"
+        diagnostics.audioRecordRunning -> "MIC ${diagnostics.localMicLevelPct}%"
+        else -> "IDLE"
+    }
+    val micBadgeColor = when {
+        !diagnostics.micPermissionGranted || micSilentWarning -> Color(0xFFFF7A8A)
+        diagnostics.audioRecordRunning && diagnostics.localMicLevelPct > 0 -> Wa.Green
+        else -> Wa.DarkMuted
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF121B22))
+            .border(1.dp, if (micSilentWarning || hasError) Color(0xFFFF7A8A).copy(alpha = 0.45f) else Wa.DarkLine, RoundedCornerShape(20.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Voice Diagnostics",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (expanded) "Live mic level, packets & mode test" else "Mic test & live debug info dekho",
+                    color = Wa.DarkMuted,
+                    fontSize = 11.5.sp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(micBadgeColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = micBadgeText,
+                    color = micBadgeColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Toggle voice diagnostics",
+                tint = Wa.DarkMuted,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.55f))
+
+                // Live Mic Input Meter Bar
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Local Mic Input (bolo aur bar dekho)",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.sp,
+                        )
+                        Text(
+                            text = "${diagnostics.localMicLevelPct}%",
+                            color = if (diagnostics.localMicLevelPct > 0) Wa.Green else Color(0xFFFF7A8A),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (diagnostics.localMicLevelPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        color = if (diagnostics.localMicLevelPct > 0) Wa.Green else Color(0xFFFF7A8A),
+                        trackColor = Color.White.copy(alpha = 0.10f),
+                    )
+                }
+
+                // Compact live metrics box
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF0C1318))
+                        .border(1.dp, Wa.DarkLine.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val sentKb = diagnostics.outboundBytesSent / 1024L
+                    val pingTxt = diagnostics.pingMs?.let { "${it}ms" } ?: "—"
+                    DiagMetricLine("Mic Mode", "${diagnostics.micProfileLabel.ifBlank { "—" }} · ${diagnostics.audioModeLabel}")
+                    DiagMetricLine(
+                        "AudioRecord",
+                        "${if (diagnostics.audioRecordRunning) "RUNNING" else "STOPPED"} (ok:${diagnostics.localNonZeroFrames} / zero:${diagnostics.localZeroFrames})",
+                        valueColor = if (micSilentWarning) Color(0xFFFF7A8A) else Color.White,
+                    )
+                    DiagMetricLine(
+                        "RTP Sent",
+                        "${diagnostics.outboundPacketsSent} pkts (${sentKb} KB)",
+                        valueColor = if (diagnostics.outboundPacketsSent > 0L) Wa.Green else Color(0xFFFFB74D),
+                    )
+                    DiagMetricLine(
+                        "RTP Recv",
+                        "${diagnostics.inboundPacketsReceived} pkts (lvl ${diagnostics.inboundAudioLevelPct}%)",
+                    )
+                    DiagMetricLine("ICE / Route", "${diagnostics.iceState} · ${diagnostics.iceRoute} · $pingTxt")
+                    DiagMetricLine(
+                        "Mic Lock",
+                        "${if (diagnostics.micSilencedBySystem) "BLOCKED by other app!" else "Clear"} · Recs:${diagnostics.activeRecCount} · ${diagnostics.micInputDevice}",
+                        valueColor = if (diagnostics.micSilencedBySystem) Color(0xFFFF7A8A) else Wa.Green,
+                    )
+                    DiagMetricLine(
+                        "Flags",
+                        "Perm:${if (diagnostics.micPermissionGranted) "OK" else "NO"} · Track:${if (diagnostics.trackEnabled) "ON" else "OFF"} · SysMute:${if (diagnostics.systemMicMuted) "YES" else "No"}",
+                        valueColor = if (!diagnostics.micPermissionGranted || diagnostics.systemMicMuted || !diagnostics.trackEnabled) Color(0xFFFF7A8A) else Wa.DarkText,
+                    )
+                    DiagMetricLine("Device", diagnostics.deviceSummary)
+                    DiagMetricLine(
+                        "Last Event",
+                        diagnostics.lastError,
+                        valueColor = if (hasError) Color(0xFFFFB74D) else Wa.DarkMuted,
+                    )
+                }
+
+                // Action buttons: live mic-mode switcher + copy report
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onCycleMicMode),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Switch Mic Mode",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                            .clickable(onClick = onCopyReport),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Copy Report",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagMetricLine(
+    label: String,
+    value: String,
+    valueColor: Color = Color.White,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            color = Wa.DarkMuted,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            color = valueColor,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

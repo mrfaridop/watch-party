@@ -784,6 +784,9 @@ fun RoomScreen(
             remoteSpeaking = voiceManager.remoteSpeaking,
             remoteAudioLevel = voiceManager.remoteAudioLevel,
             remoteVoiceName = voiceManager.remoteVoiceName,
+            voiceDiagnostics = voiceManager.diagnostics,
+            onRefreshVoiceDiagnostics = { voiceManager.refreshDiagnosticsSnapshot() },
+            onCycleMicMode = { voiceManager.cycleMicCaptureProfile() },
             onMusicVolumeChange = {
                 controller.userAdjustingVolume = true
                 controller.setLocalMusicVolume(it)

@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 93
-        versionName = "0.3.79"
+        versionCode = 95
+        versionName = "0.3.81"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Android 10 & MediaTek/TECNO Mic Fix: fixed silent or blocked microphone capture on Android 10 (API 29) and MediaTek/Transsion devices by switching to universal AudioSource.MIC with WebRTC software AEC3/NS and standard latency, plus a self-healing dead-mic watchdog that automatically falls back to VOICE_RECOGNITION if an OEM HAL ever outputs silent PCM or fails AudioRecord.")
+        resValue("string", "wp_release_notes", "Android 10+ Mic-Lock Diagnostics & Smart Silence Guard: detects when another app (WhatsApp/Call/Recorder) silences Watch Party microphone via AudioRecordingConfiguration.isClientSilenced, shows active mic hardware & recording count, and waits 6s before triggering silent-PCM mic fallback.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
