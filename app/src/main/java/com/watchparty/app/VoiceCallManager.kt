@@ -1,7 +1,10 @@
 package com.watchparty.app
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
@@ -54,7 +57,7 @@ enum class MicCaptureProfile(val label: String) {
     MODERN_VOIP("VoIP Fast (Normal)"),
     COMPAT_MIC("Compat MIC (Normal)"),
     FALLBACK_VOICE_REC("Voice Rec (Normal)"),
-    COMM_MODE("Call Mode (WhatsApp)"),
+    COMM_MODE("Bluetooth / Call"),
 }
 
 data class VoiceDiagnosticsSnapshot(
@@ -165,6 +168,8 @@ class VoiceCallManager(
         private set
     var autoDuckEnabled by mutableStateOf(AppSettingsStore.getAutoDuckEnabled(appCtx))
         private set
+    var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
+        private set
     var remoteSpeaking by mutableStateOf(false)
         private set
     var remoteAudioLevel by mutableStateOf(0f)
@@ -207,6 +212,9 @@ class VoiceCallManager(
     private var networkWasLost = false
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var audioModeListener: AudioManager.OnModeChangedListener? = null
+    private var btScoReceiver: BroadcastReceiver? = null
+    private var btScoStarted: Boolean = false
+    private var btScoRetryCount: Int = 0
 
     private var lastSignalPeerId: String = ""
     private var lastSignalAtElapsedMs: Long = 0L
@@ -239,7 +247,7 @@ class VoiceCallManager(
     private var micFallbackJob: Job? = null
     private var micProfileFallbackInProgress: Boolean = false
 
-    private fun initialMicCaptureProfile(): MicCaptureProfile {
+    private fun baseNonBtCaptureProfile(): MicCaptureProfile {
         val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
         val brand = Build.BRAND.orEmpty().lowercase()
         val hardware = Build.HARDWARE.orEmpty().lowercase()
@@ -260,6 +268,14 @@ class VoiceCallManager(
             MicCaptureProfile.COMPAT_MIC
         } else {
             MicCaptureProfile.MODERN_VOIP
+        }
+    }
+
+    private fun initialMicCaptureProfile(): MicCaptureProfile {
+        return if (AppSettingsStore.getBluetoothMicEnabled(appCtx)) {
+            MicCaptureProfile.COMM_MODE
+        } else {
+            baseNonBtCaptureProfile()
         }
     }
 
@@ -287,6 +303,21 @@ class VoiceCallManager(
                 if (autoDuckEnabled != enabled) {
                     autoDuckEnabled = enabled
                     updateMusicDuckState()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.bluetoothMicEnabledFlow.collect { enabled ->
+                if (bluetoothMicEnabled != enabled) {
+                    bluetoothMicEnabled = enabled
+                    if (!voiceEnabled) {
+                        activeMicProfile = if (enabled) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
+                        refreshDiagnosticsSnapshot()
+                    } else if (enabled && activeMicProfile != MicCaptureProfile.COMM_MODE) {
+                        switchToMicCaptureProfile(MicCaptureProfile.COMM_MODE, reason = "bt_mic_pref")
+                    } else if (!enabled && activeMicProfile == MicCaptureProfile.COMM_MODE) {
+                        switchToMicCaptureProfile(baseNonBtCaptureProfile(), reason = "bt_mic_pref_off")
+                    }
                 }
             }
         }
@@ -341,6 +372,26 @@ class VoiceCallManager(
         autoDuckEnabled = enabled
         AppSettingsStore.setAutoDuckEnabled(appCtx, enabled)
         updateMusicDuckState()
+    }
+
+    fun setBluetoothMic(enabled: Boolean) {
+        if (bluetoothMicEnabled == enabled) return
+        bluetoothMicEnabled = enabled
+        AppSettingsStore.setBluetoothMicEnabled(appCtx, enabled)
+        if (!voiceEnabled) {
+            activeMicProfile = if (enabled) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
+            refreshDiagnosticsSnapshot()
+            return
+        }
+        if (enabled) {
+            if (activeMicProfile != MicCaptureProfile.COMM_MODE) {
+                switchToMicCaptureProfile(MicCaptureProfile.COMM_MODE, reason = "bt_mic_on")
+            } else {
+                configureAudioForVoiceCall(true)
+            }
+        } else if (activeMicProfile == MicCaptureProfile.COMM_MODE) {
+            switchToMicCaptureProfile(baseNonBtCaptureProfile(), reason = "bt_mic_off")
+        }
     }
 
     private fun desiredRemoteVoiceVolume(): Double {
@@ -783,9 +834,17 @@ class VoiceCallManager(
     }
 
     private fun startVoiceMode() {
+        if (bluetoothMicEnabled && activeMicProfile != MicCaptureProfile.COMM_MODE) {
+            activeMicProfile = MicCaptureProfile.COMM_MODE
+        }
+        if (activeMicProfile == MicCaptureProfile.COMM_MODE) {
+            // Start Bluetooth SCO / MODE_IN_COMMUNICATION early so AudioRecord attaches to BT cleanly.
+            configureAudioForVoiceCall(true)
+        }
         try {
             ensureFactoryAndLocalAudio()
         } catch (_: Throwable) {
+            configureAudioForVoiceCall(false)
             voiceEnabled = false
             voiceStatus = VoiceStatus.ERROR
             statusMessage = "Mic start nahi ho paya"
@@ -923,6 +982,7 @@ class VoiceCallManager(
                     val externalCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
                     if (externalCall && !pausedForExternalCall) {
                         pausedForExternalCall = true
+                        stopBluetoothScoIfNeeded()
                         try {
                             localAudioTrack?.setEnabled(false)
                             audioDeviceModule?.setMicrophoneMute(true)
@@ -949,6 +1009,66 @@ class VoiceCallManager(
             try {
                 audioManager.addOnModeChangedListener(appCtx.mainExecutor, modeListener)
                 audioModeListener = modeListener
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 4. Legacy Bluetooth SCO audio connection state updates (Android 8-11)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
+                    val state = intent.getIntExtra(
+                        AudioManager.EXTRA_SCO_AUDIO_STATE,
+                        AudioManager.SCO_AUDIO_STATE_ERROR,
+                    )
+                    mainHandler.post {
+                        if (!voiceEnabled) return@post
+                        when (state) {
+                            AudioManager.SCO_AUDIO_STATE_CONNECTED -> {
+                                btScoRetryCount = 0
+                                if (!pausedForExternalCall && activeMicProfile == MicCaptureProfile.COMM_MODE) {
+                                    try {
+                                        @Suppress("DEPRECATION")
+                                        audioManager.isBluetoothScoOn = true
+                                    } catch (_: Throwable) {
+                                    }
+                                    applyPreferredInputDevice(findBluetoothInputDevice())
+                                }
+                                refreshDiagnosticsSnapshot()
+                            }
+                            AudioManager.SCO_AUDIO_STATE_DISCONNECTED -> {
+                                if (!pausedForExternalCall &&
+                                    activeMicProfile == MicCaptureProfile.COMM_MODE &&
+                                    hasBluetoothAudioOutputDevice() &&
+                                    btScoRetryCount < 1
+                                ) {
+                                    btScoRetryCount++
+                                    btScoStarted = false
+                                    mainHandler.postDelayed({
+                                        if (voiceEnabled &&
+                                            !pausedForExternalCall &&
+                                            activeMicProfile == MicCaptureProfile.COMM_MODE
+                                        ) {
+                                            configureAudioForVoiceCall(true)
+                                        }
+                                    }, 500L)
+                                }
+                                refreshDiagnosticsSnapshot()
+                            }
+                        }
+                    }
+                }
+            }
+            try {
+                val filter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    appCtx.registerReceiver(receiver, filter)
+                }
+                btScoReceiver = receiver
             } catch (_: Throwable) {
             }
         }
@@ -984,6 +1104,15 @@ class VoiceCallManager(
                     audioManager.removeOnModeChangedListener(modeListener)
                 } catch (_: Throwable) {
                 }
+            }
+        }
+
+        val scoRec = btScoReceiver
+        btScoReceiver = null
+        if (scoRec != null) {
+            try {
+                appCtx.unregisterReceiver(scoRec)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -1254,9 +1383,12 @@ class VoiceCallManager(
 
     private fun triggerMicProfileFallback(reason: String) {
         if (!voiceEnabled || micProfileFallbackInProgress) return
+        val btConnected = hasBluetoothAudioOutputDevice() || findBluetoothInputDevice() != null
         val nextProfile = when (activeMicProfile) {
             MicCaptureProfile.MODERN_VOIP -> MicCaptureProfile.COMPAT_MIC
-            MicCaptureProfile.COMPAT_MIC -> MicCaptureProfile.FALLBACK_VOICE_REC
+            MicCaptureProfile.COMPAT_MIC -> {
+                if (btConnected) MicCaptureProfile.COMM_MODE else MicCaptureProfile.FALLBACK_VOICE_REC
+            }
             MicCaptureProfile.FALLBACK_VOICE_REC -> MicCaptureProfile.COMM_MODE
             MicCaptureProfile.COMM_MODE -> return
         }
@@ -1273,14 +1405,14 @@ class VoiceCallManager(
         latestLocalMicPeakPct = 0
         localNonZeroFrameCount = 0L
         localZeroFrameCount = 0L
-        if (reason != "manual_switch") {
+        if (reason != "manual_switch" && reason != "bt_mic_on" && reason != "bt_mic_off" && reason != "bt_mic_pref" && reason != "bt_mic_pref_off") {
             lastDiagnosticError = "Fallback -> ${nextProfile.label} ($reason)".take(120)
             CrashReporter.recordNonFatal(
                 "VoiceMicFallback",
                 IllegalStateException("Mic fallback -> $nextProfile ($reason) on ${Build.MANUFACTURER} ${Build.MODEL} API ${Build.VERSION.SDK_INT}"),
             )
         } else {
-            lastDiagnosticError = "Manual -> ${nextProfile.label}".take(120)
+            lastDiagnosticError = "Switch -> ${nextProfile.label}".take(120)
         }
         Log.w(TAG, "Switching voice mic profile to $nextProfile (reason=$reason)")
         refreshDiagnosticsSnapshot()
@@ -1302,6 +1434,11 @@ class VoiceCallManager(
                 withTimeoutOrNull(2_000L) { disposeBarrier.await() }
                 delay(150L)
                 if (!voiceEnabled) return@launch
+                if (nextProfile == MicCaptureProfile.COMM_MODE) {
+                    configureAudioForVoiceCall(true)
+                } else {
+                    stopBluetoothScoIfNeeded()
+                }
                 ensureFactoryAndLocalAudio()
                 configureAudioForVoiceCall(true)
                 try {
@@ -1923,32 +2060,155 @@ class VoiceCallManager(
         }
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(appCtx, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun findBluetoothInputDevice(): AudioDeviceInfo? {
+        if (!hasBluetoothConnectPermission()) return null
+        return try {
+            val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+                    ?: inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            } else {
+                inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hasBluetoothAudioOutputDevice(): Boolean {
+        if (!hasBluetoothConnectPermission()) return false
+        return try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { info ->
+                info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun hasWiredOrUsbAudioOutputDevice(): Boolean {
+        return try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { info ->
+                info.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    info.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    info.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    info.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun applyPreferredInputDevice(device: AudioDeviceInfo?) {
+        try {
+            audioDeviceModule?.setPreferredInputDevice(device)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun stopBluetoothScoIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                audioManager.clearCommunicationDevice()
+            } catch (_: Throwable) {
+            }
+        } else {
+            try {
+                @Suppress("DEPRECATION")
+                if (btScoStarted || audioManager.isBluetoothScoOn) {
+                    @Suppress("DEPRECATION")
+                    audioManager.isBluetoothScoOn = false
+                    @Suppress("DEPRECATION")
+                    audioManager.stopBluetoothSco()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                btScoStarted = false
+                btScoRetryCount = 0
+            }
+        }
+    }
+
     private fun configureAudioForVoiceCall(active: Boolean) {
         try {
             // Never hijack an active SIM or WhatsApp phone call.
             if (isExternalPhoneCallActive()) return
             if (active && activeMicProfile == MicCaptureProfile.COMM_MODE) {
-                // WhatsApp-style VoIP call mode fallback for OEM HALs that silence mic in MODE_NORMAL.
+                // WhatsApp-style VoIP + Bluetooth SCO/BLE mode (works even when phone built-in mic is broken).
                 if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
                     audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
                 }
-                val hasExternalAudio = try {
-                    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any(::isVoiceRelevantAudioDevice)
-                } catch (_: Throwable) {
-                    false
-                }
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                    @Suppress("DEPRECATION")
-                    audioManager.isSpeakerphoneOn = !hasExternalAudio
+                val btInput = findBluetoothInputDevice()
+                val hasBt = btInput != null || hasBluetoothAudioOutputDevice()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val commDevices = try {
+                        audioManager.availableCommunicationDevices
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    val targetDevice = when {
+                        hasBluetoothConnectPermission() -> {
+                            commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+                                ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                                ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+                                ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+                                ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                        }
+                        else -> {
+                            commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+                                ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+                                ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                        }
+                    }
+                    if (targetDevice != null) {
+                        try {
+                            audioManager.setCommunicationDevice(targetDevice)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    applyPreferredInputDevice(if (hasBt) btInput else null)
+                } else {
+                    if (hasBt) {
+                        @Suppress("DEPRECATION")
+                        audioManager.isSpeakerphoneOn = false
+                        @Suppress("DEPRECATION")
+                        audioManager.isBluetoothScoOn = true
+                        if (!btScoStarted) {
+                            try {
+                                @Suppress("DEPRECATION")
+                                audioManager.startBluetoothSco()
+                                btScoStarted = true
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        applyPreferredInputDevice(btInput)
+                    } else {
+                        stopBluetoothScoIfNeeded()
+                        @Suppress("DEPRECATION")
+                        audioManager.isSpeakerphoneOn = !hasWiredOrUsbAudioOutputDevice()
+                        applyPreferredInputDevice(null)
+                    }
                 }
                 audioManager.isMicrophoneMute = false
+                refreshDiagnosticsSnapshot()
                 return
             }
             // Stay in MODE_NORMAL so Android keeps stereo speakers / Bluetooth A2DP
             // in original Hi-Fi music quality rather than switching to mono call audio.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice()
-            } else {
+            stopBluetoothScoIfNeeded()
+            applyPreferredInputDevice(null)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = false
             }

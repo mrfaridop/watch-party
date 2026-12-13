@@ -796,6 +796,8 @@ fun RoomScreen(
             onVoiceGainChange = { voiceManager.setVoiceGainLevel(it) },
             onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
             onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
+            bluetoothMicEnabled = voiceManager.bluetoothMicEnabled,
+            onToggleBluetoothMic = { voiceManager.setBluetoothMic(it) },
             onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
             onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },
             onChangeCrossfadeSecondsFinished = { controller.commitCrossfadeSettings() },

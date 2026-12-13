@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.81';
-const BUILD_NUM = 95;
+const VERSION = '0.3.82';
+const BUILD_NUM = 96;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Android 10+ Mic-Lock Diagnostics & Smart Silence Guard: detects when another app (WhatsApp/Call/Recorder) silences Watch Party microphone via AudioRecordingConfiguration.isClientSilenced, shows active mic hardware & recording count, and waits 6s before triggering silent-PCM mic fallback.';
+const RELEASE_NOTES = 'Bluetooth Mic Support (Android 8-16): added Bluetooth SCO/BLE headset mic routing + AudioMixer Bluetooth Mic toggle so phones with broken built-in mics can talk clearly via Bluetooth earbuds or neckband on Android 10+.';
 
 function fileSizeBytes(filePath) {
   try {

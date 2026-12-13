@@ -162,6 +162,8 @@ internal fun AudioMixerBottomSheet(
     onVoiceGainChange: (Float) -> Unit,
     onToggleVoiceBoost: () -> Unit,
     onToggleAutoDuck: (Boolean) -> Unit,
+    bluetoothMicEnabled: Boolean,
+    onToggleBluetoothMic: (Boolean) -> Unit,
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
     onChangeCrossfadeSecondsFinished: () -> Unit,
@@ -433,6 +435,36 @@ internal fun AudioMixerBottomSheet(
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = Wa.Green,
+                        ),
+                    )
+                }
+                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleBluetoothMic(!bluetoothMicEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Bluetooth Mic",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Earbuds/neckband mic se bolo (phone mic kharab ho to)",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Switch(
+                        checked = bluetoothMicEnabled,
+                        onCheckedChange = onToggleBluetoothMic,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF4FC3F7),
                         ),
                     )
                 }

@@ -134,6 +134,7 @@ object AppSettingsStore {
     private val KEY_VOICE_BOOST_ENABLED = booleanPreferencesKey("voice_boost_enabled")
     private val KEY_VOICE_GAIN = floatPreferencesKey("voice_gain_multiplier")
     private val KEY_AUTO_DUCK_ENABLED = booleanPreferencesKey("voice_auto_duck_enabled")
+    private val KEY_BLUETOOTH_MIC_ENABLED = booleanPreferencesKey("voice_bluetooth_mic_enabled")
     private val KEY_CROSSFADE_MODE = intPreferencesKey("crossfade_mode")
     private val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
     private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
@@ -166,6 +167,9 @@ object AppSettingsStore {
 
     private val _autoDuckEnabled = MutableStateFlow(true)
     val autoDuckEnabledFlow: StateFlow<Boolean> = _autoDuckEnabled.asStateFlow()
+
+    private val _bluetoothMicEnabled = MutableStateFlow(false)
+    val bluetoothMicEnabledFlow: StateFlow<Boolean> = _bluetoothMicEnabled.asStateFlow()
 
     private val _crossfadeMode = MutableStateFlow(CrossfadeMode.AUTOMATIC)
     val crossfadeModeFlow: StateFlow<Int> = _crossfadeMode.asStateFlow()
@@ -205,6 +209,7 @@ object AppSettingsStore {
                             _voiceBoostEnabled.value = prefs[KEY_VOICE_BOOST_ENABLED] ?: true
                             _voiceGain.value = (prefs[KEY_VOICE_GAIN] ?: 1.35f).coerceIn(0.2f, 2.0f)
                             _autoDuckEnabled.value = prefs[KEY_AUTO_DUCK_ENABLED] ?: true
+                            _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: false
                             _crossfadeMode.value = CrossfadeMode.coerce(
                                 prefs[KEY_CROSSFADE_MODE] ?: CrossfadeMode.AUTOMATIC,
                             )
@@ -343,6 +348,25 @@ object AppSettingsStore {
             try {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_AUTO_DUCK_ENABLED] = enabled
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getBluetoothMicEnabled(context: Context): Boolean {
+        init(context)
+        return _bluetoothMicEnabled.value
+    }
+
+    fun setBluetoothMicEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _bluetoothMicEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_BLUETOOTH_MIC_ENABLED] = enabled
                 }
             } catch (_: Throwable) {
             }

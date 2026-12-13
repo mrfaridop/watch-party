@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 95
-        versionName = "0.3.81"
+        versionCode = 96
+        versionName = "0.3.82"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Android 10+ Mic-Lock Diagnostics & Smart Silence Guard: detects when another app (WhatsApp/Call/Recorder) silences Watch Party microphone via AudioRecordingConfiguration.isClientSilenced, shows active mic hardware & recording count, and waits 6s before triggering silent-PCM mic fallback.")
+        resValue("string", "wp_release_notes", "Bluetooth Mic Support (Android 8-16): added Bluetooth SCO/BLE headset mic routing + AudioMixer Bluetooth Mic toggle so phones with broken built-in mics can talk clearly via Bluetooth earbuds or neckband on Android 10+.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
