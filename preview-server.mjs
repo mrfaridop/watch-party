@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.82';
-const BUILD_NUM = 96;
+const VERSION = '0.3.83';
+const BUILD_NUM = 97;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Bluetooth Mic Support (Android 8-16): added Bluetooth SCO/BLE headset mic routing + AudioMixer Bluetooth Mic toggle so phones with broken built-in mics can talk clearly via Bluetooth earbuds or neckband on Android 10+.';
+const RELEASE_NOTES = 'REA-Audited Mic & Bluetooth SCO Polish: fixes Android 10 Bluetooth SCO registration race, adds one-shot COMM_MODE SCO AudioRecord rebind, requests BLUETOOTH_CONNECT on Android 12+ toggle, syncs Mic Mode switcher with Bluetooth Mic preference, and targets Watch Party session in mic diagnostics.';
 
 function fileSizeBytes(filePath) {
   try {

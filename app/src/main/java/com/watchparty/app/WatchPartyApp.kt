@@ -14,6 +14,7 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 class WatchPartyApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppSettingsStore.init(this)
         CrashReporter.init(this)
     }
 }

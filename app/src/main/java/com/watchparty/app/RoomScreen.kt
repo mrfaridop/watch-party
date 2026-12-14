@@ -797,7 +797,15 @@ fun RoomScreen(
             onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
             onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
             bluetoothMicEnabled = voiceManager.bluetoothMicEnabled,
-            onToggleBluetoothMic = { voiceManager.setBluetoothMic(it) },
+            onToggleBluetoothMic = { enabled ->
+                voiceManager.setBluetoothMic(enabled)
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    voicePermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+                }
+            },
             onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
             onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },
             onChangeCrossfadeSecondsFinished = { controller.commitCrossfadeSettings() },

@@ -215,6 +215,7 @@ class VoiceCallManager(
     private var btScoReceiver: BroadcastReceiver? = null
     private var btScoStarted: Boolean = false
     private var btScoRetryCount: Int = 0
+    private var commModeScoRebindAttempted: Boolean = false
 
     private var lastSignalPeerId: String = ""
     private var lastSignalAtElapsedMs: Long = 0L
@@ -446,32 +447,38 @@ class VoiceCallManager(
         val inputDeviceLabel: String,
     )
 
+    private fun currentAudioSourceInt(): Int = when (activeMicProfile) {
+        MicCaptureProfile.MODERN_VOIP,
+        MicCaptureProfile.COMM_MODE -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        MicCaptureProfile.COMPAT_MIC -> MediaRecorder.AudioSource.MIC
+        MicCaptureProfile.FALLBACK_VOICE_REC -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+    }
+
     private fun readRecordingHealthInfo(): RecordingHealthInfo {
         return try {
             val list = audioManager.activeRecordingConfigurations
             if (list.isEmpty()) {
                 return RecordingHealthInfo(false, 0, "—")
             }
-            var anySilenced = false
-            val firstDev = list.firstOrNull()?.audioDevice
-            val devLabel = when (firstDev?.type) {
+            val expectedSource = currentAudioSourceInt()
+            val ownCfg = list.firstOrNull { it.clientAudioSource == expectedSource }
+                ?: list.firstOrNull()
+            val dev = ownCfg?.audioDevice
+            val devLabel = when (dev?.type) {
                 AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Builtin Mic"
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO"
                 AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired Headset"
                 AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "USB Mic"
                 AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLE Headset"
-                else -> firstDev?.productName?.toString()?.take(20)?.takeIf { it.isNotBlank() } ?: "Mic (${firstDev?.type ?: "?"})"
+                else -> dev?.productName?.toString()?.take(20)?.takeIf { it.isNotBlank() } ?: "Mic (${dev?.type ?: "?"})"
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                for (cfg in list) {
-                    if (cfg.isClientSilenced) {
-                        anySilenced = true
-                        break
-                    }
-                }
+            val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ownCfg?.isClientSilenced == true
+            } else {
+                false
             }
             RecordingHealthInfo(
-                silencedBySystem = anySilenced,
+                silencedBySystem = silenced,
                 activeCount = list.size,
                 inputDeviceLabel = devLabel,
             )
@@ -529,6 +536,11 @@ class VoiceCallManager(
             MicCaptureProfile.FALLBACK_VOICE_REC -> MicCaptureProfile.COMM_MODE
             MicCaptureProfile.COMM_MODE -> MicCaptureProfile.MODERN_VOIP
             MicCaptureProfile.MODERN_VOIP -> MicCaptureProfile.COMPAT_MIC
+        }
+        val nextBtPref = next == MicCaptureProfile.COMM_MODE
+        if (bluetoothMicEnabled != nextBtPref) {
+            bluetoothMicEnabled = nextBtPref
+            AppSettingsStore.setBluetoothMicEnabled(appCtx, nextBtPref)
         }
         if (!voiceEnabled) {
             activeMicProfile = next
@@ -834,9 +846,11 @@ class VoiceCallManager(
     }
 
     private fun startVoiceMode() {
+        commModeScoRebindAttempted = false
         if (bluetoothMicEnabled && activeMicProfile != MicCaptureProfile.COMM_MODE) {
             activeMicProfile = MicCaptureProfile.COMM_MODE
         }
+        startSystemCallbacks()
         if (activeMicProfile == MicCaptureProfile.COMM_MODE) {
             // Start Bluetooth SCO / MODE_IN_COMMUNICATION early so AudioRecord attaches to BT cleanly.
             configureAudioForVoiceCall(true)
@@ -844,6 +858,7 @@ class VoiceCallManager(
         try {
             ensureFactoryAndLocalAudio()
         } catch (_: Throwable) {
+            stopSystemCallbacks()
             configureAudioForVoiceCall(false)
             voiceEnabled = false
             voiceStatus = VoiceStatus.ERROR
@@ -864,7 +879,6 @@ class VoiceCallManager(
         VoiceForegroundService.start(appCtx)
         onVoiceCallModeChanged(true)
         configureAudioForVoiceCall(true)
-        startSystemCallbacks()
         CloudflareTurnProvider.prefetchAsync()
         onSendVoiceActive(true, false)
 
@@ -1132,6 +1146,7 @@ class VoiceCallManager(
     }
 
     private fun scheduleAudioRoutingRefresh() {
+        commModeScoRebindAttempted = false
         audioDeviceDebounceJob?.cancel()
         audioDeviceDebounceJob = scope.launch {
             delay(250L)
@@ -1390,7 +1405,16 @@ class VoiceCallManager(
                 if (btConnected) MicCaptureProfile.COMM_MODE else MicCaptureProfile.FALLBACK_VOICE_REC
             }
             MicCaptureProfile.FALLBACK_VOICE_REC -> MicCaptureProfile.COMM_MODE
-            MicCaptureProfile.COMM_MODE -> return
+            MicCaptureProfile.COMM_MODE -> {
+                // On Android 10, Bluetooth SCO can finish connecting after AudioRecord already opened.
+                // Perform one clean AudioRecord re-bind in COMM_MODE if BT is connected and frames are silent.
+                if (btConnected && !commModeScoRebindAttempted) {
+                    commModeScoRebindAttempted = true
+                    MicCaptureProfile.COMM_MODE
+                } else {
+                    return
+                }
+            }
         }
         switchToMicCaptureProfile(nextProfile, reason)
     }
@@ -2179,11 +2203,9 @@ class VoiceCallManager(
                     }
                     applyPreferredInputDevice(if (hasBt) btInput else null)
                 } else {
-                    if (hasBt) {
+                    if (hasBt && audioManager.isBluetoothScoAvailableOffCall) {
                         @Suppress("DEPRECATION")
                         audioManager.isSpeakerphoneOn = false
-                        @Suppress("DEPRECATION")
-                        audioManager.isBluetoothScoOn = true
                         if (!btScoStarted) {
                             try {
                                 @Suppress("DEPRECATION")
@@ -2192,6 +2214,8 @@ class VoiceCallManager(
                             } catch (_: Throwable) {
                             }
                         }
+                        @Suppress("DEPRECATION")
+                        audioManager.isBluetoothScoOn = true
                         applyPreferredInputDevice(btInput)
                     } else {
                         stopBluetoothScoIfNeeded()
