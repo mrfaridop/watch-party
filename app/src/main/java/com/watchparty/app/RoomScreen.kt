@@ -797,6 +797,7 @@ fun RoomScreen(
             onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
             onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
             bluetoothMicEnabled = voiceManager.bluetoothMicEnabled,
+            bluetoothHeadsetConnected = voiceManager.bluetoothHeadsetConnected,
             onToggleBluetoothMic = { enabled ->
                 voiceManager.setBluetoothMic(enabled)
                 if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&

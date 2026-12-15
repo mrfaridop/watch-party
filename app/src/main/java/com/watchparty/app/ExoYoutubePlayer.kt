@@ -483,16 +483,11 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    fun isZoomFill(): Boolean = zoomFillEnabled
-
     fun toggleZoomFill(): Boolean {
         zoomFillEnabled = !zoomFillEnabled
         applyResizeMode()
         return zoomFillEnabled
     }
-
-    fun hasCaptions(): Boolean = hasCaptionsTrack
-    fun areCaptionsEnabled(): Boolean = captionsEnabled
 
     fun toggleCaptions(): Boolean {
         val p = player ?: return false
@@ -507,8 +502,6 @@ class ExoYoutubePlayer(context: Context) {
         onCaptionsAvailabilityChanged?.invoke(hasCaptionsTrack, captionsEnabled)
         return captionsEnabled
     }
-
-    fun getPlaybackSpeed(): Float = playbackSpeed
 
     private fun applyEffectivePlaybackSpeed() {
         val effective = (playbackSpeed * microSyncMultiplier).coerceIn(0.25f, 2.6f)
@@ -2219,10 +2212,6 @@ class ExoYoutubePlayer(context: Context) {
         p.seekTo(tMs)
     }
 
-    fun isMuted(): Boolean = userMuted || musicVolume <= 0.005f
-
-    fun getMusicVolume(): Float = musicVolume
-
     private fun applyVolume() {
         try {
             val base = if (userMuted) 0f else (musicVolume * voiceDuckFactor).coerceIn(0f, 1f)
@@ -2283,11 +2272,6 @@ class ExoYoutubePlayer(context: Context) {
         applyVolume()
     }
 
-    fun setMuted(muted: Boolean) {
-        userMuted = muted
-        applyVolume()
-    }
-
     fun isBuffering(): Boolean {
         val p = player ?: return false
         return resolving || !mediaReady || p.playbackState == Player.STATE_BUFFERING
@@ -2297,8 +2281,6 @@ class ExoYoutubePlayer(context: Context) {
         val p = player ?: return false
         return mediaReady && p.playbackState != Player.STATE_IDLE
     }
-
-    fun isBusy(): Boolean = resolving
 
     fun readState(cb: (time: Double, duration: Double, buffered: Double, paused: Boolean) -> Unit) {
         val p = player ?: run {

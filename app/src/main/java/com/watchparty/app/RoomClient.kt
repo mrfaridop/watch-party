@@ -975,16 +975,8 @@ class RoomClient(
         updatePlayback(videoId = currentVid, playing = lastPlaying, position = t, action = "seek")
     }
 
-    fun sendPrevious(videoId: String) {
-        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "prev")
-    }
-
     fun sendPreviousWithQueue(videoId: String, queue: List<String>) {
         updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "prev", queue = queue)
-    }
-
-    fun sendNext(videoId: String) {
-        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "next")
     }
 
     fun sendNextWithQueue(videoId: String, queue: List<String>) {

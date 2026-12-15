@@ -163,6 +163,7 @@ internal fun AudioMixerBottomSheet(
     onToggleVoiceBoost: () -> Unit,
     onToggleAutoDuck: (Boolean) -> Unit,
     bluetoothMicEnabled: Boolean,
+    bluetoothHeadsetConnected: Boolean,
     onToggleBluetoothMic: (Boolean) -> Unit,
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
@@ -448,14 +449,21 @@ internal fun AudioMixerBottomSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Bluetooth Mic",
+                            text = "Auto Bluetooth Mic",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Earbuds/neckband mic se bolo (phone mic kharab ho to)",
-                            color = Wa.DarkMuted,
+                            text = when {
+                                bluetoothMicEnabled && bluetoothHeadsetConnected ->
+                                    "Earbuds detected · Bluetooth mic active"
+                                bluetoothMicEnabled ->
+                                    "Earbuds connect hote hi mic apne aap switch ho jayega"
+                                else ->
+                                    "Off · Phone mic use hoga (Hi-Fi stereo)"
+                            },
+                            color = if (bluetoothMicEnabled && bluetoothHeadsetConnected) Wa.Green else Wa.DarkMuted,
                             fontSize = 11.5.sp,
                         )
                     }

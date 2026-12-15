@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 97
-        versionName = "0.3.83"
+        versionCode = 99
+        versionName = "0.3.85"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "REA-Audited Mic & Bluetooth SCO Polish: fixes Android 10 Bluetooth SCO registration race, adds one-shot COMM_MODE SCO AudioRecord rebind, requests BLUETOOTH_CONNECT on Android 12+ toggle, syncs Mic Mode switcher with Bluetooth Mic preference, and targets Watch Party session in mic diagnostics.")
+        resValue("string", "wp_release_notes", "100% Automatic Bluetooth Earbuds Mic: automatically detects mic-capable Bluetooth earbuds/neckbands on join and mid-call hot-swap (Android 8-16), switches back to Hi-Fi phone mic on disconnect, and shows live detection status in Audio Mixer.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -173,7 +173,17 @@ android {
     }
 
     packaging {
-        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        resources {
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "/META-INF/**/LICENSE*",
+                "/META-INF/**/NOTICE*",
+                "/**/*.proto",
+                "/DebugProbesKt.bin",
+            )
+        }
         jniLibs { useLegacyPackaging = true }
     }
 }
@@ -193,7 +203,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
@@ -213,12 +222,11 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
     implementation("androidx.graphics:graphics-shapes:1.0.1")
-    // Firebase Auth, Firestore, Crashlytics, and Analytics
+    // Firebase Auth, Firestore, and Crashlytics
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")
     implementation("com.google.firebase:firebase-crashlytics-ktx")
-    implementation("com.google.firebase:firebase-analytics-ktx")
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")

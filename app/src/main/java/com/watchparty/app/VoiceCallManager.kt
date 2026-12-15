@@ -170,6 +170,8 @@ class VoiceCallManager(
         private set
     var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
         private set
+    var bluetoothHeadsetConnected by mutableStateOf(false)
+        private set
     var remoteSpeaking by mutableStateOf(false)
         private set
     var remoteAudioLevel by mutableStateOf(0f)
@@ -216,6 +218,7 @@ class VoiceCallManager(
     private var btScoStarted: Boolean = false
     private var btScoRetryCount: Int = 0
     private var commModeScoRebindAttempted: Boolean = false
+    private var manualCommModeOverride: Boolean = false
 
     private var lastSignalPeerId: String = ""
     private var lastSignalAtElapsedMs: Long = 0L
@@ -273,7 +276,8 @@ class VoiceCallManager(
     }
 
     private fun initialMicCaptureProfile(): MicCaptureProfile {
-        return if (AppSettingsStore.getBluetoothMicEnabled(appCtx)) {
+        val btReady = hasBluetoothMicCapableHeadset()
+        return if (AppSettingsStore.getBluetoothMicEnabled(appCtx) && btReady) {
             MicCaptureProfile.COMM_MODE
         } else {
             baseNonBtCaptureProfile()
@@ -311,12 +315,14 @@ class VoiceCallManager(
             AppSettingsStore.bluetoothMicEnabledFlow.collect { enabled ->
                 if (bluetoothMicEnabled != enabled) {
                     bluetoothMicEnabled = enabled
+                    manualCommModeOverride = false
+                    val btHeadset = hasBluetoothMicCapableHeadset()
                     if (!voiceEnabled) {
-                        activeMicProfile = if (enabled) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
+                        activeMicProfile = if (enabled && btHeadset) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
                         refreshDiagnosticsSnapshot()
-                    } else if (enabled && activeMicProfile != MicCaptureProfile.COMM_MODE) {
+                    } else if (enabled && btHeadset && activeMicProfile != MicCaptureProfile.COMM_MODE) {
                         switchToMicCaptureProfile(MicCaptureProfile.COMM_MODE, reason = "bt_mic_pref")
-                    } else if (!enabled && activeMicProfile == MicCaptureProfile.COMM_MODE) {
+                    } else if ((!enabled || !btHeadset) && activeMicProfile == MicCaptureProfile.COMM_MODE) {
                         switchToMicCaptureProfile(baseNonBtCaptureProfile(), reason = "bt_mic_pref_off")
                     }
                 }
@@ -325,11 +331,30 @@ class VoiceCallManager(
     }
 
     fun refreshAudioRouting() {
-        if (voiceEnabled) {
-            configureAudioForVoiceCall(true)
-            applyRemoteVoiceGain()
-            updateMusicDuckState()
+        val btHeadset = hasBluetoothMicCapableHeadset()
+        if (!voiceEnabled) {
+            if (!manualCommModeOverride) {
+                activeMicProfile = if (bluetoothMicEnabled && btHeadset) {
+                    MicCaptureProfile.COMM_MODE
+                } else {
+                    baseNonBtCaptureProfile()
+                }
+            }
+            refreshDiagnosticsSnapshot()
+            return
         }
+        if (bluetoothMicEnabled && btHeadset && activeMicProfile != MicCaptureProfile.COMM_MODE) {
+            manualCommModeOverride = false
+            switchToMicCaptureProfile(MicCaptureProfile.COMM_MODE, reason = "bt_auto_connected")
+            return
+        }
+        if (!btHeadset && activeMicProfile == MicCaptureProfile.COMM_MODE && !manualCommModeOverride) {
+            switchToMicCaptureProfile(baseNonBtCaptureProfile(), reason = "bt_auto_disconnected")
+            return
+        }
+        configureAudioForVoiceCall(true)
+        applyRemoteVoiceGain()
+        updateMusicDuckState()
     }
 
     fun setVoiceCallEnabled(enabled: Boolean) {
@@ -378,20 +403,25 @@ class VoiceCallManager(
     fun setBluetoothMic(enabled: Boolean) {
         if (bluetoothMicEnabled == enabled) return
         bluetoothMicEnabled = enabled
+        manualCommModeOverride = false
         AppSettingsStore.setBluetoothMicEnabled(appCtx, enabled)
+        val btHeadset = hasBluetoothMicCapableHeadset()
         if (!voiceEnabled) {
-            activeMicProfile = if (enabled) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
+            activeMicProfile = if (enabled && btHeadset) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
             refreshDiagnosticsSnapshot()
             return
         }
-        if (enabled) {
+        if (enabled && btHeadset) {
             if (activeMicProfile != MicCaptureProfile.COMM_MODE) {
                 switchToMicCaptureProfile(MicCaptureProfile.COMM_MODE, reason = "bt_mic_on")
             } else {
                 configureAudioForVoiceCall(true)
             }
         } else if (activeMicProfile == MicCaptureProfile.COMM_MODE) {
-            switchToMicCaptureProfile(baseNonBtCaptureProfile(), reason = "bt_mic_off")
+            switchToMicCaptureProfile(
+                baseNonBtCaptureProfile(),
+                reason = if (enabled) "bt_mic_no_headset" else "bt_mic_off",
+            )
         }
     }
 
@@ -488,6 +518,7 @@ class VoiceCallManager(
     }
 
     fun refreshDiagnosticsSnapshot() {
+        hasBluetoothMicCapableHeadset()
         val permGranted = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val sysMuted = try {
@@ -537,11 +568,7 @@ class VoiceCallManager(
             MicCaptureProfile.COMM_MODE -> MicCaptureProfile.MODERN_VOIP
             MicCaptureProfile.MODERN_VOIP -> MicCaptureProfile.COMPAT_MIC
         }
-        val nextBtPref = next == MicCaptureProfile.COMM_MODE
-        if (bluetoothMicEnabled != nextBtPref) {
-            bluetoothMicEnabled = nextBtPref
-            AppSettingsStore.setBluetoothMicEnabled(appCtx, nextBtPref)
-        }
+        manualCommModeOverride = next == MicCaptureProfile.COMM_MODE
         if (!voiceEnabled) {
             activeMicProfile = next
             refreshDiagnosticsSnapshot()
@@ -847,8 +874,12 @@ class VoiceCallManager(
 
     private fun startVoiceMode() {
         commModeScoRebindAttempted = false
-        if (bluetoothMicEnabled && activeMicProfile != MicCaptureProfile.COMM_MODE) {
+        manualCommModeOverride = false
+        val btHeadset = hasBluetoothMicCapableHeadset()
+        if (bluetoothMicEnabled && btHeadset) {
             activeMicProfile = MicCaptureProfile.COMM_MODE
+        } else if (!btHeadset && activeMicProfile == MicCaptureProfile.COMM_MODE) {
+            activeMicProfile = baseNonBtCaptureProfile()
         }
         startSystemCallbacks()
         if (activeMicProfile == MicCaptureProfile.COMM_MODE) {
@@ -1429,14 +1460,28 @@ class VoiceCallManager(
         latestLocalMicPeakPct = 0
         localNonZeroFrameCount = 0L
         localZeroFrameCount = 0L
-        if (reason != "manual_switch" && reason != "bt_mic_on" && reason != "bt_mic_off" && reason != "bt_mic_pref" && reason != "bt_mic_pref_off") {
+        val isExpectedSwitch = reason in setOf(
+            "manual_switch",
+            "bt_mic_on",
+            "bt_mic_off",
+            "bt_mic_no_headset",
+            "bt_mic_pref",
+            "bt_mic_pref_off",
+            "bt_auto_connected",
+            "bt_auto_disconnected",
+        )
+        if (!isExpectedSwitch) {
             lastDiagnosticError = "Fallback -> ${nextProfile.label} ($reason)".take(120)
             CrashReporter.recordNonFatal(
                 "VoiceMicFallback",
                 IllegalStateException("Mic fallback -> $nextProfile ($reason) on ${Build.MANUFACTURER} ${Build.MODEL} API ${Build.VERSION.SDK_INT}"),
             )
         } else {
-            lastDiagnosticError = "Switch -> ${nextProfile.label}".take(120)
+            lastDiagnosticError = when (reason) {
+                "bt_auto_connected" -> "Auto -> Bluetooth Earbuds Mic"
+                "bt_auto_disconnected" -> "Auto -> Phone Mic (BT disconnected)"
+                else -> "Switch -> ${nextProfile.label}"
+            }.take(120)
         }
         Log.w(TAG, "Switching voice mic profile to $nextProfile (reason=$reason)")
         refreshDiagnosticsSnapshot()
@@ -2108,6 +2153,43 @@ class VoiceCallManager(
         }
     }
 
+    private fun hasBluetoothMicCapableHeadset(): Boolean {
+        val connected = if (!hasBluetoothConnectPermission()) {
+            false
+        } else if (findBluetoothInputDevice() != null) {
+            true
+        } else {
+            val hasCommBt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    audioManager.availableCommunicationDevices.any { info ->
+                        info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+            } else {
+                false
+            }
+            if (hasCommBt) {
+                true
+            } else {
+                try {
+                    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { info ->
+                        info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+        if (bluetoothHeadsetConnected != connected) {
+            bluetoothHeadsetConnected = connected
+        }
+        return connected
+    }
+
     private fun hasBluetoothAudioOutputDevice(): Boolean {
         if (!hasBluetoothConnectPermission()) return false
         return try {
@@ -2174,7 +2256,7 @@ class VoiceCallManager(
                     audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
                 }
                 val btInput = findBluetoothInputDevice()
-                val hasBt = btInput != null || hasBluetoothAudioOutputDevice()
+                val hasBt = btInput != null || hasBluetoothMicCapableHeadset() || hasBluetoothAudioOutputDevice()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val commDevices = try {
                         audioManager.availableCommunicationDevices

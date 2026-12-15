@@ -134,7 +134,7 @@ object AppSettingsStore {
     private val KEY_VOICE_BOOST_ENABLED = booleanPreferencesKey("voice_boost_enabled")
     private val KEY_VOICE_GAIN = floatPreferencesKey("voice_gain_multiplier")
     private val KEY_AUTO_DUCK_ENABLED = booleanPreferencesKey("voice_auto_duck_enabled")
-    private val KEY_BLUETOOTH_MIC_ENABLED = booleanPreferencesKey("voice_bluetooth_mic_enabled")
+    private val KEY_BLUETOOTH_MIC_ENABLED = booleanPreferencesKey("voice_auto_bluetooth_mic_enabled")
     private val KEY_CROSSFADE_MODE = intPreferencesKey("crossfade_mode")
     private val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
     private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
@@ -168,7 +168,7 @@ object AppSettingsStore {
     private val _autoDuckEnabled = MutableStateFlow(true)
     val autoDuckEnabledFlow: StateFlow<Boolean> = _autoDuckEnabled.asStateFlow()
 
-    private val _bluetoothMicEnabled = MutableStateFlow(false)
+    private val _bluetoothMicEnabled = MutableStateFlow(true)
     val bluetoothMicEnabledFlow: StateFlow<Boolean> = _bluetoothMicEnabled.asStateFlow()
 
     private val _crossfadeMode = MutableStateFlow(CrossfadeMode.AUTOMATIC)
@@ -209,7 +209,7 @@ object AppSettingsStore {
                             _voiceBoostEnabled.value = prefs[KEY_VOICE_BOOST_ENABLED] ?: true
                             _voiceGain.value = (prefs[KEY_VOICE_GAIN] ?: 1.35f).coerceIn(0.2f, 2.0f)
                             _autoDuckEnabled.value = prefs[KEY_AUTO_DUCK_ENABLED] ?: true
-                            _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: false
+                            _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: true
                             _crossfadeMode.value = CrossfadeMode.coerce(
                                 prefs[KEY_CROSSFADE_MODE] ?: CrossfadeMode.AUTOMATIC,
                             )

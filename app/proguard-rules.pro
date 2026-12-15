@@ -1,16 +1,13 @@
-# Keep Google Credential Manager / Identity / Firebase Auth, Firestore & Crashlytics reflection targets
+# Keep stack trace & reflection metadata for Firebase Crashlytics / Coroutines / Compose
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 
--keep class com.watchparty.app.** { *; }
-
-# AndroidX Credentials & Google ID
--keep class androidx.credentials.** { *; }
--keep class com.google.android.libraries.identity.googleid.** { *; }
+# AndroidX Credentials & Google ID (consumer rules already cover playservices provider)
+-keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential { *; }
+-keep class com.google.android.libraries.identity.googleid.GetGoogleIdOption { *; }
 -dontwarn androidx.credentials.**
 -dontwarn com.google.android.libraries.identity.googleid.**
 
-# Media3 / ExoPlayer HLS & Progressive extractors
--keep class androidx.media3.** { *; }
+# Media3 / ExoPlayer ships official consumer proguard.txt; suppress optional extractor warnings only
 -dontwarn androidx.media3.**
 
 # Firebase SDK & Crashlytics safety keeps
@@ -23,22 +20,39 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 
-# WebRTC P2P Voice Chat
--keep class org.webrtc.** { *; }
+# WebRTC P2P Audio-Only Voice Chat: keep JNI bridge & core audio/peer classes without forcing unused Camera/GL/Video UI classes
+-keep class org.webrtc.audio.** { *; }
+-keep class org.webrtc.NetworkMonitor** { *; }
+-keep class org.webrtc.NetworkChangeDetector** { *; }
+-keep class org.webrtc.PeerConnection** { *; }
+-keep class org.webrtc.PeerConnectionFactory** { *; }
+-keep class org.webrtc.ContextUtils { *; }
+-keep class org.webrtc.NativeLibrary** { *; }
+-keep class org.webrtc.JniCommon { *; }
+-keep class org.webrtc.JniHelper { *; }
+-keep class org.webrtc.Logging** { *; }
+-keep class org.webrtc.WebRtcClassLoader { *; }
+-keep class org.webrtc.CalledByNative** { *; }
+-keepclasseswithmembers class org.webrtc.** {
+    @org.webrtc.CalledByNative <methods>;
+}
+-keepclasseswithmembers class org.webrtc.** {
+    @org.webrtc.CalledByNativeUnchecked <methods>;
+}
+-keepclasseswithmembers class org.webrtc.** {
+    native <methods>;
+}
 -dontwarn org.webrtc.**
 
-# Keep Compose 1.6 LocalLifecycleOwner reflection bridge for lifecycle-runtime-compose 2.8
+# Keep Compose LocalLifecycleOwner reflection bridge
 -keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt { *; }
 
-# Chromium Cronet native JNI callbacks & providers
--keep class org.chromium.net.** { *; }
--keep class org.chromium.base.** { *; }
--keep class org.chromium.build.** { *; }
+# Chromium Cronet ships official consumer proguard.txt; keep embedded provider entry point explicitly
+-keep class org.chromium.net.impl.NativeCronetProvider { *; }
 -dontwarn org.chromium.net.**
 -dontwarn org.chromium.base.**
 -dontwarn org.chromium.build.**
 
-# Jetpack DataStore Preferences
--keep class androidx.datastore.** { *; }
+# Jetpack DataStore ships official consumer proguard.txt
 -dontwarn androidx.datastore.**
 
