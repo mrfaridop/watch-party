@@ -154,8 +154,8 @@ object RoomInviteNotifier {
         val notification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setColor(0xFF00A884.toInt())
-            .setContentTitle("$sender ne Watch Party invite bheja")
-            .setContentText("Join dabao aur direct room chat me aao")
+            .setContentTitle("$sender invited you to Watch Party")
+            .setContentText("Tap Join to enter the synced room")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -303,7 +303,7 @@ fun IncomingInviteBanner(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${current.fromName} ne invite bheja",
+                        text = "${current.fromName} invited you",
                         color = titleColor,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
@@ -312,7 +312,7 @@ fun IncomingInviteBanner(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Watch Party room me aao — direct chat khulega",
+                        text = "Join the Watch Party room to watch and listen together",
                         color = subtitleColor,
                         fontSize = 12.sp,
                         maxLines = 1,

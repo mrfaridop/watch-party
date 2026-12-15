@@ -391,7 +391,7 @@ class BrowseWebHolder(private val context: Context) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     ytFirstVisualReady = true
-                    ytLoadError = "YouTube load nahi ho paya. Internet check karke Retry dabao."
+                    ytLoadError = "Couldn't load YouTube. Check your connection and tap Retry."
                 }
             }
 
@@ -403,7 +403,7 @@ class BrowseWebHolder(private val context: Context) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
                     ytFirstVisualReady = true
-                    ytLoadError = "YouTube page error (${errorResponse?.statusCode}). Retry dabao."
+                    ytLoadError = "YouTube page error (${errorResponse?.statusCode}). Tap Retry."
                 }
             }
 
@@ -554,7 +554,7 @@ class BrowseWebHolder(private val context: Context) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     spFirstVisualReady = true
-                    spLoadError = "Spotify load nahi ho paya. Internet check karke Retry dabao."
+                    spLoadError = "Couldn't load Spotify. Check your connection and tap Retry."
                 }
             }
 
@@ -1054,7 +1054,7 @@ fun BrowseScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "YouTube khul raha hai…",
+                                text = "Opening YouTube…",
                                 color = Wa.DarkMuted,
                                 fontSize = 13.sp,
                                 fontFamily = FontFamily.SansSerif,
@@ -1291,7 +1291,7 @@ private fun SpotifyWebPanel(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Spotify khul raha hai…",
+                        text = "Opening Spotify…",
                         color = Wa.DarkMuted,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.SansSerif,
@@ -1511,7 +1511,7 @@ private fun SpotifyBrowsePanel(
         playlistTracks = res.tracks
         playlistLoading = false
         if (res.tracks.isEmpty()) {
-            playlistError = "Spotify chart load nahi ho paya. Internet check karke Retry dabao."
+            playlistError = "Couldn't load Spotify chart. Check your connection and tap Retry."
         }
     }
 
@@ -1632,7 +1632,7 @@ private fun SpotifyBrowsePanel(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Songs search ho rahe hain…",
+                            text = "Searching songs…",
                             color = Wa.DarkMuted,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.SansSerif,
@@ -1647,7 +1647,7 @@ private fun SpotifyBrowsePanel(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Koi song nahi mila. Dusra naam try karein.",
+                        text = "No songs found. Try another search.",
                         color = Wa.DarkMuted,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.SansSerif,
@@ -1804,7 +1804,7 @@ private fun SpotifyBrowsePanel(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Spotify playlist load ho rahi hai…",
+                            text = "Loading Spotify playlist…",
                             color = Wa.DarkMuted,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.SansSerif,

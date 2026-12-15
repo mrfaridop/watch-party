@@ -675,7 +675,7 @@ class ExoYoutubePlayer(context: Context) {
                     mediaReady = false
                     val nextAttempt = errorRetries
                     val errGen = resolveGen
-                    onStatus?.invoke("Stream reconnect ho rahi hai… ($nextAttempt/6)")
+                    onStatus?.invoke("Reconnecting stream… ($nextAttempt/6)")
                     scope.launch(Dispatchers.Main) {
                         delay(450L * nextAttempt.coerceAtMost(3))
                         if (pendingTarget != vid || resolveGen != errGen) return@launch
@@ -685,7 +685,7 @@ class ExoYoutubePlayer(context: Context) {
                 } else {
                     mediaReady = false
                     cancelCrossfade(snapToFull = true)
-                    onStatus?.invoke("ExoPlayer stream load nahi hui. Retry dabao.")
+                    onStatus?.invoke("Couldn't load playback stream. Tap Retry.")
                 }
             }
 
@@ -1112,7 +1112,7 @@ class ExoYoutubePlayer(context: Context) {
                     p.prepare()
                     notifyAudioQualityChanged(s)
                 } catch (_: Throwable) {
-                    onStatus?.invoke("Audio quality switch nahi ho payi — dubara try karo")
+                    onStatus?.invoke("Couldn't switch audio quality — please try again")
                 }
                 return
             }
@@ -1694,7 +1694,7 @@ class ExoYoutubePlayer(context: Context) {
             p.prepare()
             onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
         } catch (_: Throwable) {
-            onStatus?.invoke("${option.height}p switch nahi ho paya — doosri quality try karo")
+            onStatus?.invoke("Couldn't switch to ${option.height}p — try another quality")
         }
     }
 
@@ -1735,7 +1735,7 @@ class ExoYoutubePlayer(context: Context) {
         val pv = playerView
         if (p == null || pv == null) {
             cancelCrossfade(snapToFull = true)
-            onStatus?.invoke("Video player initialize nahi ho paya.")
+            onStatus?.invoke("Couldn't initialize video player.")
             return
         }
         val gen = ++resolveGen
@@ -1743,7 +1743,7 @@ class ExoYoutubePlayer(context: Context) {
         resolving = true
         pendingTarget = videoId
         mediaReady = false
-        onStatus?.invoke("Video load ho rahi hai…")
+        onStatus?.invoke("Loading video…")
         pv.visibility = View.VISIBLE
         if (!pendingSurfaceSwap) {
             pv.player = p
@@ -1799,7 +1799,7 @@ class ExoYoutubePlayer(context: Context) {
                     val p = player
                     if (p == null) {
                         cancelCrossfade(snapToFull = true)
-                        onStatus?.invoke("Video player ready nahi hai.")
+                        onStatus?.invoke("Video player is not ready.")
                         return@withContext
                     }
                     try {
@@ -1875,13 +1875,13 @@ class ExoYoutubePlayer(context: Context) {
                         errorRetries++
                         if (errorRetries < 6) {
                             val next = errorRetries
-                            onStatus?.invoke("Stream reconnect ho rahi hai… ($next/6)")
+                            onStatus?.invoke("Reconnecting stream… ($next/6)")
                             resolving = false
                             startLoad(videoId, fresh = false, attempt = next, useCache = false)
                         } else {
                             mediaReady = false
                             cancelCrossfade(snapToFull = true)
-                            onStatus?.invoke("ExoPlayer stream load nahi hui. Retry dabao.")
+                            onStatus?.invoke("Couldn't load playback stream. Tap Retry.")
                         }
                     }
                 }
@@ -1891,7 +1891,7 @@ class ExoYoutubePlayer(context: Context) {
                     val next = errorRetries
                     withContext(Dispatchers.Main) {
                         if (pendingTarget != videoId || resolveGen != gen) return@withContext
-                        onStatus?.invoke("Stream retry ho rahi hai… ($next/2)")
+                        onStatus?.invoke("Retrying stream… ($next/2)")
                     }
                     delay(500L)
                     withContext(Dispatchers.Main) {
@@ -1914,14 +1914,14 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private fun errorText(reason: String?): String {
-        val r = reason ?: "Stream nahi mili"
+        val r = reason ?: "Stream unavailable"
         return when {
             r.lowercase().contains("removed") || r.lowercase().contains("unavailable") ||
                 r.lowercase().contains("private") ->
-                "Ye video available nahi hai. Doosri video try karo."
+                "This video is unavailable. Try another video."
             YoutubeResolver.isBotBlock(r) ->
-                "YouTube ne is network par stream block ki — Retry dabao ya ek baar YouTube Sign-In kar lo."
-            else -> "Video load nahi hui (${r.take(55)}). Retry dabao."
+                "YouTube blocked playback on this network — tap Retry or sign in to YouTube once."
+            else -> "Couldn't load video (${r.take(55)}). Tap Retry."
         }
     }
 

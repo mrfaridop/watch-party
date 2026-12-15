@@ -284,17 +284,17 @@ fun AdminScreen(
                         },
                         onUnblockClick = { uid ->
                             vm.unblockUser(uid) { err ->
-                                Toast.makeText(context, err ?: "User unblock ho gaya!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, err ?: "User unblocked.", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onMakeCoAdmin = { dev ->
                             vm.addCoAdmin(dev.uid, dev.email, dev.displayName) { err ->
-                                Toast.makeText(context, err ?: "${dev.displayName} ab Co-Admin hai!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, err ?: "${dev.displayName} is now a Co-Admin.", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onRemoveCoAdmin = { uid ->
                             vm.removeCoAdmin(uid) { err ->
-                                Toast.makeText(context, err ?: "Co-Admin hata diya gaya.", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, err ?: "Co-Admin removed.", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onDeleteDevice = { installId ->
@@ -302,7 +302,7 @@ fun AdminScreen(
                         },
                         onCleanDuplicates = {
                             vm.cleanDuplicateInstalledDevices()
-                            Toast.makeText(context, "Old duplicate devices clean ho rahe hain…", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Cleaning duplicate device entries…", Toast.LENGTH_SHORT).show()
                         },
                     )
 
@@ -314,7 +314,7 @@ fun AdminScreen(
                             vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
                                 Toast.makeText(
                                     context,
-                                    err ?: "Admin controls live save ho gaye!",
+                                    err ?: "Admin controls saved live.",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -327,7 +327,7 @@ fun AdminScreen(
                             vm.publishAppUpdate(code, ver, apkUrl, pageUrl, notes) { err ->
                                 Toast.makeText(
                                     context,
-                                    err ?: "Update v$ver publish ho gaya!",
+                                    err ?: "Update v$ver published.",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -356,7 +356,7 @@ fun AdminScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${target.email}\nBlock karne par ye user rooms join ya message nahi kar payega.",
+                        text = "${target.email}\nBlocked users cannot join rooms or send messages.",
                         color = Wa.DarkMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
@@ -424,7 +424,7 @@ private fun AdminOverviewTab(
     AdminPanelCard(title = "Version Breakdown") {
         if (devices.isEmpty()) {
             Text(
-                text = "Abhi koi device data load nahi hua hai.",
+                text = "No device telemetry loaded yet.",
                 color = Wa.DarkMuted,
                 fontSize = 12.sp,
             )
@@ -604,7 +604,7 @@ private fun AdminDevicesTab(
     if (filtered.isEmpty()) {
         AdminPanelCard(title = "No matching devices") {
             Text(
-                text = "Filter ya search change karke dekho.",
+                text = "Try adjusting your filter or search query.",
                 color = Wa.DarkMuted,
                 fontSize = 12.sp,
             )
@@ -798,7 +798,7 @@ private fun AdminControlsTab(
     var broadcastMsg by remember(currentSettings) { mutableStateOf(currentSettings.broadcastMessage) }
     var maintenanceOn by remember(currentSettings) { mutableStateOf(currentSettings.maintenanceEnabled) }
     var maintenanceMsg by remember(currentSettings) {
-        mutableStateOf(currentSettings.maintenanceMessage.ifBlank { "App maintenance chal raha hai, thodi der baad try karo." })
+        mutableStateOf(currentSettings.maintenanceMessage.ifBlank { "Watch Party is currently under maintenance. Please check back shortly." })
     }
     var forceUpdateOn by remember(currentSettings) { mutableStateOf(currentSettings.minSupportedVersionCode > 0) }
     var minBuildText by remember(currentSettings, currentBuildCode) {
@@ -823,14 +823,14 @@ private fun AdminControlsTab(
     AdminPanelCard(title = "Global Broadcast Banner") {
         AdminToggleRow(
             title = "Show banner on Home screen",
-            subtitle = "Sabhi users ko Home screen par notice dikhega",
+            subtitle = "Displays an announcement banner to all users on the Home screen",
             checked = broadcastOn,
             onCheckedChange = { broadcastOn = it },
         )
         WaTextField(
             value = broadcastTitle,
             onValueChange = { broadcastTitle = it.take(80) },
-            placeholder = "Title (e.g. Naya Update Live!)",
+            placeholder = "Title (e.g. New Update Live)",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
             height = 44.dp,
@@ -838,7 +838,7 @@ private fun AdminControlsTab(
         WaTextField(
             value = broadcastMsg,
             onValueChange = { broadcastMsg = it.take(400) },
-            placeholder = "Announcement message likho…",
+            placeholder = "Write your announcement message…",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
             height = 48.dp,
@@ -849,7 +849,7 @@ private fun AdminControlsTab(
     AdminPanelCard(title = "Maintenance Mode") {
         AdminToggleRow(
             title = "Pause app for regular users",
-            subtitle = "Admins bypass kar sakte hain; baaki users ko notice dikhega",
+            subtitle = "Admins can bypass; regular users will see the maintenance notice",
             checked = maintenanceOn,
             onCheckedChange = { maintenanceOn = it },
         )
@@ -867,7 +867,7 @@ private fun AdminControlsTab(
     AdminPanelCard(title = "Force Update Gate") {
         AdminToggleRow(
             title = "Require minimum build #",
-            subtitle = "Is build se purane users ko pehle update karna hoga",
+            subtitle = "Users on older builds must update before continuing",
             checked = forceUpdateOn,
             onCheckedChange = {
                 forceUpdateOn = it
@@ -900,7 +900,7 @@ private fun AdminControlsTab(
         HorizontalDivider(color = Wa.DarkLine)
         AdminToggleRow(
             title = "Room Join Invite Notifications",
-            subtitle = "Friends ko Join dabane par notification alert bhejo",
+            subtitle = "Send a live alert when a friend taps Join on a room",
             checked = invitesOn,
             onCheckedChange = { invitesOn = it },
         )
@@ -952,7 +952,7 @@ private fun AdminControlsTab(
             )
         }
         Text(
-            text = "India Mumbai/Delhi/Chennai edge relays (1 TB/mo FREE) ke liye apna Cloudflare TURN Worker URL daalein. Khali chhodne par Cloudflare STUN + OpenRelay fallback chalega.",
+            text = "Enter your Cloudflare TURN Worker URL for low-latency regional edge relays (1 TB/mo free). Leave blank to use Cloudflare STUN with OpenRelay fallback.",
             color = Wa.DarkMuted,
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -1107,7 +1107,7 @@ private fun AdminUpdatesTab(
             WaTextField(
                 value = draftVer,
                 onValueChange = { draftVer = it.take(32) },
-                placeholder = "0.3.51",
+                placeholder = "1.0.0",
                 dark = true,
                 modifier = Modifier.weight(1f),
                 height = 44.dp,
@@ -1187,7 +1187,7 @@ private fun AdminUpdatesTab(
             )
         }
         Text(
-            text = "Firebase Console me Crashlytics dashboard activate karne ke liye ek test crash bhej kar app dobara open karo.",
+            text = "Send a test crash and reopen the app to verify your Firebase Crashlytics dashboard.",
             color = Wa.DarkMuted,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
@@ -1205,7 +1205,7 @@ private fun AdminUpdatesTab(
                             val ok = CrashReporter.sendTestNonFatal()
                             Toast.makeText(
                                 ctx,
-                                if (ok) "Test non-fatal report Crashlytics ko bhej diya!" else "Crashlytics ready nahi hai",
+                                if (ok) "Test non-fatal report sent to Crashlytics." else "Crashlytics is not ready yet.",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         },
@@ -1248,7 +1248,7 @@ private fun AdminUpdatesTab(
             title = { Text("Force Test Crash?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "App turant crash hoga taaki Firebase Crashlytics dashboard par test report dikhe. Crash ke baad app dobara open karo — report upload ho jayegi.",
+                    "This will intentionally crash the app to test Firebase Crashlytics reporting. Reopen the app afterward to upload the report.",
                     fontSize = 13.sp,
                 )
             },
@@ -1461,7 +1461,7 @@ fun AccountBlockedScreen(
         ) {
             Text("Account Restricted", color = Color(0xFFFF6B6B), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
-                text = blockInfo.reason.ifBlank { "Aapka account Admin dwara restrict kiya gaya hai." },
+                text = blockInfo.reason.ifBlank { "Your account has been restricted by an administrator." },
                 color = Wa.DarkText,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
@@ -1506,7 +1506,7 @@ fun MaintenanceGateScreen(
         ) {
             Text("Maintenance Mode", color = Color(0xFFFFB74D), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
-                text = message.ifBlank { "Watch Party abhi maintenance me hai. Thodi der baad dobara try karo." },
+                text = message.ifBlank { "Watch Party is currently under maintenance. Please try again shortly." },
                 color = Wa.DarkText,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
@@ -1555,7 +1555,7 @@ fun ForceUpdateGateScreen(
         ) {
             Text("Update Required", color = Wa.Green, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
-                text = "Aapka version (v${updateState.currentVersionName}, Build ${updateState.currentVersionCode}) purana hai. Continue karne ke liye Build $minBuild ya naya version install karo.",
+                text = "Your version (v${updateState.currentVersionName}, Build ${updateState.currentVersionCode}) is out of date. Please install Build $minBuild or newer to continue.",
                 color = Wa.DarkText,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,

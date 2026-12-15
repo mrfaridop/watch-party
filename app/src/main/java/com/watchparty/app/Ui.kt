@@ -57,10 +57,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import android.graphics.Matrix
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -212,7 +219,7 @@ fun StatusDot(online: Boolean, size: Dp = 8.dp, color: Color? = null) {
 }
 
 @Composable
-fun SectionLabel(text: String, dark: Boolean = false, modifier: Modifier = Modifier) {
+fun SectionLabel(text: String, dark: Boolean = true, modifier: Modifier = Modifier) {
     Text(
         text = text.uppercase(),
         modifier = modifier,
@@ -224,7 +231,7 @@ fun SectionLabel(text: String, dark: Boolean = false, modifier: Modifier = Modif
 }
 
 /**
- * HyperOS / MIUIX soft-filled rounded input field for both light Home and OLED dark Room.
+ * Soft-filled rounded input field for dark and light surfaces.
  */
 @Composable
 fun WaTextField(
@@ -232,7 +239,7 @@ fun WaTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
-    dark: Boolean = false,
+    dark: Boolean = true,
     height: Dp = 52.dp,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
@@ -243,7 +250,7 @@ fun WaTextField(
     cornerRadius: Dp = 16.dp,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val background = if (dark) Wa.DarkCard else Wa.LightField
+    val background = if (dark) Color(0xFF0D141A) else Wa.LightField
     val line = if (dark) Wa.DarkLine else Wa.LightLine
     val ink = if (dark) Wa.DarkText else Wa.Ink
     val hint = if (dark) Wa.DarkMuted else Wa.Hint
@@ -302,8 +309,9 @@ fun GradientButton(
     val brush = if (enabled) {
         Brush.linearGradient(colors)
     } else {
-        Brush.linearGradient(listOf(Color(0xFFBFC9C6), Color(0xFFB0BCB8)))
+        Brush.linearGradient(listOf(Color(0xFF1F2B35), Color(0xFF18222B)))
     }
+    val contentTint = if (enabled) Color.White else Wa.DarkMuted
     Box(
         modifier = modifier
             .widthIn(min = 64.dp)
@@ -326,11 +334,11 @@ fun GradientButton(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (leadingIcon != null) {
-                Icon(leadingIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                Icon(leadingIcon, contentDescription = null, tint = contentTint, modifier = Modifier.size(19.dp))
             }
             Text(
                 text = text,
-                color = Color.White,
+                color = contentTint,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.5.sp,
             )
@@ -339,16 +347,16 @@ fun GradientButton(
 }
 
 /**
- * MIUIX-style soft-cornered elevated container card (24dp radius, hairline border, minimal shadow).
+ * Elevated container card (22dp radius, hairline border).
  */
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
-    dark: Boolean = false,
+    dark: Boolean = true,
     padding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -360,8 +368,8 @@ fun SectionCard(
                 spotColor = Color(0x14000000),
             )
             .clip(shape)
-            .background(if (dark) Wa.DarkCard else Wa.LightCard)
-            .border(1.dp, if (dark) Wa.DarkLine else Wa.LightLine.copy(alpha = 0.7f), shape)
+            .background(if (dark) Color(0xFF121B22) else Wa.LightCard)
+            .border(1.dp, if (dark) Wa.DarkLine.copy(alpha = 0.85f) else Wa.LightLine.copy(alpha = 0.7f), shape)
             .padding(padding),
         content = content,
     )
@@ -398,3 +406,159 @@ fun FeaturePill(text: String, icon: ImageVector?, dark: Boolean = true) {
         )
     }
 }
+
+/** Crisp custom beamed music note vector icon (replaces raw emoji). */
+@Composable
+fun MusicNoteVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.11f).coerceAtLeast(1.8f)
+
+        // Two note heads
+        drawOval(
+            color = color,
+            topLeft = Offset(w * 0.14f, h * 0.66f),
+            size = Size(w * 0.25f, h * 0.20f),
+        )
+        drawOval(
+            color = color,
+            topLeft = Offset(w * 0.60f, h * 0.58f),
+            size = Size(w * 0.25f, h * 0.20f),
+        )
+        // Stems and top beam
+        val stems = Path().apply {
+            moveTo(w * 0.36f, h * 0.75f)
+            lineTo(w * 0.36f, h * 0.22f)
+            lineTo(w * 0.82f, h * 0.14f)
+            lineTo(w * 0.82f, h * 0.67f)
+        }
+        drawPath(
+            path = stems,
+            color = color,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        // Inner secondary beam
+        drawLine(
+            color = color,
+            start = Offset(w * 0.36f, h * 0.35f),
+            end = Offset(w * 0.82f, h * 0.27f),
+            strokeWidth = strokeW * 0.9f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+/** Crisp custom speaker / mute vector icon (replaces raw emoji). */
+@Composable
+fun SpeakerVectorIcon(
+    muted: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    low: Boolean = false,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.105f).coerceAtLeast(1.6f)
+
+        val cone = Path().apply {
+            moveTo(w * 0.12f, h * 0.38f)
+            lineTo(w * 0.30f, h * 0.38f)
+            lineTo(w * 0.52f, h * 0.18f)
+            lineTo(w * 0.52f, h * 0.82f)
+            lineTo(w * 0.30f, h * 0.62f)
+            lineTo(w * 0.12f, h * 0.62f)
+            close()
+        }
+        drawPath(path = cone, color = color)
+
+        if (muted) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.64f, h * 0.36f),
+                end = Offset(w * 0.88f, h * 0.64f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = color,
+                start = Offset(w * 0.88f, h * 0.36f),
+                end = Offset(w * 0.64f, h * 0.64f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+        } else {
+            val innerArc = Path().apply {
+                moveTo(w * 0.64f, h * 0.36f)
+                cubicTo(w * 0.74f, h * 0.44f, w * 0.74f, h * 0.56f, w * 0.64f, h * 0.64f)
+            }
+            drawPath(
+                path = innerArc,
+                color = color,
+                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+            )
+            if (!low) {
+                val outerArc = Path().apply {
+                    moveTo(w * 0.75f, h * 0.24f)
+                    cubicTo(w * 0.90f, h * 0.38f, w * 0.90f, h * 0.62f, w * 0.75f, h * 0.76f)
+                }
+                drawPath(
+                    path = outerArc,
+                    color = color,
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                )
+            }
+        }
+    }
+}
+
+/** Crisp custom studio microphone vector icon (replaces raw emoji). */
+@Composable
+fun MicVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.105f).coerceAtLeast(1.7f)
+
+        // Capsule body
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.34f, h * 0.12f),
+            size = Size(w * 0.32f, h * 0.44f),
+            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
+        )
+        // Cradle U-arc
+        val cradle = Path().apply {
+            moveTo(w * 0.22f, h * 0.46f)
+            cubicTo(w * 0.22f, h * 0.74f, w * 0.78f, h * 0.74f, w * 0.78f, h * 0.46f)
+        }
+        drawPath(
+            path = cradle,
+            color = color,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round),
+        )
+        // Stand stem + base
+        drawLine(
+            color = color,
+            start = Offset(w * 0.50f, h * 0.68f),
+            end = Offset(w * 0.50f, h * 0.86f),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.34f, h * 0.86f),
+            end = Offset(w * 0.66f, h * 0.86f),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+

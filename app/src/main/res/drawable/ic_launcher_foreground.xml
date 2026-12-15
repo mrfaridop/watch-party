@@ -1,12 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Subtle emerald ambient halo inside safe zone -->
+    <path android:pathData="M54,23 A31,31 0,1 0,54.01,23 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="32">
+                <item android:offset="0.0" android:color="#3000A884" />
+                <item android:offset="0.72" android:color="#1400A884" />
+                <item android:offset="1.0" android:color="#0000A884" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Main layered emerald squircle emblem -->
+    <path android:pathData="M37,29 L71,29 C75.42,29 79,32.58 79,37 L79,71 C79,75.42 75.42,79 71,79 L37,79 C32.58,79 29,75.42 29,71 L29,37 C29,32.58 32.58,29 37,29 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="29"
+                android:startY="29"
+                android:endX="79"
+                android:endY="79">
+                <item android:offset="0.0" android:color="#19D3A6" />
+                <item android:offset="0.48" android:color="#00A884" />
+                <item android:offset="1.0" android:color="#007A62" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft top sheen highlight -->
     <path
-        android:fillColor="#00A884"
-        android:pathData="M54,26a28,28 0,1 0,0.01,0z" />
+        android:fillColor="#24FFFFFF"
+        android:pathData="M37,29 L71,29 C75.42,29 79,32.58 79,37 L79,43 C68,48 44,49 29,43 L29,37 C29,32.58 32.58,29 37,29 Z" />
+
+    <!-- Crisp rounded Play symbol -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M47,40 L69,54 L47,68 Z" />
+        android:pathData="M42.2,42.3 C42.2,40.4 44.3,39.2 45.9,40.2 L61.7,51.9 C63.0,52.9 63.0,55.1 61.7,56.1 L45.9,67.8 C44.3,68.8 42.2,67.6 42.2,65.7 Z" />
+
+    <!-- Inner synchronized audio wave arc -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#E6FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M65.8,46.8 C69.4,50.8 69.4,57.2 65.8,61.2" />
+
+    <!-- Outer synchronized audio wave arc -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#A8FFFFFF"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:pathData="M71.0,42.2 C76.6,48.6 76.6,59.4 71.0,65.8" />
 </vector>

@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 99
-        versionName = "0.3.85"
+        versionCode = 101
+        versionName = "1.0.0"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "100% Automatic Bluetooth Earbuds Mic: automatically detects mic-capable Bluetooth earbuds/neckbands on join and mid-call hot-swap (Android 8-16), switches back to Hi-Fi phone mic on disconnect, and shows live detection status in Audio Mixer.")
+        resValue("string", "wp_release_notes", "Official v1.0.0 Release: Redesigned brand & monochrome themed icon, dark Android 12+ splash screen, unified dark theme across Home & Room, crisp vector icons, clean English copy, and automatic Bluetooth earbuds mic.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

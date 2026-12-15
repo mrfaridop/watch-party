@@ -278,14 +278,14 @@ internal fun VideoPlayerOverlay(
                             lp.screenBrightness = brightnessLevel
                             win.attributes = lp
                         }
-                        swipeIndicator = "☀ ${(brightnessLevel * 100).roundToInt()}%"
+                        swipeIndicator = "Brightness ${(brightnessLevel * 100).roundToInt()}%"
                     } else {
                         // Right side: Volume
                         volumeFloat = (volumeFloat + deltaRatio * maxVol).coerceIn(0f, maxVol.toFloat())
                         val targetVol = volumeFloat.roundToInt().coerceIn(0, maxVol)
                         audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                         val pct = ((targetVol.toFloat() / maxVol) * 100).roundToInt()
-                        swipeIndicator = if (targetVol == 0) "🔇 0%" else "🔊 $pct%"
+                        swipeIndicator = if (targetVol == 0) "Muted" else "Volume $pct%"
                     }
                 },
             )
@@ -563,7 +563,7 @@ internal fun VideoPlayerOverlay(
                         interactionTick++
                         onVolumeChange(newVol)
                         val pct = (newVol * 100f).roundToInt().coerceIn(0, 100)
-                        swipeIndicator = if (pct == 0) "🔇 Music 0% · Sync" else "🎵 Music $pct% · Sync"
+                        swipeIndicator = if (pct == 0) "Music Muted · Sync" else "Music $pct% · Sync"
                     },
                     onDragEnd = {
                         volumeDragging = false
@@ -683,11 +683,6 @@ private fun VerticalMusicVolumeSlider(
 ) {
     val clamped = volume.coerceIn(0f, 1f)
     val pct = (clamped * 100f).roundToInt().coerceIn(0, 100)
-    val iconGlyph = when {
-        pct == 0 -> "🔇"
-        pct < 50 -> "🔉"
-        else -> "🔊"
-    }
 
     Column(
         modifier = modifier
@@ -700,13 +695,14 @@ private fun VerticalMusicVolumeSlider(
                 color = if (dragging) accentColor.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(15.dp),
             )
-            .padding(vertical = 5.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = iconGlyph,
-            fontSize = 10.sp,
+        SpeakerVectorIcon(
+            muted = pct == 0,
+            low = pct in 1..49,
             color = Color.White,
+            modifier = Modifier.size(13.dp),
         )
         Box(
             modifier = Modifier
@@ -965,7 +961,7 @@ private fun BottomPlayerBar(
             run {
                 val qLabel = when {
                     isSpotifyTrack && selectedAudioQuality != AudioQualityPreset.AUTO ->
-                        "🎵 ${AudioQualityPreset.shortLabel(selectedAudioQuality)}"
+                        AudioQualityPreset.shortLabel(selectedAudioQuality)
                     !hasQualities ->
                         if (selectedAudioQuality == AudioQualityPreset.AUTO) "Audio" else AudioQualityPreset.shortLabel(selectedAudioQuality)
                     selectedQuality == 0 && activeQuality > 0 -> "Auto (${activeQuality}p)"
@@ -978,10 +974,10 @@ private fun BottomPlayerBar(
                         .background(Color.Black.copy(alpha = 0.55f))
                         .border(1.dp, accentColor.copy(alpha = 0.62f), RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenQuality)
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = "$qLabel ⚙",
+                        text = qLabel,
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -1039,11 +1035,13 @@ private fun BottomPlayerBar(
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = 0.45f))
                     .clickable(onClick = onToggleMute)
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = if (muted) "🔇" else "🔊",
-                    fontSize = 12.sp,
+                SpeakerVectorIcon(
+                    muted = muted,
+                    color = if (muted) Color(0xFFFF8AA1) else Color.White,
+                    modifier = Modifier.size(14.dp),
                 )
             }
             Spacer(Modifier.width(5.dp))
@@ -1071,7 +1069,7 @@ private fun BottomPlayerBar(
                     .padding(horizontal = 7.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = if (isFullscreen) "⤓ Exit" else "⛶ Full",
+                    text = if (isFullscreen) "Exit" else "Full",
                     color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1382,7 +1380,7 @@ internal fun QualityPickerDialog(
                                 )
                             }
                             Text(
-                                text = "Net speed ke hisaab se adjust hogi",
+                                text = "Adjusts automatically to your network speed",
                                 color = Wa.DarkMuted,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.SansSerif,

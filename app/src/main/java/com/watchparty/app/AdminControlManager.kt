@@ -246,7 +246,7 @@ class AdminControlManager {
     ) {
         val user = auth?.currentUser
         if (firestore == null || auth == null || user == null) {
-            onDone("Pehle Google login karo.")
+            onDone("Please sign in with Google first.")
             return
         }
         val cleanTitle = draft.broadcastTitle.trim().take(80)
@@ -256,7 +256,7 @@ class AdminControlManager {
         val cleanQueue = draft.maxQueueSize.coerceIn(5, 50)
         val rawTurnUrl = draft.cloudflareTurnEndpoint.trim().take(256)
         if (rawTurnUrl.isNotEmpty() && !rawTurnUrl.startsWith("https://")) {
-            onDone("Cloudflare TURN URL https:// se start hona chahiye.")
+            onDone("Cloudflare TURN URL must start with https://.")
             return
         }
         val nextBroadcastId = when {
@@ -310,7 +310,7 @@ class AdminControlManager {
                 logFirestoreError(auth, t, FirestoreOperationType.WRITE, path)
                 _state.value = _state.value.copy(savingSettings = false)
                 withContext(Dispatchers.Main) {
-                    onDone("Settings save nahi hui: ${t.message?.take(90) ?: "permission error"}")
+                    onDone("Couldn't save settings: ${t.message?.take(90) ?: "permission error"}")
                 }
             }
         }
@@ -333,7 +333,7 @@ class AdminControlManager {
             return
         }
         if (cleanUid == actor.uid || cleanEmail == PRIMARY_ADMIN_EMAIL) {
-            onDone("Primary Admin ko block nahi kar sakte.")
+            onDone("Cannot block the Primary Admin.")
             return
         }
         val safeName = displayName.trim().take(48).ifBlank { "User" }
@@ -361,7 +361,7 @@ class AdminControlManager {
             } catch (t: Throwable) {
                 logFirestoreError(auth, t, FirestoreOperationType.CREATE, path)
                 _state.value = _state.value.copy(actionBusyUid = null)
-                withContext(Dispatchers.Main) { onDone("Block fail hua: ${t.message?.take(80) ?: "error"}") }
+                withContext(Dispatchers.Main) { onDone("Block failed: ${t.message?.take(80) ?: "error"}") }
             }
         }
     }
@@ -393,7 +393,7 @@ class AdminControlManager {
             } catch (t: Throwable) {
                 logFirestoreError(auth, t, FirestoreOperationType.DELETE, path)
                 _state.value = _state.value.copy(actionBusyUid = null)
-                withContext(Dispatchers.Main) { onDone("Unblock fail hua.") }
+                withContext(Dispatchers.Main) { onDone("Unblock failed.") }
             }
         }
     }
@@ -414,11 +414,11 @@ class AdminControlManager {
             return
         }
         if (actor.email?.trim()?.lowercase() != PRIMARY_ADMIN_EMAIL) {
-            onDone("Sirf Primary Admin Co-Admin bana sakta hai.")
+            onDone("Only the Primary Admin can add Co-Admins.")
             return
         }
         if (cleanUid == actor.uid) {
-            onDone("Aap pehle se Primary Admin hain.")
+            onDone("You are already the Primary Admin.")
             return
         }
         val safeName = displayName.trim().take(48).ifBlank { "Admin" }
@@ -444,7 +444,7 @@ class AdminControlManager {
             } catch (t: Throwable) {
                 logFirestoreError(auth, t, FirestoreOperationType.CREATE, path)
                 _state.value = _state.value.copy(actionBusyUid = null)
-                withContext(Dispatchers.Main) { onDone("Co-Admin add nahi ho paya.") }
+                withContext(Dispatchers.Main) { onDone("Couldn't add Co-Admin.") }
             }
         }
     }
@@ -462,7 +462,7 @@ class AdminControlManager {
             return
         }
         if (actor.email?.trim()?.lowercase() != PRIMARY_ADMIN_EMAIL) {
-            onDone("Sirf Primary Admin Co-Admin hata sakta hai.")
+            onDone("Only the Primary Admin can remove Co-Admins.")
             return
         }
         _state.value = _state.value.copy(actionBusyUid = cleanUid)
@@ -481,7 +481,7 @@ class AdminControlManager {
             } catch (t: Throwable) {
                 logFirestoreError(auth, t, FirestoreOperationType.DELETE, path)
                 _state.value = _state.value.copy(actionBusyUid = null)
-                withContext(Dispatchers.Main) { onDone("Co-Admin remove nahi ho paya.") }
+                withContext(Dispatchers.Main) { onDone("Couldn't remove Co-Admin.") }
             }
         }
     }

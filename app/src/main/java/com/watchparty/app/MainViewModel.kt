@@ -569,7 +569,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         _openChatNonce.value = _openChatNonce.value + 1
         googleSync.sendRoomInvite(friend.roomCode, effectiveName)
-        addSystemMessage("🔔 ${friend.friendLabel.ifBlank { "Friend" }} ko room invite bheja gaya")
+        addSystemMessage("Room invite sent to ${friend.friendLabel.ifBlank { "Friend" }}")
     }
 
     /** Accepts an incoming room invite (from Android notification or in-app banner), opens chat directly, and posts status to room chat. */
@@ -804,9 +804,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             markYoutubeVideo(seedVideoId)
             loadVideo(seedVideoId)
             onPlayVideo(seedVideoId)
-            addSystemMessage("Playlist load ho rahi hai…")
+            addSystemMessage("Loading playlist…")
         } else {
-            addSystemMessage("Playlist load ho rahi hai…")
+            addSystemMessage("Loading playlist…")
         }
 
         playlistLoadJob?.cancel()
@@ -820,7 +820,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (result.items.isEmpty()) {
                     if (seedVideoId.isNullOrBlank()) {
-                        addSystemMessage("Playlist load nahi ho payi (private ya invalid link)")
+                        addSystemMessage("Couldn't load playlist (private or invalid link)")
                     }
                     return@withContext
                 }
@@ -849,7 +849,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Resolves a YouTube playlist/Mix and appends its songs to the shared room queue. */
     fun addPlaylistToQueue(playlistId: String, seedVideoId: String?) {
         val targetRoomCode = _activeRoom.value?.code ?: return
-        addSystemMessage("Playlist queue me add ho rahi hai…")
+        addSystemMessage("Adding playlist to queue…")
         playlistQueueJob?.cancel()
         playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
             val result = YoutubeResolver.fetchPlaylist(
@@ -860,7 +860,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (result.items.isEmpty()) {
-                    addSystemMessage("Playlist queue me add nahi ho payi")
+                    addSystemMessage("Couldn't add playlist to queue")
                     return@withContext
                 }
                 result.items.forEach { item ->
@@ -890,7 +890,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val targetRoomCode = _activeRoom.value?.code ?: return
         addSystemMessage(
-            if (link.isCollection) "Spotify playlist load ho rahi hai…" else "Spotify song match ho raha hai…",
+            if (link.isCollection) "Loading Spotify playlist…" else "Matching Spotify track…",
         )
         playlistLoadJob?.cancel()
         playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
@@ -906,7 +906,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (resolvedTracks.isEmpty()) {
                 withContext(Dispatchers.Main) {
                     if (_activeRoom.value?.code == targetRoomCode) {
-                        addSystemMessage("Spotify link load nahi ho paya (private ya invalid link)")
+                        addSystemMessage("Couldn't load Spotify link (private or invalid)")
                     }
                 }
                 return@launch
@@ -930,10 +930,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val maxTracks = effectiveQueueCap().coerceAtMost(25)
         val trimmed = tracks.take(maxTracks)
         if (trimmed.isEmpty()) {
-            addSystemMessage("Spotify tracks screen par load nahi huye. Thoda scroll karke dubara try karo.")
+            addSystemMessage("No Spotify tracks loaded on screen. Scroll down and try again.")
             return
         }
-        addSystemMessage("Spotify $collectionTitle load ho raha hai…")
+        addSystemMessage("Loading Spotify $collectionTitle…")
         playlistLoadJob?.cancel()
         playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
             loadResolvedSpotifyTracks(
@@ -957,7 +957,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (firstMatch == null) {
             withContext(Dispatchers.Main) {
                 if (_activeRoom.value?.code == targetRoomCode) {
-                    addSystemMessage("Spotify song match nahi mil paya: ${firstTrack.title}")
+                    addSystemMessage("Couldn't match Spotify track: ${firstTrack.title}")
                 }
             }
             return
@@ -1002,7 +1002,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val targetRoomCode = _activeRoom.value?.code ?: return
         addSystemMessage(
-            if (link.isCollection) "Spotify playlist queue me add ho rahi hai…" else "Spotify song queue me add ho raha hai…",
+            if (link.isCollection) "Adding Spotify playlist to queue…" else "Adding Spotify track to queue…",
         )
         playlistQueueJob?.cancel()
         playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1018,7 +1018,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (resolvedTracks.isEmpty()) {
                 withContext(Dispatchers.Main) {
                     if (_activeRoom.value?.code == targetRoomCode) {
-                        addSystemMessage("Spotify link queue me add nahi ho paya")
+                        addSystemMessage("Couldn't add Spotify link to queue")
                     }
                 }
                 return@launch
@@ -1040,10 +1040,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val maxTracks = effectiveQueueCap().coerceAtMost(25)
         val trimmed = tracks.take(maxTracks)
         if (trimmed.isEmpty()) {
-            addSystemMessage("Spotify tracks screen par load nahi huye. Thoda scroll karke dubara try karo.")
+            addSystemMessage("No Spotify tracks loaded on screen. Scroll down and try again.")
             return
         }
-        addSystemMessage("Spotify $collectionTitle queue me add ho raha hai…")
+        addSystemMessage("Adding Spotify $collectionTitle to queue…")
         playlistQueueJob?.cancel()
         playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
             enqueueResolvedSpotifyTracks(
@@ -1065,7 +1065,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (matched == null) {
-                    addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
+                    addSystemMessage("Couldn't match Spotify track: ${track.title}")
                     return@withContext
                 }
                 markSpotifyVideo(matched.videoId)
@@ -1074,9 +1074,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     QueueAddResult.ADDED ->
                         addSystemMessage("Added from Spotify: ${matched.displayTitle}")
                     QueueAddResult.ALREADY_IN_QUEUE ->
-                        addSystemMessage("Song pehle se queue me hai")
+                        addSystemMessage("Song is already in the queue")
                     QueueAddResult.QUEUE_FULL ->
-                        addSystemMessage("Queue full hai (max ${effectiveQueueCap()} songs)")
+                        addSystemMessage("Queue is full (max ${effectiveQueueCap()} songs)")
                 }
             }
             return
@@ -1086,7 +1086,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Main) {
             if (_activeRoom.value?.code != targetRoomCode) return@withContext
             if (matched.isEmpty()) {
-                addSystemMessage("Spotify playlist queue me add nahi ho payi")
+                addSystemMessage("Couldn't add Spotify playlist to queue")
                 return@withContext
             }
             markSpotifyVideos(matched.map { it.videoId })
@@ -1103,14 +1103,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onPlayVideo: (String) -> Unit,
     ) {
         val targetRoomCode = _activeRoom.value?.code ?: return
-        addSystemMessage("Spotify song match ho raha hai: ${track.title}…")
+        addSystemMessage("Matching Spotify track: ${track.title}…")
         playlistLoadJob?.cancel()
         playlistLoadJob = viewModelScope.launch(Dispatchers.IO) {
             val matched = SpotifyResolver.matchTrackToYoutube(track)
             withContext(Dispatchers.Main) {
                 if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (matched == null) {
-                    addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
+                    addSystemMessage("Couldn't match Spotify track: ${track.title}")
                     return@withContext
                 }
                 markSpotifyVideo(matched.videoId)
@@ -1131,7 +1131,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 if (_activeRoom.value?.code != targetRoomCode) return@withContext
                 if (matched == null) {
-                    addSystemMessage("Spotify song match nahi mil paya: ${track.title}")
+                    addSystemMessage("Couldn't match Spotify track: ${track.title}")
                     return@withContext
                 }
                 markSpotifyVideo(matched.videoId)
@@ -1140,9 +1140,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     QueueAddResult.ADDED ->
                         addSystemMessage("Added from Spotify: ${matched.displayTitle}")
                     QueueAddResult.ALREADY_IN_QUEUE ->
-                        addSystemMessage("Song pehle se queue me hai")
+                        addSystemMessage("Song is already in the queue")
                     QueueAddResult.QUEUE_FULL ->
-                        addSystemMessage("Queue full hai (max ${effectiveQueueCap()} songs)")
+                        addSystemMessage("Queue is full (max ${effectiveQueueCap()} songs)")
                 }
             }
         }
@@ -1176,8 +1176,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cacheVideoTitle(song.videoId, label.take(120))
         when (addToQueue(song.videoId)) {
             QueueAddResult.ADDED -> addSystemMessage("Added to queue: ${label.take(90)}")
-            QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("Song pehle se queue me hai")
-            QueueAddResult.QUEUE_FULL -> addSystemMessage("Queue full hai (max ${effectiveQueueCap()} songs)")
+            QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("Song is already in the queue")
+            QueueAddResult.QUEUE_FULL -> addSystemMessage("Queue is full (max ${effectiveQueueCap()} songs)")
         }
     }
 

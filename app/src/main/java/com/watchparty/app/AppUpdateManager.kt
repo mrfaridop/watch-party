@@ -367,12 +367,12 @@ class AppUpdateManager(private val appContext: Context) {
                 if (onChecked != null) {
                     val msg = if (available && best != null) {
                         if (existingApk != null) {
-                            "Update v${best.versionName} ready hai — Install dabao!"
+                            "Update v${best.versionName} is ready — tap Install"
                         } else {
-                            "Naya update v${best.versionName} auto-download ho raha hai!"
+                            "Downloading update v${best.versionName}…"
                         }
                     } else {
-                        "App up to date hai (v$currentVersionName)"
+                        "You're on the latest version (v$currentVersionName)"
                     }
                     withContext(Dispatchers.Main) {
                         onChecked(available, msg)
@@ -386,12 +386,12 @@ class AppUpdateManager(private val appContext: Context) {
                     it.copy(
                         checking = false,
                         isAdmin = admin,
-                        error = if (manual) "Update check nahi ho paya. Internet check karo." else it.error,
+                        error = if (manual) "Couldn't check for updates. Check your connection." else it.error,
                     )
                 }
                 if (onChecked != null) {
                     withContext(Dispatchers.Main) {
-                        onChecked(false, "Update check nahi ho paya")
+                        onChecked(false, "Couldn't check for updates")
                     }
                 }
             }
@@ -559,26 +559,26 @@ class AppUpdateManager(private val appContext: Context) {
     ) {
         val user = auth?.currentUser
         if (firestore == null || user == null || !user.isEmailVerified) {
-            onDone("Sirf app admin hi update publish kar sakta hai.")
+            onDone("Only app admins can publish updates.")
             return
         }
         val cleanVer = versionName.trim()
         val cleanApk = apkUrl.trim()
         val cleanPage = downloadPageUrl.trim()
         if (versionCode !in 1..1_000_000) {
-            onDone("Build number 1 se upar hona chahiye.")
+            onDone("Build number must be greater than 0.")
             return
         }
         if (!SEMVER_REGEX.matches(cleanVer)) {
-            onDone("Version format galat hai (e.g. 0.3.42).")
+            onDone("Invalid version format (e.g. 1.0.0).")
             return
         }
         if (!cleanApk.startsWith("https://")) {
-            onDone("APK URL https:// se start hona chahiye.")
+            onDone("APK URL must start with https://.")
             return
         }
         if (cleanPage.isNotEmpty() && !cleanPage.startsWith("https://")) {
-            onDone("Download page URL https:// se start hona chahiye.")
+            onDone("Download page URL must start with https://.")
             return
         }
 
@@ -587,7 +587,7 @@ class AppUpdateManager(private val appContext: Context) {
             if (!resolveIsAdmin(firestore, user)) {
                 _state.update { it.copy(publishing = false, isAdmin = false) }
                 withContext(Dispatchers.Main) {
-                    onDone("Sirf app admin hi update publish kar sakta hai.")
+                    onDone("Only app admins can publish updates.")
                 }
                 return@launch
             }
@@ -607,17 +607,17 @@ class AppUpdateManager(private val appContext: Context) {
                         publishing = false,
                         latestRelease = saved,
                         updateAvailable = saved.versionCode > currentVersionCode,
-                        statusMessage = "v${saved.versionName} (Build ${saved.versionCode}) publish ho gaya!",
+                        statusMessage = "Published v${saved.versionName} (Build ${saved.versionCode})",
                     )
                 } else {
                     it.copy(
                         publishing = false,
-                        error = "Update publish nahi ho paya. Internet check karo.",
+                        error = "Couldn't publish update. Check your connection.",
                     )
                 }
             }
             withContext(Dispatchers.Main) {
-                onDone(if (saved != null) null else "Update publish nahi ho paya.")
+                onDone(if (saved != null) null else "Couldn't publish update.")
             }
         }
     }
@@ -657,7 +657,7 @@ class AppUpdateManager(private val appContext: Context) {
                     downloading = false,
                     downloadProgress = 1f,
                     error = null,
-                    statusMessage = "APK ready hai — install khul raha hai…",
+                    statusMessage = "Update ready — opening installer…",
                 )
             }
             triggerApkInstall(appContext, targetFile)
@@ -676,7 +676,7 @@ class AppUpdateManager(private val appContext: Context) {
             _state.update {
                 it.copy(
                     error = null,
-                    statusMessage = "Download chal raha hai — complete hote hi installer khul jayega…",
+                    statusMessage = "Downloading — installer will open automatically when ready…",
                 )
             }
             return
@@ -709,9 +709,9 @@ class AppUpdateManager(private val appContext: Context) {
                     totalBytes = release.apkSizeBytes,
                     error = null,
                     statusMessage = if (isAutoBackground) {
-                        "Naya update v${release.versionName} auto-download ho raha hai…"
+                        "Downloading update v${release.versionName}…"
                     } else {
-                        "Download shuru ho raha hai…"
+                        "Starting download…"
                     },
                     needsInstallPermission = false,
                 )
@@ -733,7 +733,7 @@ class AppUpdateManager(private val appContext: Context) {
                         it.copy(
                             downloading = false,
                             downloadProgress = 0f,
-                            statusMessage = if (shouldOpenBrowser) "Browser me download page open ho raha hai…" else null,
+                            statusMessage = if (shouldOpenBrowser) "Opening download page in browser…" else null,
                             error = null,
                         )
                     }
@@ -747,7 +747,7 @@ class AppUpdateManager(private val appContext: Context) {
 
                 val expectedTotal = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
                 if (expectedTotal > MAX_APK_BYTES) {
-                    throw IllegalStateException("APK file size limit exceed ho gayi.")
+                    throw IllegalStateException("APK file exceeds maximum size limit.")
                 }
 
                 var downloaded = 0L
@@ -781,7 +781,7 @@ class AppUpdateManager(private val appContext: Context) {
                             output.write(buf, 0, read)
                             downloaded += read
                             if (downloaded > MAX_APK_BYTES) {
-                                throw IllegalStateException("APK file size limit exceed ho gayi.")
+                                throw IllegalStateException("APK file exceeds maximum size limit.")
                             }
                             val now = System.currentTimeMillis()
                             if (now - lastUiUpdateMs >= 140L) {
@@ -825,9 +825,9 @@ class AppUpdateManager(private val appContext: Context) {
                         totalBytes = downloaded,
                         downloadedApkPath = targetFile.absolutePath,
                         statusMessage = if (shouldTriggerInstallNow) {
-                            "Download complete! Installer khul raha hai…"
+                            "Download complete — opening installer…"
                         } else {
-                            "v${release.versionName} auto-download ho gaya — Install dabao!"
+                            "Update v${release.versionName} ready — tap Install"
                         },
                         error = null,
                     )
@@ -845,7 +845,7 @@ class AppUpdateManager(private val appContext: Context) {
                     it.copy(
                         downloading = false,
                         downloadProgress = 0f,
-                        statusMessage = if (shouldOpenBrowser) "Browser me direct download open ho raha hai…" else null,
+                        statusMessage = if (shouldOpenBrowser) "Opening direct download in browser…" else null,
                         error = null,
                     )
                 }
@@ -877,7 +877,7 @@ class AppUpdateManager(private val appContext: Context) {
                             downloadProgress = 0f,
                             statusMessage = null,
                             error = if (showError) {
-                                "Download fail hua. Neeche 'Open in Browser' se download kar sakte ho."
+                                "Download failed. Try 'Open download in Browser' below."
                             } else {
                                 null
                             },
@@ -952,7 +952,7 @@ class AppUpdateManager(private val appContext: Context) {
             _state.update {
                 it.copy(
                     downloadedApkPath = null,
-                    error = "Downloaded file expire ho gayi. Dobara download karo.",
+                    error = "Downloaded file expired. Please download again.",
                 )
             }
             return
@@ -968,7 +968,7 @@ class AppUpdateManager(private val appContext: Context) {
                 false
             }
             if (allowed) {
-                _state.update { it.copy(needsInstallPermission = false, statusMessage = "Permission mil gayi — ab 'Install now' dabao") }
+                _state.update { it.copy(needsInstallPermission = false, statusMessage = "Permission granted — tap Install now") }
             }
         }
     }
@@ -981,7 +981,7 @@ class AppUpdateManager(private val appContext: Context) {
                 _state.update {
                     it.copy(
                         needsInstallPermission = true,
-                        statusMessage = "Pehle 'Install unknown apps' allow karo, fir wapas aakar Install dabao.",
+                        statusMessage = "Allow 'Install unknown apps', then return and tap Install.",
                     )
                 }
                 val settingsIntent = Intent(
@@ -1007,7 +1007,7 @@ class AppUpdateManager(private val appContext: Context) {
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to launch APK installer", t)
             _state.update {
-                it.copy(error = "Installer open nahi ho paya: ${t.message?.take(80) ?: "Browser se try karo"}")
+                it.copy(error = "Couldn't open installer: ${t.message?.take(80) ?: "try opening in browser"}")
             }
         }
     }
@@ -1015,7 +1015,7 @@ class AppUpdateManager(private val appContext: Context) {
     fun openDownloadInBrowser(context: Context, release: AppReleaseInfo) {
         val url = release.downloadPageUrl.ifBlank { release.apkUrl }
         if (!url.startsWith("https://")) {
-            _state.update { it.copy(error = "Valid download link nahi mila.") }
+            _state.update { it.copy(error = "No valid download link found.") }
             return
         }
         try {
@@ -1023,7 +1023,7 @@ class AppUpdateManager(private val appContext: Context) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         } catch (_: Throwable) {
-            _state.update { it.copy(error = "Browser open nahi ho paya.") }
+            _state.update { it.copy(error = "Couldn't open browser.") }
         }
     }
 

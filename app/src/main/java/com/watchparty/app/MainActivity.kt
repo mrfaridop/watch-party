@@ -285,7 +285,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            WatchPartyTheme(darkTheme = screen is Screen.Room || screen is Screen.Admin || isBlockedUser || isMaintenanceLocked || isForceUpdateLocked) {
+            WatchPartyTheme(darkTheme = true) {
                 when {
                     isBlockedUser -> {
                         val info = adminControlState.myBlockInfo!!
@@ -401,7 +401,7 @@ class MainActivity : ComponentActivity() {
                             if (!inPipMode && screen !is Screen.Admin) {
                                 IncomingInviteBanner(
                                     invite = incomingInvite,
-                                    darkTheme = screen is Screen.Room,
+                                    darkTheme = true,
                                     onJoin = { invite -> vm.acceptIncomingInvite(invite) },
                                     onCancel = { invite -> vm.declineIncomingInvite(invite) },
                                     modifier = Modifier.align(Alignment.TopCenter),

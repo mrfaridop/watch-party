@@ -241,9 +241,9 @@ fun RoomScreen(
                     MainViewModel.QueueAddResult.ADDED ->
                         vm.addVideoSystemMessage(yt.videoId, "Added to queue")
                     MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
-                        vm.addSystemMessage("Song pehle se queue me hai")
+                        vm.addSystemMessage("Song is already in the queue")
                     MainViewModel.QueueAddResult.QUEUE_FULL ->
-                        vm.addSystemMessage("Queue full hai (max ${vm.effectiveQueueCap()} songs)")
+                        vm.addSystemMessage("Queue is full (max ${vm.effectiveQueueCap()} songs)")
                 }
             }
             true
@@ -282,7 +282,7 @@ fun RoomScreen(
                 voiceManager.setVoiceCallEnabled(true)
             }
         } else {
-            micPermError = "Clear voice ke liye Mic & Bluetooth audio permission allow karo"
+            micPermError = "Allow Microphone & Bluetooth audio permissions for clear voice"
         }
     }
 
@@ -528,9 +528,9 @@ fun RoomScreen(
                             MainViewModel.QueueAddResult.ADDED ->
                                 vm.addVideoSystemMessage(id, "Added to queue")
                             MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
-                                vm.addSystemMessage("Song pehle se queue me hai")
+                                vm.addSystemMessage("Song is already in the queue")
                             MainViewModel.QueueAddResult.QUEUE_FULL ->
-                                vm.addSystemMessage("Queue full hai (max ${vm.effectiveQueueCap()} songs)")
+                                vm.addSystemMessage("Queue is full (max ${vm.effectiveQueueCap()} songs)")
                         }
                     },
                     onLoadPlaylist = { playlistId, seedId ->
@@ -709,7 +709,6 @@ fun RoomScreen(
                     voiceEnabled = voiceManager.voiceEnabled,
                     voiceStatus = voiceManager.voiceStatus,
                     voiceMuted = voiceManager.selfMuted,
-                    voiceBoostEnabled = voiceManager.voiceBoostEnabled,
                     remoteSpeaking = voiceManager.remoteSpeaking,
                     remoteAudioLevel = voiceManager.remoteAudioLevel,
                     remoteVoiceName = voiceManager.remoteVoiceName,
@@ -724,7 +723,6 @@ fun RoomScreen(
                     onOpenAddSong = { showAddSongSheet = true },
                     onOpenMixer = { showAudioMixerSheet = true },
                     onToggleVoiceMute = { voiceManager.toggleMute() },
-                    onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
                     onRetryVoice = { ensureVoiceStarted() },
                     onChatInputChange = { chatInput = it },
                     onSendChat = {
@@ -777,16 +775,13 @@ fun RoomScreen(
             voiceStatus = voiceManager.voiceStatus,
             voiceMuted = voiceManager.selfMuted,
             voiceGain = voiceManager.voiceGain,
-            voiceBoostEnabled = voiceManager.voiceBoostEnabled,
             autoDuckEnabled = voiceManager.autoDuckEnabled,
             crossfadeMode = controller.crossfadeMode,
             crossfadeSeconds = controller.crossfadeSeconds,
             remoteSpeaking = voiceManager.remoteSpeaking,
             remoteAudioLevel = voiceManager.remoteAudioLevel,
             remoteVoiceName = voiceManager.remoteVoiceName,
-            voiceDiagnostics = voiceManager.diagnostics,
-            onRefreshVoiceDiagnostics = { voiceManager.refreshDiagnosticsSnapshot() },
-            onCycleMicMode = { voiceManager.cycleMicCaptureProfile() },
+            bluetoothHeadsetConnected = voiceManager.bluetoothHeadsetConnected,
             onMusicVolumeChange = {
                 controller.userAdjustingVolume = true
                 controller.setLocalMusicVolume(it)
@@ -794,19 +789,7 @@ fun RoomScreen(
             onMusicVolumeFinished = { controller.commitMusicVolume() },
             onToggleMusicMute = { controller.toggleMute() },
             onVoiceGainChange = { voiceManager.setVoiceGainLevel(it) },
-            onToggleVoiceBoost = { voiceManager.toggleVoiceBoost() },
             onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
-            bluetoothMicEnabled = voiceManager.bluetoothMicEnabled,
-            bluetoothHeadsetConnected = voiceManager.bluetoothHeadsetConnected,
-            onToggleBluetoothMic = { enabled ->
-                voiceManager.setBluetoothMic(enabled)
-                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    voicePermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
-                }
-            },
             onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
             onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },
             onChangeCrossfadeSecondsFinished = { controller.commitCrossfadeSettings() },
@@ -876,8 +859,11 @@ fun RoomScreen(
     if (showClearChatDialog) {
         AlertDialog(
             onDismissRequest = { showClearChatDialog = false },
-            title = { Text("Chat clear karein?") },
-            text = { Text("Is room ki purani chat dono phones se clear ho jayegi.") },
+            containerColor = Wa.DarkHeader,
+            titleContentColor = Color.White,
+            textContentColor = Wa.DarkText,
+            title = { Text("Clear chat?") },
+            text = { Text("Previous messages in this room will be cleared on both devices.") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearChatDialog = false
@@ -888,7 +874,7 @@ fun RoomScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearChatDialog = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = Wa.DarkMuted)
                 }
             },
         )
@@ -1494,9 +1480,9 @@ private fun PlayerStatusBanner(
     onOpenYoutubeSignIn: () -> Unit,
 ) {
     if (!hasVideo || playerStatus.isBlank()) return
-    val infoOnly = playerStatus.contains("load ho rahi", ignoreCase = true) ||
-        playerStatus.contains("reconnect ho rahi", ignoreCase = true) ||
-        playerStatus.contains("retry ho rahi", ignoreCase = true)
+    val infoOnly = playerStatus.contains("loading", ignoreCase = true) ||
+        playerStatus.contains("reconnecting", ignoreCase = true) ||
+        playerStatus.contains("retrying", ignoreCase = true)
     if (infoOnly && progress.duration > 0.0) return
     val isBlockMsg = playerStatus.contains("block", ignoreCase = true) ||
         playerStatus.contains("sign-in", ignoreCase = true)
@@ -1595,7 +1581,6 @@ private fun RoomChatSection(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
-    voiceBoostEnabled: Boolean,
     remoteSpeaking: Boolean,
     remoteAudioLevel: Float,
     remoteVoiceName: String,
@@ -1607,7 +1592,6 @@ private fun RoomChatSection(
     onOpenAddSong: () -> Unit,
     onOpenMixer: () -> Unit,
     onToggleVoiceMute: () -> Unit,
-    onToggleVoiceBoost: () -> Unit,
     onRetryVoice: () -> Unit,
     onChatInputChange: (String) -> Unit,
     onSendChat: () -> Unit,
@@ -1660,7 +1644,6 @@ private fun RoomChatSection(
             voiceEnabled = voiceEnabled,
             voiceStatus = voiceStatus,
             voiceMuted = voiceMuted,
-            voiceBoostEnabled = voiceBoostEnabled,
             remoteSpeaking = remoteSpeaking,
             remoteAudioLevel = remoteAudioLevel,
             remoteVoiceName = remoteVoiceName,
@@ -1670,7 +1653,6 @@ private fun RoomChatSection(
             onRequestMicPermission = onRequestMicPermission,
             onOpenMixer = onOpenMixer,
             onToggleMute = onToggleVoiceMute,
-            onToggleVoiceBoost = onToggleVoiceBoost,
             onRetryVoice = onRetryVoice,
         )
 
@@ -1845,7 +1827,6 @@ private fun VoiceStatusStrip(
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
-    voiceBoostEnabled: Boolean,
     remoteSpeaking: Boolean,
     remoteAudioLevel: Float,
     remoteVoiceName: String,
@@ -1855,7 +1836,6 @@ private fun VoiceStatusStrip(
     onRequestMicPermission: () -> Unit,
     onOpenMixer: () -> Unit,
     onToggleMute: () -> Unit,
-    onToggleVoiceBoost: () -> Unit,
     onRetryVoice: () -> Unit,
 ) {
     val hasPermError = micPermissionError.isNotBlank()
@@ -1986,27 +1966,6 @@ private fun VoiceStatusStrip(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (voiceBoostEnabled) palette.container else Wa.DarkCard)
-                        .border(
-                            1.dp,
-                            if (voiceBoostEnabled) palette.accent.copy(alpha = 0.65f) else Wa.DarkLine,
-                            RoundedCornerShape(10.dp),
-                        )
-                        .clickable(onClick = onToggleVoiceBoost)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = if (voiceBoostEnabled) "Boost" else "Normal",
-                        color = if (voiceBoostEnabled) palette.accent else Wa.DarkMuted,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -2189,8 +2148,8 @@ private fun ChatMessageRow(
     }
 
     if (msg.name == "System") {
-        val isJoined = msg.text.startsWith("✅")
-        val isCancelled = msg.text.startsWith("❌")
+        val isJoined = msg.text.contains("joined the room", ignoreCase = true) || msg.text.startsWith("✅")
+        val isCancelled = msg.text.contains("declined the invite", ignoreCase = true) || msg.text.startsWith("❌")
         val pillBg = when {
             isJoined -> Wa.Green.copy(alpha = 0.2f)
             isCancelled -> Color(0xFFEF5350).copy(alpha = 0.2f)

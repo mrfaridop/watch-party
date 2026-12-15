@@ -178,7 +178,7 @@ object CloudflareTurnProvider {
         if (url.isBlank()) {
             return@withContext CloudflareTurnTestResult(
                 ok = false,
-                message = "Valid https:// Cloudflare Worker URL daalo.",
+                message = "Enter a valid https:// Cloudflare Worker URL.",
             )
         }
         val start = System.currentTimeMillis()
@@ -188,7 +188,7 @@ object CloudflareTurnProvider {
             if (parsed.servers.isEmpty()) {
                 return@withContext CloudflareTurnTestResult(
                     ok = false,
-                    message = "Response me valid iceServers nahi mile.",
+                    message = "No valid iceServers found in response.",
                     latencyMs = elapsed,
                 )
             }

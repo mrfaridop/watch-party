@@ -179,12 +179,12 @@ fun HomeScreen(
         }
     }
 
-    SystemBars(light = true, color = Wa.LightBg)
+    SystemBars(light = false, color = Wa.DarkBg)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.LightBg)
+            .background(Wa.DarkBg)
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
@@ -197,11 +197,8 @@ fun HomeScreen(
         ) {
             val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
             HomeHeader(
-                currentVersionName = updateState.currentVersionName,
                 updateAvailable = updateState.updateAvailable,
                 checkingUpdate = updateState.checking,
-                isAdmin = isAdminUser,
-                onAdminClick = { vm.openAdminDashboard() },
                 onUpdateIconClick = {
                     if (updateState.updateAvailable || isAdminUser) {
                         vm.clearUpdateMessages()
@@ -303,8 +300,8 @@ fun HomeScreen(
                 SectionLabel("Google sync")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = googleAccount.error ?: "Google Sync config load nahi hui. App dobara open karo.",
-                    color = Wa.Red,
+                    text = googleAccount.error ?: "Unable to load Google Sync. Please reopen the app.",
+                    color = Color(0xFFFF7A8A),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
@@ -578,11 +575,8 @@ private fun SkipNextVectorIcon(
 
 @Composable
 private fun HomeHeader(
-    currentVersionName: String,
     updateAvailable: Boolean,
     checkingUpdate: Boolean,
-    isAdmin: Boolean,
-    onAdminClick: () -> Unit,
     onUpdateIconClick: () -> Unit,
 ) {
     Row(
@@ -595,7 +589,7 @@ private fun HomeHeader(
             Text(
                 text = "Watch Party",
                 style = MaterialTheme.typography.displaySmall,
-                color = Wa.Ink,
+                color = Wa.DarkText,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(2.dp))
@@ -605,33 +599,14 @@ private fun HomeHeader(
             ) {
                 StatusDot(online = true, size = 7.dp)
                 Text(
-                    text = "v$currentVersionName · Private YouTube & Voice",
-                    color = Wa.Muted,
-                    fontSize = 11.5.sp,
+                    text = "Watch & listen together",
+                    color = Wa.DarkMuted,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        if (isAdmin) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Wa.Green.copy(alpha = 0.14f))
-                    .border(1.dp, Wa.Green.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                    .hyperClickable(pressedScale = 0.94f, onClick = onAdminClick)
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Admin",
-                    color = Wa.GreenDark,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
         }
         Box(
             modifier = Modifier
@@ -643,17 +618,17 @@ private fun HomeHeader(
                 Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(if (updateAvailable) Wa.Mint else Wa.LightCard)
+                    .background(if (updateAvailable) Wa.Green.copy(alpha = 0.18f) else Color(0xFF141E26))
                     .border(
                         1.dp,
-                        if (updateAvailable) Wa.Green.copy(alpha = 0.6f) else Wa.LightLine,
+                        if (updateAvailable) Wa.Green.copy(alpha = 0.65f) else Wa.DarkLine,
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (checkingUpdate) {
                     CircularProgressIndicator(
-                        color = Wa.GreenDark,
+                        color = Wa.Green,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(16.dp),
                     )
@@ -661,7 +636,7 @@ private fun HomeHeader(
                     Icon(
                         Icons.Filled.Notifications,
                         contentDescription = "App updates",
-                        tint = if (updateAvailable) Wa.GreenDark else Wa.Ink,
+                        tint = if (updateAvailable) Wa.Green else Wa.DarkText,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -674,12 +649,12 @@ private fun HomeHeader(
                         .size(16.dp)
                         .clip(CircleShape)
                         .background(Wa.Green)
-                        .border(1.5.dp, Wa.LightBg, CircleShape),
+                        .border(1.5.dp, Wa.DarkBg, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "1",
-                        color = Color.White,
+                        color = Color(0xFF052016),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -853,14 +828,14 @@ private fun HomeBroadcastBanner(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(shape)
-            .background(Color(0xFFE7F7F2))
-            .border(1.dp, Wa.Green.copy(alpha = 0.35f), shape)
+            .background(Color(0xFF0E241E))
+            .border(1.dp, Wa.Green.copy(alpha = 0.38f), shape)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
             modifier = Modifier
-                .padding(top = 2.dp)
+                .padding(top = 4.dp)
                 .size(8.dp)
                 .clip(CircleShape)
                 .background(Wa.Green),
@@ -869,14 +844,14 @@ private fun HomeBroadcastBanner(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Wa.GreenDark,
+                color = Wa.Green,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = message,
-                color = Wa.Ink,
+                color = Wa.DarkText,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
@@ -885,7 +860,7 @@ private fun HomeBroadcastBanner(
         Icon(
             imageVector = Icons.Filled.Close,
             contentDescription = "Dismiss announcement",
-            tint = Wa.Muted,
+            tint = Wa.DarkMuted,
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
@@ -996,7 +971,7 @@ private fun AppUpdateDialog(
                         )
                     } else {
                         Text(
-                            text = "App up to date hai",
+                            text = "You're on the latest version",
                             color = Wa.Green,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1257,7 +1232,7 @@ private fun AppUpdateDialog(
 
                             if (!devicesState.loading && devicesState.devices.isEmpty() && devicesState.error == null) {
                                 Text(
-                                    text = "Abhi koi device register nahi hui (naye update ke baad jaise hi users app kholenge, yahan dikhenge).",
+                                    text = "No devices registered yet. Devices appear here once users open the app.",
                                     color = Wa.DarkMuted,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp,
@@ -1361,7 +1336,7 @@ private fun AppUpdateDialog(
                             WaTextField(
                                 value = draftVer,
                                 onValueChange = { draftVer = it.take(32) },
-                                placeholder = "0.3.42",
+                                placeholder = "1.0.0",
                                 dark = true,
                                 modifier = Modifier.weight(1f),
                                 height = 44.dp,
@@ -1415,7 +1390,7 @@ private fun AppUpdateDialog(
                                     draftNotes,
                                 ) { err ->
                                     if (err == null) {
-                                        Toast.makeText(context, "Update publish ho gaya!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Update published", Toast.LENGTH_SHORT).show()
                                         showAdminForm = false
                                     } else {
                                         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
@@ -1480,14 +1455,14 @@ private fun HomeHeroCard() {
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Saath dekho, bilkul sync",
+                        text = "Watch together, perfectly in sync",
                         color = Color.White,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Ek phone par play karo — doosre phone par bhi wahi chalega.",
+                        text = "Play on one phone — stay synced with clear voice chat.",
                         color = Color(0xFFD3E8E2),
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
@@ -1500,9 +1475,9 @@ private fun HomeHeroCard() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FeaturePill(text = "YouTube + Spotify", icon = null, dark = true)
-                FeaturePill(text = "Voice Mixer", icon = null, dark = true)
-                FeaturePill(text = "Micro-Sync", icon = null, dark = true)
+                FeaturePill(text = "YouTube & Spotify", icon = null, dark = true)
+                FeaturePill(text = "Live Voice", icon = null, dark = true)
+                FeaturePill(text = "Auto-Sync", icon = null, dark = true)
             }
         }
     }
@@ -1537,9 +1512,9 @@ private fun GoogleSyncCard(
         ) {
             SectionLabel("Google sync")
             Text(
-                text = if (account.signedIn) "Connected" else "Bina room code",
-                color = Wa.GreenDark,
-                fontSize = 10.sp,
+                text = if (account.signedIn) "Connected" else "Instant sync",
+                color = Wa.Green,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -1548,14 +1523,14 @@ private fun GoogleSyncCard(
 
         if (!account.signedIn) {
             Text(
-                text = "Dono apne Google account se login karo — ek baar dost ka Gmail jodo, fir bina room code ke 1-tap me sync karo.",
-                color = Wa.Muted,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
+                text = "Sign in with Google and add a friend's email once to join synced rooms in one tap.",
+                color = Wa.DarkMuted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
             )
             Spacer(Modifier.height(12.dp))
             GradientButton(
-                text = if (account.loading) "Signing in…" else "Google se login karo",
+                text = if (account.loading) "Signing in…" else "Sign in with Google",
                 enabled = !account.loading && activity != null,
                 onClick = {
                     onClearError()
@@ -1585,9 +1560,9 @@ private fun GoogleSyncCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = err,
-                color = Wa.Red,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
+                color = Color(0xFFFF7A8A),
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
             )
         }
     }
@@ -1621,7 +1596,7 @@ private fun GoogleSignedInContent(
             savingFriend = false
             if (err == null) {
                 friendEmail = ""
-                Toast.makeText(context, "Dost jod diya — dono phone par dikh jayega", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Friend added — ready to sync on both phones", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
             }
@@ -1634,8 +1609,8 @@ private fun GoogleSignedInContent(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Wa.LightCard)
-            .border(1.dp, Wa.LightLine, RoundedCornerShape(14.dp))
+            .background(Color(0xFF0D141A))
+            .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1645,8 +1620,8 @@ private fun GoogleSignedInContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = effectiveDisplayName,
-                    color = Wa.Ink,
-                    fontSize = 13.sp,
+                    color = Wa.DarkText,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1655,7 +1630,7 @@ private fun GoogleSignedInContent(
                 Spacer(Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .clickable {
                             draftName = effectiveDisplayName
@@ -1666,14 +1641,14 @@ private fun GoogleSignedInContent(
                     Icon(
                         imageVector = Icons.Filled.Edit,
                         contentDescription = "Edit name",
-                        tint = Wa.Muted,
+                        tint = Wa.DarkMuted,
                         modifier = Modifier.size(15.dp),
                     )
                 }
             }
             Text(
                 text = account.email,
-                color = Wa.Muted,
+                color = Wa.DarkMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1682,8 +1657,8 @@ private fun GoogleSignedInContent(
         Spacer(Modifier.width(8.dp))
         Text(
             text = "Sign out",
-            color = Wa.Red,
-            fontSize = 11.sp,
+            color = Color(0xFFFF7A8A),
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
@@ -1695,12 +1670,16 @@ private fun GoogleSignedInContent(
     if (showEditName) {
         AlertDialog(
             onDismissRequest = { showEditName = false },
-            title = { Text("Naam badlo") },
+            containerColor = Wa.DarkHeader,
+            titleContentColor = Color.White,
+            textContentColor = Wa.DarkText,
+            title = { Text("Edit display name") },
             text = {
                 WaTextField(
                     value = draftName,
                     onValueChange = { draftName = it.take(24) },
-                    placeholder = "e.g. Farid",
+                    placeholder = "Your name",
+                    dark = true,
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(
@@ -1718,27 +1697,28 @@ private fun GoogleSignedInContent(
                     if (clean.isNotBlank()) onNameChange(clean)
                     showEditName = false
                 }) {
-                    Text("Save", color = Wa.GreenDark, fontWeight = FontWeight.Bold)
+                    Text("Save", color = Wa.Green, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showEditName = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = Wa.DarkMuted)
                 }
             },
         )
     }
 
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(14.dp))
 
-    SectionLabel("Dost ke saath sync (alag Gmail)")
+    SectionLabel("Friends")
     Spacer(Modifier.height(8.dp))
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         WaTextField(
             value = friendEmail,
             onValueChange = { friendEmail = it.take(160) },
-            placeholder = "dost@gmail.com",
+            placeholder = "friend@gmail.com",
+            dark = true,
             modifier = Modifier.weight(1f),
             height = 50.dp,
             keyboardOptions = KeyboardOptions(
@@ -1750,7 +1730,7 @@ private fun GoogleSignedInContent(
                 Icon(
                     Icons.Filled.Email,
                     contentDescription = null,
-                    tint = Wa.GreenDark,
+                    tint = Wa.Green,
                     modifier = Modifier.size(18.dp),
                 )
             },
@@ -1783,14 +1763,14 @@ private fun GoogleSignedInContent(
 
     Spacer(Modifier.height(8.dp))
     Text(
-        text = "Sirf ek phone par dost ka Gmail jodo — doosre phone par apne aap aa jayega, fir dono 'Join' dabao.",
-        color = Wa.Muted,
-        fontSize = 10.5.sp,
-        lineHeight = 14.sp,
+        text = "Add a friend's Gmail once — they'll appear automatically on both phones. Tap Join to start.",
+        color = Wa.DarkMuted,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
     )
 
     Spacer(Modifier.height(12.dp))
-    HorizontalDivider(color = Wa.LightLine)
+    HorizontalDivider(color = Wa.DarkLine)
     Spacer(Modifier.height(10.dp))
 
     Row(
@@ -1798,8 +1778,8 @@ private fun GoogleSignedInContent(
             .fillMaxWidth()
             .hyperClickable(enabled = account.selfRoomCode.isNotBlank(), pressedScale = 0.98f, onClick = onJoinSelfRoom)
             .clip(RoundedCornerShape(16.dp))
-            .background(Wa.LightField)
-            .border(1.dp, Wa.LightLine, RoundedCornerShape(16.dp))
+            .background(Color(0xFF0D141A))
+            .border(1.dp, Wa.DarkLine, RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1807,34 +1787,34 @@ private fun GoogleSignedInContent(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(Wa.Mint),
+                .background(Wa.Green.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Filled.PlayArrow,
                 contentDescription = null,
-                tint = Wa.GreenDark,
+                tint = Wa.Green,
                 modifier = Modifier.size(18.dp),
             )
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = "Same Gmail room kholo",
-                color = Wa.Ink,
+                text = "Personal Sync Room",
+                color = Wa.DarkText,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Sirf tab jab dono phones me ek hi Gmail login ho",
-                color = Wa.Muted,
+                text = "Use when both devices share the same Google account",
+                color = Wa.DarkMuted,
                 fontSize = 10.5.sp,
             )
         }
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = Wa.Hint,
+            tint = Wa.DarkMuted,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -1852,10 +1832,10 @@ private fun FriendPairRow(
             .fillMaxWidth()
             .hyperClickable(pressedScale = 0.98f, onClick = onJoin)
             .clip(RoundedCornerShape(18.dp))
-            .background(if (isLiveInRoom) Wa.Mint else Wa.LightField)
+            .background(if (isLiveInRoom) Color(0xFF0E251F) else Color(0xFF0D141A))
             .border(
                 1.dp,
-                if (isLiveInRoom) Wa.Green.copy(alpha = 0.5f) else Wa.LightLine,
+                if (isLiveInRoom) Wa.Green.copy(alpha = 0.52f) else Wa.DarkLine,
                 RoundedCornerShape(18.dp),
             )
             .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -1867,7 +1847,7 @@ private fun FriendPairRow(
             colors = if (isLiveInRoom) {
                 listOf(Wa.Green, Wa.GreenDark)
             } else {
-                listOf(Color(0xFF455A64), Color(0xFF263238))
+                listOf(Color(0xFF2C3E4A), Color(0xFF1C2932))
             },
         )
         Spacer(Modifier.width(10.dp))
@@ -1878,7 +1858,7 @@ private fun FriendPairRow(
             ) {
                 Text(
                     text = friend.friendLabel,
-                    color = Wa.Ink,
+                    color = Wa.DarkText,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1889,7 +1869,7 @@ private fun FriendPairRow(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Wa.Green.copy(alpha = 0.16f))
+                            .background(Wa.Green.copy(alpha = 0.20f))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1897,7 +1877,7 @@ private fun FriendPairRow(
                         StatusDot(online = true, size = 6.dp)
                         Text(
                             text = "In room",
-                            color = Wa.GreenDark,
+                            color = Wa.Green,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1906,7 +1886,7 @@ private fun FriendPairRow(
             }
             Text(
                 text = friend.friendEmail,
-                color = Wa.Muted,
+                color = Wa.DarkMuted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1923,7 +1903,7 @@ private fun FriendPairRow(
         Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center,
@@ -1931,8 +1911,8 @@ private fun FriendPairRow(
             Icon(
                 Icons.Filled.Close,
                 contentDescription = "Remove friend",
-                tint = Wa.Hint,
-                modifier = Modifier.size(17.dp),
+                tint = Wa.DarkMuted,
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -1953,8 +1933,8 @@ private fun BackgroundKeepAliveCard(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Wa.LightCard)
-                .border(1.dp, Wa.Green.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                .background(Color(0xFF121B22))
+                .border(1.dp, Wa.Green.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1962,14 +1942,14 @@ private fun BackgroundKeepAliveCard(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Background Active · Unrestricted",
-                    color = Wa.Ink,
+                    text = "Background Playback Active",
+                    color = Wa.DarkText,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "WakeLock + Low-Latency Wi-Fi Lock active",
-                    color = Wa.Muted,
+                    text = "Optimized for screen-off sync and voice calls",
+                    color = Wa.DarkMuted,
                     fontSize = 10.5.sp,
                 )
             }
@@ -1978,14 +1958,14 @@ private fun BackgroundKeepAliveCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.Green.copy(alpha = 0.14f))
-                        .border(1.dp, Wa.Green.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .background(Wa.Green.copy(alpha = 0.16f))
+                        .border(1.dp, Wa.Green.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
                         .clickable(onClick = onOpenAutostart)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "Autostart",
-                        color = Wa.GreenDark,
+                        color = Wa.Green,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -2004,18 +1984,18 @@ private fun BackgroundKeepAliveCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            SectionLabel("Background Keep-Alive")
+            SectionLabel("Background reliability")
             Text(
-                text = "WhatsApp Mode",
-                color = Wa.GreenDark,
-                fontSize = 10.sp,
+                text = "Recommended",
+                color = Wa.Green,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Battery Unrestricted aur Autostart on karo taaki screen off ya background me call, music sync aur invites kabhi band na hon.",
-            color = Wa.Muted,
+            text = "Allow unrestricted battery and autostart so voice calls, synced playback, and invites stay active in the background.",
+            color = Wa.DarkMuted,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
         )
@@ -2023,7 +2003,7 @@ private fun BackgroundKeepAliveCard(
 
         KeepAliveActionRow(
             title = "Battery: Unrestricted",
-            subtitle = if (status.batteryUnrestricted) "Enabled · Doze mode se safe" else "Tap karke No restrictions allow karo",
+            subtitle = if (status.batteryUnrestricted) "Enabled · Protected from sleep" else "Tap to allow unrestricted background usage",
             enabled = status.batteryUnrestricted,
             actionLabel = if (status.batteryUnrestricted) "ON" else "Allow",
             onClick = onEnableBatteryUnrestricted,
@@ -2033,7 +2013,7 @@ private fun BackgroundKeepAliveCard(
             Spacer(Modifier.height(8.dp))
             KeepAliveActionRow(
                 title = "Notifications",
-                subtitle = "Friend invites aur active call alerts ke liye",
+                subtitle = "Required for friend invites and active call alerts",
                 enabled = false,
                 actionLabel = "Allow",
                 onClick = onEnableNotifications,
@@ -2044,9 +2024,9 @@ private fun BackgroundKeepAliveCard(
         KeepAliveActionRow(
             title = "${status.oemLabel} Autostart",
             subtitle = if (status.hasOemAutostartScreen) {
-                "Background Autostart on karne ke liye open karo"
+                "Open to enable background autostart"
             } else {
-                "App Info -> Battery / Background usage check karo"
+                "Check App Info → Battery & background usage"
             },
             enabled = false,
             actionLabel = "Open",
@@ -2067,10 +2047,10 @@ private fun KeepAliveActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Wa.LightCard)
+            .background(Color(0xFF0D141A))
             .border(
                 1.dp,
-                if (enabled) Wa.Green.copy(alpha = 0.35f) else Wa.LightLine,
+                if (enabled) Wa.Green.copy(alpha = 0.42f) else Wa.DarkLine,
                 RoundedCornerShape(14.dp),
             )
             .clickable(onClick = onClick)
@@ -2082,7 +2062,7 @@ private fun KeepAliveActionRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Wa.Ink,
+                color = Wa.DarkText,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -2090,7 +2070,7 @@ private fun KeepAliveActionRow(
             )
             Text(
                 text = subtitle,
-                color = Wa.Muted,
+                color = Wa.DarkMuted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2100,12 +2080,12 @@ private fun KeepAliveActionRow(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (enabled) Wa.Green.copy(alpha = 0.16f) else Wa.Green)
+                .background(if (enabled) Wa.Green.copy(alpha = 0.18f) else Wa.Green)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Text(
                 text = actionLabel,
-                color = if (enabled) Wa.GreenDark else Color.White,
+                color = if (enabled) Wa.Green else Color(0xFF052016),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
             )

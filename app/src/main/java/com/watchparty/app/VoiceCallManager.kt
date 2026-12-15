@@ -162,13 +162,13 @@ class VoiceCallManager(
         private set
     var remoteFriendWaiting by mutableStateOf(false)
         private set
-    var voiceBoostEnabled by mutableStateOf(AppSettingsStore.getVoiceBoostEnabled(appCtx))
+    var voiceBoostEnabled by mutableStateOf(true)
         private set
     var voiceGain by mutableStateOf(AppSettingsStore.getVoiceGain(appCtx))
         private set
     var autoDuckEnabled by mutableStateOf(AppSettingsStore.getAutoDuckEnabled(appCtx))
         private set
-    var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
+    var bluetoothMicEnabled by mutableStateOf(true)
         private set
     var bluetoothHeadsetConnected by mutableStateOf(false)
         private set
@@ -286,15 +286,7 @@ class VoiceCallManager(
 
     init {
         AppSettingsStore.init(appCtx)
-        scope.launch {
-            AppSettingsStore.voiceBoostEnabledFlow.collect { enabled ->
-                if (voiceBoostEnabled != enabled) {
-                    voiceBoostEnabled = enabled
-                    applyRemoteVoiceGain()
-                    updateMusicDuckState()
-                }
-            }
-        }
+        hasBluetoothMicCapableHeadset()
         scope.launch {
             AppSettingsStore.voiceGainFlow.collect { gain ->
                 if (kotlin.math.abs(voiceGain - gain) > 0.01f) {
@@ -308,23 +300,6 @@ class VoiceCallManager(
                 if (autoDuckEnabled != enabled) {
                     autoDuckEnabled = enabled
                     updateMusicDuckState()
-                }
-            }
-        }
-        scope.launch {
-            AppSettingsStore.bluetoothMicEnabledFlow.collect { enabled ->
-                if (bluetoothMicEnabled != enabled) {
-                    bluetoothMicEnabled = enabled
-                    manualCommModeOverride = false
-                    val btHeadset = hasBluetoothMicCapableHeadset()
-                    if (!voiceEnabled) {
-                        activeMicProfile = if (enabled && btHeadset) MicCaptureProfile.COMM_MODE else baseNonBtCaptureProfile()
-                        refreshDiagnosticsSnapshot()
-                    } else if (enabled && btHeadset && activeMicProfile != MicCaptureProfile.COMM_MODE) {
-                        switchToMicCaptureProfile(MicCaptureProfile.COMM_MODE, reason = "bt_mic_pref")
-                    } else if ((!enabled || !btHeadset) && activeMicProfile == MicCaptureProfile.COMM_MODE) {
-                        switchToMicCaptureProfile(baseNonBtCaptureProfile(), reason = "bt_mic_pref_off")
-                    }
                 }
             }
         }
@@ -451,12 +426,8 @@ class VoiceCallManager(
     }
 
     private fun formatConnectedStatus(): String {
-        val ping = voicePingMs
-        return if (ping != null && ping in 1..2000) {
-            "Voice Live · $remoteVoiceName · ${ping}ms"
-        } else {
-            "Voice Live · $remoteVoiceName"
-        }
+        val friend = remoteVoiceName.ifBlank { "Friend" }
+        return "Voice · $friend"
     }
 
     private fun readAudioModeLabel(): String = try {
@@ -689,7 +660,7 @@ class VoiceCallManager(
                             }
                             refreshDiagnosticsSnapshot()
                             if (diagnostics.micSilencedBySystem && voiceStatus == VoiceStatus.CONNECTED) {
-                                statusMessage = "Mic dusre app (WhatsApp/Call) se block hai"
+                                statusMessage = "Microphone is in use by another app"
                             }
                             // Self-healing dead-mic watchdog: if AudioRecord is running unmuted for 6s
                             // with >=250 all-zero frames (and NOT silenced by an external VoIP app),
@@ -772,9 +743,9 @@ class VoiceCallManager(
             } else {
                 voiceStatus = VoiceStatus.WAITING_FRIEND
                 statusMessage = if (remotePeer == null) {
-                    "Mic ON · Friend ke aane ka wait…"
+                    "Mic on · Waiting for friend…"
                 } else {
-                    "Mic ON · ${remoteVoiceName.ifBlank { "Friend" }} ke mic ka wait…"
+                    "Mic on · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
                 }
             }
         } else {
@@ -825,9 +796,9 @@ class VoiceCallManager(
             }
             voiceStatus = VoiceStatus.WAITING_FRIEND
             statusMessage = if (remotePeer == null) {
-                "Mic ON · Friend ke aane ka wait…"
+                "Mic on · Waiting for friend…"
             } else {
-                "Mic ON · ${remoteVoiceName} ke mic ka wait…"
+                "Mic on · Waiting for ${remoteVoiceName}…"
             }
             return
         }
@@ -893,7 +864,7 @@ class VoiceCallManager(
             configureAudioForVoiceCall(false)
             voiceEnabled = false
             voiceStatus = VoiceStatus.ERROR
-            statusMessage = "Mic start nahi ho paya"
+            statusMessage = "Couldn't start microphone"
             return
         }
 
@@ -926,9 +897,9 @@ class VoiceCallManager(
         } else {
             voiceStatus = VoiceStatus.WAITING_FRIEND
             statusMessage = if (remotePeer == null) {
-                "Mic ON · Friend ke aane ka wait…"
+                "Mic on · Waiting for friend…"
             } else {
-                "Mic ON · ${remoteVoiceName.ifBlank { "Friend" }} ke mic ka wait…"
+                "Mic on · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
             }
         }
 
@@ -1565,7 +1536,7 @@ class VoiceCallManager(
 
         if (!shouldOffer) {
             voiceStatus = VoiceStatus.CONNECTING
-            statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+            statusMessage = "Connecting to ${remoteVoiceName}…"
             scheduleAnswererWatchdog(remotePeer)
             return
         }
@@ -1603,7 +1574,7 @@ class VoiceCallManager(
             return
         }
         voiceStatus = VoiceStatus.CONNECTING
-        statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+        statusMessage = "Connecting to ${remoteVoiceName}…"
         activeTargetClientId = remotePeer.id
         activeSessionId = sessionId
         turnPrepJob = scope.launch {
@@ -1626,7 +1597,7 @@ class VoiceCallManager(
         }
 
         voiceStatus = VoiceStatus.CONNECTING
-        statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+        statusMessage = "Connecting to ${remoteVoiceName}…"
 
         val pc = peerConnection ?: return
         val sdpConstraints = MediaConstraints().apply {
@@ -1662,7 +1633,7 @@ class VoiceCallManager(
                                     if (activeSessionId == sessionId && voiceEnabled) {
                                         closePeerConnectionOnly()
                                         voiceStatus = VoiceStatus.ERROR
-                                        statusMessage = "Voice offer setup fail hua"
+                                        statusMessage = "Voice setup failed"
                                     }
                                 }
                             }
@@ -1711,7 +1682,7 @@ class VoiceCallManager(
             return
         }
         voiceStatus = VoiceStatus.CONNECTING
-        statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+        statusMessage = "Connecting to ${remoteVoiceName}…"
         activeTargetClientId = signal.senderClientId
         activeSessionId = signal.sessionId
         turnPrepJob = scope.launch {
@@ -1730,7 +1701,7 @@ class VoiceCallManager(
         val pc = peerConnection ?: return
         val expectedSession = signal.sessionId
         voiceStatus = VoiceStatus.CONNECTING
-        statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+        statusMessage = "Connecting to ${remoteVoiceName}…"
 
         val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, signal.sdp)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
@@ -1772,7 +1743,7 @@ class VoiceCallManager(
                                                     if (activeSessionId == expectedSession && voiceEnabled) {
                                                         closePeerConnectionOnly()
                                                         voiceStatus = VoiceStatus.ERROR
-                                                        statusMessage = "Voice answer setup fail hua"
+                                                        statusMessage = "Voice setup failed"
                                                     }
                                                 }
                                             }
@@ -1786,7 +1757,7 @@ class VoiceCallManager(
                                     if (activeSessionId == expectedSession && voiceEnabled) {
                                         closePeerConnectionOnly()
                                         voiceStatus = VoiceStatus.ERROR
-                                        statusMessage = "Voice answer create fail hua"
+                                        statusMessage = "Voice answer failed"
                                     }
                                 }
                             }
@@ -1800,7 +1771,7 @@ class VoiceCallManager(
                     if (activeSessionId == expectedSession && voiceEnabled) {
                         closePeerConnectionOnly()
                         voiceStatus = VoiceStatus.ERROR
-                        statusMessage = "Voice offer apply nahi ho paya"
+                        statusMessage = "Couldn't apply voice offer"
                     }
                 }
             }
@@ -1828,7 +1799,7 @@ class VoiceCallManager(
                     if (activeSessionId == expectedSession && voiceEnabled) {
                         closePeerConnectionOnly()
                         voiceStatus = VoiceStatus.ERROR
-                        statusMessage = "Voice answer apply nahi ho paya"
+                        statusMessage = "Couldn't apply voice answer"
                     }
                 }
             }
@@ -1934,7 +1905,7 @@ class VoiceCallManager(
                         }
                         PeerConnection.IceConnectionState.CHECKING -> {
                             voiceStatus = VoiceStatus.CONNECTING
-                            statusMessage = "${remoteVoiceName} se connect ho raha hai…"
+                            statusMessage = "Connecting to ${remoteVoiceName}…"
                             scheduleIceCheckingTimeout(targetClientId, sessionId)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> {
@@ -1943,7 +1914,7 @@ class VoiceCallManager(
                             remoteAudioLevel = 0f
                             voicePingMs = null
                             voiceStatus = VoiceStatus.CONNECTING
-                            statusMessage = "Voice reconnect ho raha hai…"
+                            statusMessage = "Reconnecting voice…"
                             updateMusicDuckState()
                             scheduleReconnect(targetClientId, sessionId, immediate = false)
                         }
@@ -1953,7 +1924,7 @@ class VoiceCallManager(
                             remoteAudioLevel = 0f
                             voicePingMs = null
                             voiceStatus = VoiceStatus.CONNECTING
-                            statusMessage = "Voice reconnect ho raha hai…"
+                            statusMessage = "Reconnecting voice…"
                             updateMusicDuckState()
                             scheduleReconnect(targetClientId, sessionId, immediate = true)
                         }
@@ -2051,7 +2022,7 @@ class VoiceCallManager(
             if (offerRetryCount >= 3) {
                 closePeerConnectionOnly()
                 voiceStatus = VoiceStatus.ERROR
-                statusMessage = "Voice connect nahi ho paya — Retry dabao"
+                statusMessage = "Voice couldn't connect — tap Retry"
                 return@launch
             }
             val remote = latestPeers.firstOrNull { it.id == targetClientId && it.voiceActive }
@@ -2083,7 +2054,7 @@ class VoiceCallManager(
         if (iceReconnectCount >= 4) {
             closePeerConnectionOnly()
             voiceStatus = VoiceStatus.ERROR
-            statusMessage = "Voice network drop hua — Retry dabao"
+            statusMessage = "Voice network dropped — tap Retry"
             return
         }
         val attempt = ++iceReconnectCount

@@ -255,9 +255,9 @@ class GoogleSyncManager(private val appContext: Context) {
             val msgId = "inv-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
             val safeClient = "inv-${uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(20).ifBlank { "user" }}"
             val statusText = if (accepted) {
-                "✅ $safeName ne room join kiya"
+                "$safeName joined the room"
             } else {
-                "❌ $safeName ne invite cancel kiya"
+                "$safeName declined the invite"
             }
             try {
                 val payload = hashMapOf<String, Any>(
@@ -390,7 +390,7 @@ class GoogleSyncManager(private val appContext: Context) {
             Log.e(TAG, "Firebase init failed", t)
             _account.value = GoogleAccountState(
                 configured = false,
-                error = "Google sync initialize nahi ho paya.",
+                error = "Unable to initialize Google Sync.",
             )
         }
     }
@@ -690,7 +690,7 @@ class GoogleSyncManager(private val appContext: Context) {
         val firebaseAuth = auth
         if (firebaseAuth == null || webClientId.isBlank()) {
             _account.value = _account.value.copy(
-                error = "Google login abhi configured nahi hai.",
+                error = "Google Sign-In is not configured yet.",
             )
             return
         }
@@ -729,7 +729,7 @@ class GoogleSyncManager(private val appContext: Context) {
                     _account.update {
                         it.copy(
                             loading = false,
-                            error = "Google login fail hua: ${msg.take(120).ifBlank { "dobara try karo" }}",
+                            error = "Google sign-in failed: ${msg.take(120).ifBlank { "please try again" }}",
                         )
                     }
                 }
@@ -778,7 +778,7 @@ class GoogleSyncManager(private val appContext: Context) {
             val tokenCred = GoogleIdTokenCredential.createFrom(credential.data)
             return tokenCred.idToken
         }
-        throw IllegalStateException("Google ID token nahi mila.")
+        throw IllegalStateException("Google ID token was not returned.")
     }
 
     fun signOut(activity: Activity? = null) {
@@ -806,17 +806,17 @@ class GoogleSyncManager(private val appContext: Context) {
         val acc = _account.value
         val firestore = db
         if (!acc.signedIn || acc.uid.isBlank() || acc.email.isBlank() || firestore == null) {
-            onDone("Pehle Google se login karo.")
+            onDone("Please sign in with Google first.")
             return
         }
 
         val cleanEmail = friendEmailRaw.trim().lowercase()
         if (cleanEmail.length < 5 || cleanEmail.length > MAX_EMAIL_LEN || !EMAIL_REGEX.matches(cleanEmail)) {
-            onDone("Sahi Google email daalo (e.g. dost@gmail.com).")
+            onDone("Enter a valid Google email address (e.g. friend@gmail.com).")
             return
         }
         if (cleanEmail == acc.email) {
-            onDone("Apna khud ka email hai — neeche 'Same Gmail room' use karo.")
+            onDone("That's your own email — use Personal Sync Room below.")
             return
         }
 
@@ -862,7 +862,7 @@ class GoogleSyncManager(private val appContext: Context) {
                 } else {
                     logFirestoreError(t, FirestoreOperationType.CREATE, path)
                     withContext(Dispatchers.Main) {
-                        onDone("Friend save nahi ho paya. Internet ya Google login check karo.")
+                        onDone("Could not save friend. Check your connection and try again.")
                     }
                 }
             }

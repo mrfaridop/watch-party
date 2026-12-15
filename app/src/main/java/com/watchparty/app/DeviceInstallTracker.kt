@@ -213,7 +213,7 @@ class DeviceInstallTracker(private val appContext: Context) {
         auth: FirebaseAuth?,
     ) {
         if (firestore == null || auth == null || auth.currentUser == null) {
-            _state.value = _state.value.copy(loading = false, error = "Pehle Google login karo.")
+            _state.value = _state.value.copy(loading = false, error = "Please sign in with Google first.")
             return
         }
         _state.value = _state.value.copy(loading = true, error = null)
@@ -258,7 +258,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 logFirestoreError(auth, t, FirestoreOperationType.LIST, COLLECTION)
                 _state.value = _state.value.copy(
                     loading = false,
-                    error = "Devices load nahi ho paye: ${t.message?.take(90) ?: "error"}",
+                    error = "Couldn't load devices: ${t.message?.take(90) ?: "error"}",
                 )
             }
         }

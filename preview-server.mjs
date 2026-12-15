@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '0.3.85';
-const BUILD_NUM = 99;
+const VERSION = '1.0.0';
+const BUILD_NUM = 101;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = '100% Automatic Bluetooth Earbuds Mic: automatically detects mic-capable Bluetooth earbuds/neckbands on join and mid-call hot-swap (Android 8-16), switches back to Hi-Fi phone mic on disconnect, and shows live detection status in Audio Mixer.';
+const RELEASE_NOTES = 'Official v1.0.0 Release: Redesigned brand & monochrome themed icon, dark Android 12+ splash screen, unified dark theme across Home & Room, crisp vector icons, clean English copy, and automatic Bluetooth earbuds mic.';
 
 function fileSizeBytes(filePath) {
   try {
