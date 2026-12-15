@@ -3,7 +3,9 @@ package com.watchparty.app
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.util.LruCache
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -17,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -83,11 +86,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -103,8 +109,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -1690,6 +1700,9 @@ internal fun FullscreenPlayerScreen(
     onSeekChange: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     onReplay: () -> Unit,
+    relatedVideos: List<YoutubeResolver.RelatedVideo> = emptyList(),
+    canAutoplay: Boolean = true,
+    onPlayRecommended: (YoutubeResolver.RelatedVideo, Boolean) -> Unit = { _, _ -> },
     onReact: (String) -> Unit,
     onExitFullscreen: () -> Unit,
     accentColor: Color = Wa.Green,
@@ -1735,6 +1748,10 @@ internal fun FullscreenPlayerScreen(
         if (showReplay) {
             ReplayOverlay(
                 onReplay = onReplay,
+                relatedVideos = relatedVideos,
+                canAutoplay = canAutoplay,
+                onPlayRecommended = onPlayRecommended,
+                isFullscreen = true,
                 onExitFullscreen = onExitFullscreen,
                 accentColor = accentColor,
                 modifier = Modifier.matchParentSize(),
@@ -1796,80 +1813,492 @@ internal fun FullscreenPlayerScreen(
     }
 }
 
+private object YoutubeThumbnailCache {
+    private val cache = object : LruCache<String, ImageBitmap>(48) {}
+
+    fun get(videoId: String): ImageBitmap? = synchronized(cache) { cache.get(videoId) }
+
+    fun put(videoId: String, bmp: ImageBitmap) = synchronized(cache) { cache.put(videoId, bmp) }
+
+    fun fetchSync(videoId: String): ImageBitmap? {
+        get(videoId)?.let { return it }
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("https://i.ytimg.com/vi/$videoId/mqdefault.jpg")
+            conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = 4500
+            conn.readTimeout = 4500
+            conn.instanceFollowRedirects = true
+            if (conn.responseCode !in 200..299) return null
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.isEmpty()) return null
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            if (bmp != null) put(videoId, bmp)
+            bmp
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+}
+
+@Composable
+internal fun YoutubeThumbnailImage(
+    videoId: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    var image by remember(videoId) { mutableStateOf(YoutubeThumbnailCache.get(videoId)) }
+    LaunchedEffect(videoId) {
+        if (image == null && videoId.length == 11) {
+            val loaded = withContext(Dispatchers.IO) {
+                YoutubeThumbnailCache.fetchSync(videoId)
+            }
+            if (loaded != null) {
+                image = loaded
+            }
+        }
+    }
+    Box(
+        modifier = modifier.background(Color(0xFF131C23)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = image
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
 @Composable
 internal fun ReplayOverlay(
     onReplay: () -> Unit,
+    relatedVideos: List<YoutubeResolver.RelatedVideo> = emptyList(),
+    canAutoplay: Boolean = true,
+    onPlayRecommended: (YoutubeResolver.RelatedVideo, Boolean) -> Unit = { _, _ -> },
+    isFullscreen: Boolean = false,
+    compact: Boolean = false,
     onExitFullscreen: (() -> Unit)? = null,
     accentColor: Color = Wa.Green,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.52f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (onExitFullscreen != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onExitFullscreen)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-            ) {
+    val gridVideos = remember(relatedVideos) { relatedVideos.take(4) }
+    val showGrid = gridVideos.isNotEmpty() && !compact
+
+    if (!showGrid) {
+        Box(
+            modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.52f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (onExitFullscreen != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onExitFullscreen)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = "Exit Fullscreen",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.20f))
+                        .border(1.5.dp, accentColor.copy(alpha = 0.65f), CircleShape)
+                        .clickable(onClick = onReplay),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Replay",
+                        tint = accentColor,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Exit Fullscreen",
+                    "Video ended",
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.SansSerif,
                 )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(accentColor)
+                        .clickable(onClick = onReplay)
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Replay",
+                        color = Color(0xFF06130F),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
+        return
+    }
+
+    val firstVideoId = gridVideos.first().videoId
+    var autoplayCancelled by remember(firstVideoId) { mutableStateOf(false) }
+    var remainingSec by remember(firstVideoId) { mutableIntStateOf(10) }
+    val ringProgress = remember(firstVideoId) { Animatable(1f) }
+
+    LaunchedEffect(firstVideoId, autoplayCancelled) {
+        if (autoplayCancelled) return@LaunchedEffect
+        remainingSec = 10
+        ringProgress.snapTo(1f)
+        launch {
+            ringProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 10_000, easing = LinearEasing),
+            )
+        }
+        for (sec in 10 downTo 1) {
+            remainingSec = sec
+            delay(1_000L)
+        }
+        remainingSec = 0
+        if (!canAutoplay) {
+            // Give room leader a short head-start to trigger synced autoplay first.
+            delay(1_500L)
+        }
+        if (!autoplayCancelled) {
+            onPlayRecommended(gridVideos.first(), true)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .background(Color(0xEB090E13))
+            .padding(
+                horizontal = if (isFullscreen) 18.dp else 8.dp,
+                vertical = if (isFullscreen) 12.dp else 6.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isFullscreen) 10.dp else 6.dp),
+    ) {
+        // Top header bar: Replay | Circular Autoplay Countdown Ring | Cancel (+ Exit Fullscreen)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
                 modifier = Modifier
-                    .size(56.dp)
                     .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.20f))
-                    .border(1.5.dp, accentColor.copy(alpha = 0.65f), CircleShape)
-                    .clickable(onClick = onReplay),
-                contentAlignment = Alignment.Center,
+                    .background(Color(0xFF152028))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .clickable {
+                        autoplayCancelled = true
+                        onReplay()
+                    }
+                    .padding(
+                        horizontal = if (isFullscreen) 12.dp else 9.dp,
+                        vertical = if (isFullscreen) 6.dp else 4.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Refresh,
                     contentDescription = "Replay",
-                    tint = accentColor,
-                    modifier = Modifier.size(30.dp),
+                    tint = Color.White,
+                    modifier = Modifier.size(if (isFullscreen) 15.dp else 13.dp),
                 )
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Video ended",
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.SansSerif,
-            )
-            Spacer(Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accentColor)
-                    .clickable(onClick = onReplay)
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = "Replay",
+                    color = Color.White,
+                    fontSize = if (isFullscreen) 12.sp else 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            if (!autoplayCancelled) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { autoplayCancelled = true }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(if (isFullscreen) 34.dp else 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokeW = (if (isFullscreen) 3.dp else 2.5.dp).toPx()
+                            drawArc(
+                                color = Color.White.copy(alpha = 0.18f),
+                                startAngle = -90f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                            drawArc(
+                                color = accentColor,
+                                startAngle = -90f,
+                                sweepAngle = 360f * ringProgress.value.coerceIn(0f, 1f),
+                                useCenter = false,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                        }
+                        Text(
+                            text = "${remainingSec.coerceAtLeast(1)}",
+                            color = Color.White,
+                            fontSize = if (isFullscreen) 12.sp else 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.SansSerif,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Up Next",
+                        color = Wa.DarkText,
+                        fontSize = if (isFullscreen) 12.sp else 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            } else {
+                Text(
+                    text = "Recommended",
+                    color = Wa.DarkMuted,
+                    fontSize = if (isFullscreen) 12.5.sp else 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!autoplayCancelled) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF152028))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable { autoplayCancelled = true }
+                            .padding(
+                                horizontal = if (isFullscreen) 11.dp else 8.dp,
+                                vertical = if (isFullscreen) 6.dp else 4.dp,
+                            ),
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            color = Wa.DarkMuted,
+                            fontSize = if (isFullscreen) 11.5.sp else 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                    }
+                }
+                if (onExitFullscreen != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .clickable(onClick = onExitFullscreen)
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Exit",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2x2 Grid of 4 Recommended Videos
+        val topRow = gridVideos.take(2)
+        val bottomRow = gridVideos.drop(2).take(2)
+        val gap = if (isFullscreen) 10.dp else 6.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                topRow.forEachIndexed { idx, video ->
+                    RecommendedEndScreenTile(
+                        video = video,
+                        isAutoplayNext = idx == 0 && !autoplayCancelled,
+                        isFullscreen = isFullscreen,
+                        accentColor = accentColor,
+                        onClick = {
+                            autoplayCancelled = true
+                            onPlayRecommended(video, false)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+                if (topRow.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+            if (bottomRow.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    bottomRow.forEach { video ->
+                        RecommendedEndScreenTile(
+                            video = video,
+                            isAutoplayNext = false,
+                            isFullscreen = isFullscreen,
+                            accentColor = accentColor,
+                            onClick = {
+                                autoplayCancelled = true
+                                onPlayRecommended(video, false)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                    if (bottomRow.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecommendedEndScreenTile(
+    video: YoutubeResolver.RelatedVideo,
+    isAutoplayNext: Boolean,
+    isFullscreen: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val corner = RoundedCornerShape(if (isFullscreen) 12.dp else 8.dp)
+    Box(
+        modifier = modifier
+            .clip(corner)
+            .border(
+                width = if (isAutoplayNext) 1.5.dp else 1.dp,
+                color = if (isAutoplayNext) accentColor else Color.White.copy(alpha = 0.14f),
+                shape = corner,
+            )
+            .clickable(onClick = onClick),
+    ) {
+        YoutubeThumbnailImage(
+            videoId = video.videoId,
+            contentDescription = video.title,
+            modifier = Modifier.fillMaxSize(),
+        )
+        // Bottom readability scrim
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.14f),
+                        0.45f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.88f),
+                    ),
+                ),
+        )
+        if (isAutoplayNext) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(if (isFullscreen) 7.dp else 4.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(accentColor)
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+            ) {
+                Text(
+                    text = "NEXT",
                     color = Color(0xFF06130F),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = if (isFullscreen) 9.5.sp else 8.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.SansSerif,
                 )
             }
         }
+        if (video.durationText.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (isFullscreen) 7.dp else 4.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+            ) {
+                Text(
+                    text = video.durationText,
+                    color = Color.White,
+                    fontSize = if (isFullscreen) 10.sp else 8.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.SansSerif,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+        }
+        Text(
+            text = video.title,
+            color = Color.White,
+            fontSize = if (isFullscreen) 12.sp else 10.sp,
+            lineHeight = if (isFullscreen) 15.sp else 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            fontFamily = FontFamily.SansSerif,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = if (isFullscreen) 9.dp else 6.dp, vertical = if (isFullscreen) 7.dp else 4.dp),
+        )
     }
 }
 

@@ -940,6 +940,7 @@ private fun AdminControlsTab(
     // ---- 5) Voice Engine: WebRTC M150 + Cloudflare TURN (1 TB/mo Free) ----
     AdminPanelCard(title = "Voice Engine · WebRTC M150 + Cloudflare TURN") {
         val cfActive = CloudflareTurnProvider.isCloudflareTurnActive()
+        val cfEdge = CloudflareTurnProvider.lastEdgeLabel
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -947,7 +948,11 @@ private fun AdminControlsTab(
         ) {
             MiniBadge("WebRTC M150", Wa.Green)
             MiniBadge(
-                text = if (cfActive) "Cloudflare TURN Live" else "CF STUN + Fallback",
+                text = when {
+                    cfActive && cfEdge.isNotBlank() -> "CF TURN · $cfEdge"
+                    cfActive -> "Cloudflare TURN Live"
+                    else -> "CF STUN + Fallback"
+                },
                 color = if (cfActive) Color(0xFF25D366) else Color(0xFFFFB74D),
             )
         }

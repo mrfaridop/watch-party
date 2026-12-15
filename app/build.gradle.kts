@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 101
-        versionName = "1.0.0"
+        versionCode = 104
+        versionName = "1.0.3"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Official v1.0.0 Release: Redesigned brand & monochrome themed icon, dark Android 12+ splash screen, unified dark theme across Home & Room, crisp vector icons, clean English copy, and automatic Bluetooth earbuds mic.")
+        resValue("string", "wp_release_notes", "Pro Polish Update: RFC 2198 Audio RED + adaptive Opus bitrate for crystal-clear voice on weak networks, Smart Volume Normalization, interactive PiP controls (Play/Pause, Next, Mic Mute), and swipe-to-reply quoted chat messages.")
     }
 
     val debugKs = rootProject.file("debug.keystore")

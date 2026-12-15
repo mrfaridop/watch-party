@@ -68,6 +68,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _spotifyVideoIds = MutableStateFlow<Set<String>>(emptySet())
     val spotifyVideoIds: StateFlow<Set<String>> = _spotifyVideoIds.asStateFlow()
 
+    /** YouTube Up-Next / Recommended videos prefetched for the currently playing video. */
+    private val _relatedVideos = MutableStateFlow<List<YoutubeResolver.RelatedVideo>>(emptyList())
+    val relatedVideos: StateFlow<List<YoutubeResolver.RelatedVideo>> = _relatedVideos.asStateFlow()
+
     /** Synced music volume (0.0..1.0) shared between both devices in the room. */
     private val _musicVolume = MutableStateFlow(1.0f)
     val musicVolume: StateFlow<Float> = _musicVolume.asStateFlow()
@@ -103,6 +107,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var nameSyncJob: Job? = null
     private var playlistLoadJob: Job? = null
     private var playlistQueueJob: Job? = null
+    private var relatedFetchJob: Job? = null
+    private var relatedForVideoId: String = ""
     private val titleInFlight = Collections.synchronizedSet(HashSet<String>())
 
     // Per-launch identity so dual-app / cloned installs never collide.
@@ -640,6 +646,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun leaveRoom(onCleanupDone: (() -> Unit)? = null) {
         playlistLoadJob?.cancel(); playlistLoadJob = null
         playlistQueueJob?.cancel(); playlistQueueJob = null
+        relatedFetchJob?.cancel(); relatedFetchJob = null
+        relatedForVideoId = ""
         stopClient(onCleanupDone)
         googleSync.setActiveRoomCode(null)
         CrashReporter.setRoomContext(roomCode = null, videoId = "", source = "")
@@ -654,6 +662,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _videoQueue.value = emptyList()
         _videoHistory.value = emptyList()
         _spotifyVideoIds.value = emptySet()
+        _relatedVideos.value = emptyList()
         _musicVolume.value = 1.0f
         _roomCrossfade.value = null
         _connection.value = "Offline"
@@ -741,6 +750,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun prefetchRelatedVideos(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.length != 11) {
+            relatedFetchJob?.cancel()
+            relatedFetchJob = null
+            relatedForVideoId = ""
+            _relatedVideos.value = emptyList()
+            return
+        }
+        if (cleanId == relatedForVideoId && _relatedVideos.value.isNotEmpty()) return
+        relatedForVideoId = cleanId
+        relatedFetchJob?.cancel()
+        relatedFetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val fetched = try {
+                YoutubeResolver.fetchRelatedVideos(cleanId, maxVideos = 8)
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            withContext(Dispatchers.Main) {
+                if (relatedForVideoId == cleanId) {
+                    fetched.forEach { item ->
+                        if (item.title.isNotBlank()) {
+                            cacheVideoTitle(item.videoId, item.title)
+                        }
+                    }
+                    _relatedVideos.value = fetched
+                }
+            }
+        }
+    }
+
     private fun switchCurrentVideo(videoId: String, recordHistory: Boolean = true) {
         if (videoId.isBlank()) return
         val prev = _currentVideoId.value
@@ -749,6 +789,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         _currentVideoId.value = videoId
         resolveVideoTitle(videoId)
+        prefetchRelatedVideos(videoId)
     }
 
     fun loadVideo(videoId: String) {

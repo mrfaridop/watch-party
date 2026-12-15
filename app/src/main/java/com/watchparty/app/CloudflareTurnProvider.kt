@@ -21,6 +21,7 @@ data class CloudflareTurnTestResult(
     val latencyMs: Long = 0L,
     val turnServerCount: Int = 0,
     val stunServerCount: Int = 0,
+    val edgeLabel: String = "",
 )
 
 /**
@@ -57,6 +58,10 @@ object CloudflareTurnProvider {
 
     @Volatile
     var lastFetchStatus: String = "Default STUN + Fallback TURN"
+        private set
+
+    @Volatile
+    var lastEdgeLabel: String = ""
         private set
 
     val baseFallbackIceServers: List<PeerConnection.IceServer> = listOf(
@@ -113,11 +118,13 @@ object CloudflareTurnProvider {
             cachedEndpoint = ""
             cachedServers = emptyList()
             cachedAtMs = 0L
+            lastEdgeLabel = ""
             lastFetchStatus = "Default STUN + Fallback TURN"
         } else {
             cachedEndpoint = ""
             cachedServers = emptyList()
             cachedAtMs = 0L
+            lastEdgeLabel = ""
             lastFetchStatus = "Cloudflare TURN configured · prefetching…"
             prefetchAsync()
         }
@@ -196,14 +203,18 @@ object CloudflareTurnProvider {
                 cachedEndpoint = url
                 cachedServers = parsed.servers
                 cachedAtMs = System.currentTimeMillis()
-                lastFetchStatus = "Cloudflare TURN Active (${parsed.turnCount} relays · ${elapsed}ms)"
+                lastEdgeLabel = parsed.edgeLabel
+                val edgePart = if (parsed.edgeLabel.isNotBlank()) " · ${parsed.edgeLabel}" else ""
+                lastFetchStatus = "Cloudflare TURN Active (${parsed.turnCount} relays$edgePart · ${elapsed}ms)"
             }
+            val edgeSuffix = if (parsed.edgeLabel.isNotBlank()) " · ${parsed.edgeLabel}" else ""
             CloudflareTurnTestResult(
                 ok = true,
-                message = "Connected! ${parsed.turnCount} TURN + ${parsed.stunCount} STUN (${elapsed}ms)",
+                message = "Connected! ${parsed.turnCount} TURN + ${parsed.stunCount} STUN$edgeSuffix (${elapsed}ms)",
                 latencyMs = elapsed,
                 turnServerCount = parsed.turnCount,
                 stunServerCount = parsed.stunCount,
+                edgeLabel = parsed.edgeLabel,
             )
         } catch (t: Throwable) {
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
@@ -228,9 +239,11 @@ object CloudflareTurnProvider {
                     cachedEndpoint = url
                     cachedServers = parsed.servers
                     cachedAtMs = System.currentTimeMillis()
+                    lastEdgeLabel = parsed.edgeLabel
                     val elapsed = (cachedAtMs - start).coerceAtLeast(1L)
-                    lastFetchStatus = "Cloudflare TURN Active (${parsed.turnCount} relays · ${elapsed}ms)"
-                    Log.i(TAG, "Loaded ${parsed.servers.size} Cloudflare ICE entries in ${elapsed}ms")
+                    val edgePart = if (parsed.edgeLabel.isNotBlank()) " · ${parsed.edgeLabel}" else ""
+                    lastFetchStatus = "Cloudflare TURN Active (${parsed.turnCount} relays$edgePart · ${elapsed}ms)"
+                    Log.i(TAG, "Loaded ${parsed.servers.size} Cloudflare ICE entries$edgePart in ${elapsed}ms")
                     parsed.servers
                 } else {
                     lastFetchStatus = "Cloudflare TURN empty · using fallback"
@@ -248,7 +261,44 @@ object CloudflareTurnProvider {
         val servers: List<PeerConnection.IceServer>,
         val turnCount: Int,
         val stunCount: Int,
+        val edgeLabel: String = "",
     )
+
+    private fun parseCloudflareEdgeFromRay(cfRay: String?): String {
+        val raw = cfRay?.trim().orEmpty()
+        val colo = raw.substringAfterLast('-', "").uppercase()
+        if (colo.length != 3 || !colo.all { it in 'A'..'Z' }) return ""
+        val city = when (colo) {
+            "BOM" -> "Mumbai"
+            "DEL" -> "New Delhi"
+            "MAA" -> "Chennai"
+            "BLR" -> "Bengaluru"
+            "HYD" -> "Hyderabad"
+            "CCU" -> "Kolkata"
+            "AMD" -> "Ahmedabad"
+            "PNQ" -> "Pune"
+            "COK" -> "Kochi"
+            "KNU" -> "Kanpur"
+            "NAG" -> "Nagpur"
+            "PAT" -> "Patna"
+            "CNN" -> "Kannur"
+            "SIN" -> "Singapore"
+            "DXB" -> "Dubai"
+            "DOH" -> "Doha"
+            "MCT" -> "Muscat"
+            "FRA" -> "Frankfurt"
+            "LHR" -> "London"
+            "AMS" -> "Amsterdam"
+            "NRT" -> "Tokyo"
+            "HKG" -> "Hong Kong"
+            "SJC" -> "San Jose"
+            "LAX" -> "Los Angeles"
+            "IAD" -> "Ashburn"
+            "EWR" -> "Newark"
+            else -> ""
+        }
+        return if (city.isNotEmpty()) "$city ($colo)" else "Edge ($colo)"
+    }
 
     private fun fetchIceServersFromUrl(endpointUrl: String): ParsedIceResult {
         val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
@@ -261,19 +311,20 @@ object CloudflareTurnProvider {
         }
         try {
             val code = conn.responseCode
+            val edgeLabel = parseCloudflareEdgeFromRay(conn.getHeaderField("CF-RAY") ?: conn.getHeaderField("cf-ray"))
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty().trim()
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code ${body.take(80)}")
             }
-            return parseIceServersJson(body)
+            return parseIceServersJson(body, edgeLabel)
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun parseIceServersJson(body: String): ParsedIceResult {
-        if (body.isBlank()) return ParsedIceResult(emptyList(), 0, 0)
+    private fun parseIceServersJson(body: String, edgeLabel: String = ""): ParsedIceResult {
+        if (body.isBlank()) return ParsedIceResult(emptyList(), 0, 0, edgeLabel)
         val entries = JSONArray()
         if (body.startsWith("[")) {
             val arr = JSONArray(body)
@@ -313,7 +364,7 @@ object CloudflareTurnProvider {
                 }
             }
         }
-        return ParsedIceResult(servers, turnCount, stunCount)
+        return ParsedIceResult(servers, turnCount, stunCount, edgeLabel)
     }
 
     private fun extractUrls(obj: JSONObject): List<String> {

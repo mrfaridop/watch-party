@@ -90,12 +90,19 @@ class RoomPlaybackController(
     var microSyncActive by mutableStateOf(false)
     var crossfadeMode by mutableIntStateOf(AppSettingsStore.getCrossfadeMode(appContext))
     var crossfadeSeconds by mutableIntStateOf(AppSettingsStore.getCrossfadeSeconds(appContext))
+    var volumeNormalizationEnabled by mutableStateOf(AppSettingsStore.getVolumeNormalizationEnabled(appContext))
     var crossfadeActive by mutableStateOf(false)
     internal var crossfadeTriggeredForVideoId = ""
     var autoVoiceAttempted = false
     var endedAtEndWaitingLeader = false
 
     fun nowMs(): Long = SystemClock.elapsedRealtime()
+
+    fun setVolumeNormalization(enabled: Boolean) {
+        volumeNormalizationEnabled = enabled
+        AppSettingsStore.setVolumeNormalizationEnabled(appContext, enabled)
+        player.setVolumeNormalizationEnabled(enabled)
+    }
 
     fun setCrossfadeModePref(mode: Int) {
         val clamped = CrossfadeMode.coerce(mode)

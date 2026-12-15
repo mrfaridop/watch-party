@@ -88,6 +88,14 @@ object YoutubeResolver {
         val items: List<PlaylistItem> = emptyList(),
     )
 
+    /** One YouTube Up-Next / Recommended video returned by InnerTube `next`. */
+    data class RelatedVideo(
+        val videoId: String,
+        val title: String,
+        val author: String = "",
+        val durationText: String = "",
+    )
+
     /** One selectable audio-only stream option (Low ~48 kbps .. Highest ~160+ kbps). */
     data class AudioQualityOption(
         val bitrateKbps: Int,
@@ -124,6 +132,8 @@ object YoutubeResolver {
         val cookieHeader: String? = null,
         val title: String? = null,
         val author: String? = null,
+        /** YouTube InnerTube LUFS loudness offset in dB (positive = louder than target, negative = quieter). */
+        val loudnessDb: Float? = null,
         /** Human-readable reason when playback is blocked. */
         val error: String? = null,
         /** Which InnerTube client produced these URLs. */
@@ -155,7 +165,9 @@ object YoutubeResolver {
     // Cache only pre-flight-verified streams briefly so repeated loads / re-syncs
     // stay fast without hitting YouTube rate limits.
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
+    private const val RELATED_CACHE_TTL_MS = 15 * 60 * 1000L
     private val cache = HashMap<String, Pair<Long, Streams>>()
+    private val relatedCache = HashMap<String, Pair<Long, List<RelatedVideo>>>()
     private val titleCache = HashMap<String, String>()
     private val videoLocks = HashMap<String, java.lang.ref.WeakReference<Any>>()
     private val cacheLock = Any()
@@ -622,6 +634,199 @@ object YoutubeResolver {
                 for (i in 0 until node.length()) {
                     if (out.size >= maxVideos) break
                     collectPlaylistRenderers(node.opt(i), out, maxVideos)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches YouTube's Up-Next / Related recommended videos for [videoId] via InnerTube `next`.
+     * Supports WEB (`compactVideoRenderer` + newer 2025/2026 `lockupViewModel`) and ANDROID
+     * (`videoWithContextRenderer`) responses, cached in memory for 15 minutes.
+     */
+    fun fetchRelatedVideos(videoId: String, maxVideos: Int = 8): List<RelatedVideo> {
+        val cleanId = videoId.trim()
+        if (cleanId.length != 11) return emptyList()
+        val limit = maxVideos.coerceIn(1, 16)
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val cached = relatedCache[cleanId]
+            if (cached != null && now - cached.first < RELATED_CACHE_TTL_MS) {
+                return cached.second.take(limit)
+            }
+        }
+        val gl = Locale.getDefault().country.uppercase(Locale.US).takeIf { it.length == 2 } ?: "IN"
+        val out = LinkedHashMap<String, RelatedVideo>()
+
+        // 1) Primary WEB watch-next request
+        val webBody = JSONObject().apply {
+            put("videoId", cleanId)
+            put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", "WEB")
+                        .put("clientVersion", "2.20250101.00.00")
+                        .put("hl", "en")
+                        .put("gl", gl),
+                ),
+            )
+        }
+        postYoutubeJson(NEXT_URL, webBody)?.let { json ->
+            collectRelatedRenderers(json, cleanId, out, limit)
+        }
+
+        // 2) Fallback ANDROID watch-next request if WEB returned fewer than 4 items
+        if (out.size < 4) {
+            val androidBody = JSONObject().apply {
+                put("videoId", cleanId)
+                put(
+                    "context",
+                    JSONObject().put(
+                        "client",
+                        JSONObject()
+                            .put("clientName", "ANDROID")
+                            .put("clientVersion", "20.10.38")
+                            .put("androidSdkVersion", 34)
+                            .put("hl", "en")
+                            .put("gl", gl),
+                    ),
+                )
+            }
+            postYoutubeJson(NEXT_URL, androidBody)?.let { json ->
+                collectRelatedRenderers(json, cleanId, out, limit)
+            }
+        }
+
+        val list = out.values.toList()
+        list.forEach { rememberTitle(it.videoId, it.title) }
+        if (list.isNotEmpty()) {
+            synchronized(cacheLock) {
+                if (relatedCache.size > 60) {
+                    relatedCache.clear()
+                }
+                relatedCache[cleanId] = System.currentTimeMillis() to list
+            }
+        }
+        return list.take(limit)
+    }
+
+    private fun isValidYoutubeId(id: String): Boolean {
+        if (id.length != 11) return false
+        return id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
+    }
+
+    private fun extractLockupDuration(lockup: JSONObject): String {
+        val overlays = lockup.optJSONObject("contentImage")
+            ?.optJSONObject("thumbnailViewModel")
+            ?.optJSONArray("overlays") ?: return ""
+        for (i in 0 until overlays.length()) {
+            val badgeVm = overlays.optJSONObject(i)
+                ?.optJSONObject("thumbnailOverlayBadgeViewModel")
+                ?.optJSONArray("thumbnailBadges")
+            if (badgeVm != null) {
+                for (j in 0 until badgeVm.length()) {
+                    val txt = badgeVm.optJSONObject(j)
+                        ?.optJSONObject("thumbnailBadgeViewModel")
+                        ?.optString("text", "")
+                        ?.trim()
+                        .orEmpty()
+                    if (txt.isNotBlank() && (txt.contains(':') || txt.equals("LIVE", ignoreCase = true))) {
+                        return txt
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun collectRelatedRenderers(
+        node: Any?,
+        seedVideoId: String,
+        out: LinkedHashMap<String, RelatedVideo>,
+        maxVideos: Int,
+    ) {
+        if (node == null || out.size >= maxVideos) return
+        when (node) {
+            is JSONObject -> {
+                // Classic WEB watch-next sidebar item
+                val compact = node.optJSONObject("compactVideoRenderer")
+                if (compact != null) {
+                    val vid = compact.optString("videoId", "").trim()
+                    if (isValidYoutubeId(vid) && vid != seedVideoId && !out.containsKey(vid)) {
+                        val title = extractText(compact.optJSONObject("title"))?.take(120).orEmpty()
+                        val author = (
+                            extractText(compact.optJSONObject("longBylineText"))
+                                ?: extractText(compact.optJSONObject("shortBylineText"))
+                            )?.take(60).orEmpty()
+                        val dur = extractText(compact.optJSONObject("lengthText"))?.take(16).orEmpty()
+                        if (title.isNotBlank()) {
+                            out[vid] = RelatedVideo(vid, title, author, dur)
+                        }
+                    }
+                    if (out.size >= maxVideos) return
+                }
+
+                // Modern 2025/2026 YouTube WEB lockupViewModel item
+                val lockup = node.optJSONObject("lockupViewModel")
+                if (lockup != null) {
+                    val contentType = lockup.optString("contentType", "")
+                    val vid = lockup.optString("contentId", "").trim()
+                    val isVideoLockup = contentType.isBlank() ||
+                        contentType.equals("LOCKUP_CONTENT_TYPE_VIDEO", ignoreCase = true)
+                    if (isVideoLockup && isValidYoutubeId(vid) && vid != seedVideoId && !out.containsKey(vid)) {
+                        val meta = lockup.optJSONObject("metadata")
+                            ?.optJSONObject("lockupMetadataViewModel")
+                        val title = meta?.optJSONObject("title")?.optString("content", "")?.trim()?.take(120).orEmpty()
+                        val author = meta?.optJSONObject("metadata")
+                            ?.optJSONObject("contentMetadataViewModel")
+                            ?.optJSONArray("metadataRows")
+                            ?.optJSONObject(0)
+                            ?.optJSONArray("metadataParts")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("text")
+                            ?.optString("content", "")
+                            ?.trim()
+                            ?.take(60)
+                            .orEmpty()
+                        val dur = extractLockupDuration(lockup)
+                        if (title.isNotBlank()) {
+                            out[vid] = RelatedVideo(vid, title, author, dur)
+                        }
+                    }
+                    if (out.size >= maxVideos) return
+                }
+
+                // Mobile/ANDROID watch-next item
+                val mobile = node.optJSONObject("videoWithContextRenderer")
+                if (mobile != null) {
+                    val vid = mobile.optString("videoId", "").trim()
+                    if (isValidYoutubeId(vid) && vid != seedVideoId && !out.containsKey(vid)) {
+                        val title = (
+                            extractText(mobile.optJSONObject("headline"))
+                                ?: extractText(mobile.optJSONObject("title"))
+                            )?.take(120).orEmpty()
+                        val author = extractText(mobile.optJSONObject("shortBylineText"))?.take(60).orEmpty()
+                        val dur = extractText(mobile.optJSONObject("lengthText"))?.take(16).orEmpty()
+                        if (title.isNotBlank()) {
+                            out[vid] = RelatedVideo(vid, title, author, dur)
+                        }
+                    }
+                    if (out.size >= maxVideos) return
+                }
+
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < maxVideos) {
+                    val k = keys.next()
+                    if (k == "compactVideoRenderer" || k == "lockupViewModel" || k == "videoWithContextRenderer") continue
+                    collectRelatedRenderers(node.opt(k), seedVideoId, out, maxVideos)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= maxVideos) break
+                    collectRelatedRenderers(node.opt(i), seedVideoId, out, maxVideos)
                 }
             }
         }
@@ -1348,6 +1553,16 @@ object YoutubeResolver {
         val lowestAdaptive = qualities.filter { !it.videoUrl.isNullOrBlank() }.minByOrNull { it.height }
         val lowestMuxed = qualities.filter { !it.muxedUrl.isNullOrBlank() }.minByOrNull { it.height }
 
+        val rawLoudness = root.optJSONObject("playerConfig")
+            ?.optJSONObject("audioConfig")
+            ?.optDouble("loudnessDb", Double.NaN)
+            ?: Double.NaN
+        val loudnessDb = if (rawLoudness.isFinite() && rawLoudness in -24.0..18.0) {
+            rawLoudness.toFloat()
+        } else {
+            null
+        }
+
         return Streams(
             muxedUrl = lowestMuxed?.muxedUrl,
             videoUrl = lowestAdaptive?.videoUrl,
@@ -1363,6 +1578,7 @@ object YoutubeResolver {
             cookieHeader = cookieHeader,
             title = title,
             author = author,
+            loudnessDb = loudnessDb,
         )
     }
 

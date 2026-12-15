@@ -7,10 +7,10 @@ const PORT = 3000;
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.0';
-const BUILD_NUM = 101;
+const VERSION = '1.0.3';
+const BUILD_NUM = 104;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Official v1.0.0 Release: Redesigned brand & monochrome themed icon, dark Android 12+ splash screen, unified dark theme across Home & Room, crisp vector icons, clean English copy, and automatic Bluetooth earbuds mic.';
+const RELEASE_NOTES = 'Pro Polish Update: RFC 2198 Audio RED + adaptive Opus bitrate for crystal-clear voice on weak networks, Smart Volume Normalization, interactive PiP controls (Play/Pause, Next, Mic Mute), and swipe-to-reply quoted chat messages.';
 
 function fileSizeBytes(filePath) {
   try {

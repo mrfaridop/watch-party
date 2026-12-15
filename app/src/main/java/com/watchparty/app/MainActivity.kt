@@ -1,10 +1,16 @@
 package com.watchparty.app
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -42,15 +48,56 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        private const val ACTION_PIP_CONTROL = "com.watchparty.app.action.PIP_CONTROL"
+        private const val EXTRA_PIP_CMD = "pip_cmd"
+        private const val PIP_CMD_TOGGLE_PLAY = "toggle_play"
+        private const val PIP_CMD_NEXT = "next"
+        private const val PIP_CMD_TOGGLE_MIC = "toggle_mic"
+    }
+
     private val pipModeFlow = MutableStateFlow(false)
     private val isForegroundFlow = MutableStateFlow(false)
     private val pendingInviteJoinFlow = MutableStateFlow<IncomingRoomInvite?>(null)
+
+    @Volatile
+    private var activeRoomController: RoomPlaybackController? = null
 
     @Volatile
     private var pipEligible = false
 
     @Volatile
     private var pipAspect = Rational(16, 9)
+
+    @Volatile
+    private var pipPaused = true
+
+    @Volatile
+    private var pipHasNext = false
+
+    @Volatile
+    private var pipVoiceActive = false
+
+    @Volatile
+    private var pipVoiceMuted = false
+
+    private var pipReceiverRegistered = false
+    private val pipControlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_CONTROL) return
+            val ctrl = activeRoomController ?: return
+            when (intent.getStringExtra(EXTRA_PIP_CMD)) {
+                PIP_CMD_TOGGLE_PLAY -> ctrl.togglePlay()
+                PIP_CMD_NEXT -> ctrl.handleNext()
+                PIP_CMD_TOGGLE_MIC -> {
+                    val vmVoice = ctrl.voiceManager
+                    if (vmVoice.voiceEnabled) {
+                        vmVoice.toggleMute()
+                    }
+                }
+            }
+        }
+    }
 
     private var askedNotifPerm = false
     private val notifPermLauncher =
@@ -127,31 +174,95 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun buildPipRemoteActions(): List<RemoteAction> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        val actions = ArrayList<RemoteAction>(3)
+        fun makeAction(reqCode: Int, cmd: String, iconRes: Int, title: String): RemoteAction {
+            val intent = Intent(ACTION_PIP_CONTROL)
+                .setPackage(packageName)
+                .putExtra(EXTRA_PIP_CMD, cmd)
+            val pi = PendingIntent.getBroadcast(
+                this,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            return RemoteAction(Icon.createWithResource(this, iconRes), title, title, pi)
+        }
+        // 1. Play / Pause (synced to room)
+        actions.add(
+            makeAction(
+                reqCode = 901,
+                cmd = PIP_CMD_TOGGLE_PLAY,
+                iconRes = if (pipPaused) R.drawable.ic_pip_play else R.drawable.ic_pip_pause,
+                title = if (pipPaused) "Play" else "Pause",
+            ),
+        )
+        // 2. Skip Next (when queue has upcoming videos)
+        if (pipHasNext) {
+            actions.add(
+                makeAction(
+                    reqCode = 902,
+                    cmd = PIP_CMD_NEXT,
+                    iconRes = R.drawable.ic_pip_next,
+                    title = "Next",
+                ),
+            )
+        }
+        // 3. Voice Mic Mute / Unmute (when voice call is active)
+        if (pipVoiceActive) {
+            actions.add(
+                makeAction(
+                    reqCode = 903,
+                    cmd = PIP_CMD_TOGGLE_MIC,
+                    iconRes = if (pipVoiceMuted) R.drawable.ic_pip_mic_off else R.drawable.ic_pip_mic_on,
+                    title = if (pipVoiceMuted) "Unmute Mic" else "Mute Mic",
+                ),
+            )
+        }
+        return actions
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(pipAspect)
+            .setActions(buildPipRemoteActions())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(pipEligible)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
     fun tryEnterPipMode(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return try {
-            val builder = PictureInPictureParams.Builder()
-                .setAspectRatio(pipAspect)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setAutoEnterEnabled(pipEligible)
-                builder.setSeamlessResizeEnabled(true)
-            }
-            enterPictureInPictureMode(builder.build())
+            val params = buildPipParams() ?: return false
+            enterPictureInPictureMode(params)
         } catch (_: Throwable) {
             false
         }
     }
 
-    private fun updateAutoPipParam(eligible: Boolean, w: Int, h: Int) {
+    private fun updateAutoPipParam(
+        eligible: Boolean,
+        w: Int,
+        h: Int,
+        paused: Boolean,
+        hasNext: Boolean,
+        voiceActive: Boolean,
+        voiceMuted: Boolean,
+    ) {
         pipEligible = eligible
         pipAspect = safePipRatio(w, h)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        pipPaused = paused
+        pipHasNext = hasNext
+        pipVoiceActive = voiceActive
+        pipVoiceMuted = voiceMuted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isInPictureInPictureMode)) {
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(pipAspect)
-                    .setAutoEnterEnabled(eligible)
-                    .setSeamlessResizeEnabled(true)
-                    .build()
+                val params = buildPipParams() ?: return
                 setPictureInPictureParams(params)
             } catch (_: Throwable) {
             }
@@ -186,8 +297,32 @@ class MainActivity : ComponentActivity() {
         pipModeFlow.value = isInPictureInPictureMode
     }
 
+    override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            pipReceiverRegistered = false
+            try {
+                unregisterReceiver(pipControlReceiver)
+            } catch (_: Throwable) {
+            }
+        }
+        activeRoomController = null
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!pipReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    pipControlReceiver,
+                    IntentFilter(ACTION_PIP_CONTROL),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                pipReceiverRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableHighRefreshRateIfSupported()
         RoomInviteNotifier.ensureChannel(this)
@@ -275,11 +410,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val videoQueue by vm.videoQueue.collectAsState()
             val aspectW = controller?.videoAspectNum ?: 16
             val aspectH = controller?.videoAspectDen ?: 9
+            val ctrlPaused = controller?.paused ?: true
+            val ctrlVoiceActive = controller?.voiceManager?.voiceEnabled ?: false
+            val ctrlVoiceMuted = controller?.voiceManager?.selfMuted ?: false
+            val hasNextTrack = videoQueue.isNotEmpty()
             val onVideoScreen = !gateActive && screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1
-            LaunchedEffect(activeRoom, onVideoScreen, currentVideoId, aspectW, aspectH, googleAccount.signedIn) {
-                updateAutoPipParam(onVideoScreen, aspectW, aspectH)
+            LaunchedEffect(controller) {
+                activeRoomController = controller
+            }
+            LaunchedEffect(
+                activeRoom,
+                onVideoScreen,
+                currentVideoId,
+                aspectW,
+                aspectH,
+                ctrlPaused,
+                hasNextTrack,
+                ctrlVoiceActive,
+                ctrlVoiceMuted,
+                inPipMode,
+                googleAccount.signedIn,
+            ) {
+                updateAutoPipParam(
+                    eligible = onVideoScreen,
+                    w = aspectW,
+                    h = aspectH,
+                    paused = ctrlPaused,
+                    hasNext = hasNextTrack,
+                    voiceActive = ctrlVoiceActive,
+                    voiceMuted = ctrlVoiceMuted,
+                )
                 if (googleAccount.signedIn || (activeRoom != null && currentVideoId.isNotBlank())) {
                     ensureNotificationPermissionIfNeeded()
                 }

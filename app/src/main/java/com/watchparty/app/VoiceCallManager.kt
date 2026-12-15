@@ -41,6 +41,7 @@ import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -71,6 +72,10 @@ data class VoiceDiagnosticsSnapshot(
     val outboundBytesSent: Long = 0L,
     val inboundPacketsReceived: Long = 0L,
     val inboundAudioLevelPct: Int = 0,
+    val packetLossPct: Int = 0,
+    val jitterMs: Int = 0,
+    val activeBitrateKbps: Int = 40,
+    val audioRedActive: Boolean = false,
     val iceState: String = "NONE",
     val iceRoute: String = "—",
     val pingMs: Int? = null,
@@ -85,6 +90,7 @@ data class VoiceDiagnosticsSnapshot(
 ) {
     fun toCopyableText(): String {
         val pingPart = pingMs?.let { "${it}ms" } ?: "—"
+        val redPart = if (audioRedActive) "RED+FEC" else "FEC"
         return buildString {
             appendLine("Watch Party Voice Diagnostics")
             appendLine("Device: $deviceSummary")
@@ -93,6 +99,7 @@ data class VoiceDiagnosticsSnapshot(
             appendLine("Mic Silenced: ${if (micSilencedBySystem) "YES (Another app/call!)" else "No"} | ActiveRecs: $activeRecCount | Input: $micInputDevice")
             appendLine("AudioRecord: ${if (audioRecordRunning) "RUNNING" else "STOPPED"} | Local Mic: ${localMicLevelPct}% (ok=$localNonZeroFrames, zero=$localZeroFrames)")
             appendLine("RTP Sent: $outboundPacketsSent pkts (${outboundBytesSent / 1024} KB) | Recv: $inboundPacketsReceived pkts (lvl=${inboundAudioLevelPct}%)")
+            appendLine("Voice Codec: Opus ${activeBitrateKbps} kbps ($redPart) | Loss: ${packetLossPct}% | Jitter: ${jitterMs}ms")
             appendLine("ICE: $iceState | Route: $iceRoute | Ping: $pingPart")
             append("Last Error: $lastError")
         }
@@ -248,6 +255,15 @@ class VoiceCallManager(
     private var lastInboundPacketsReceived: Long = 0L
     private var lastInboundLevelPct: Int = 0
     private var lastIceRouteLabel: String = "—"
+    private var lastPacketLossPct: Int = 0
+    private var lastJitterMs: Int = 0
+    private var prevInboundPktsForLoss: Long = 0L
+    private var prevInboundLostForLoss: Long = 0L
+    private var currentTargetBitrateBps: Int = 40_000
+    private var cleanBitrateStreak: Int = 0
+    private var lastBitrateAdaptMs: Long = 0L
+    private var audioRedNegotiated: Boolean = false
+    private var localAudioSender: RtpSender? = null
     private var micFallbackJob: Job? = null
     private var micProfileFallbackInProgress: Boolean = false
 
@@ -401,8 +417,16 @@ class VoiceCallManager(
     }
 
     private fun desiredRemoteVoiceVolume(): Double {
-        val base = if (voiceBoostEnabled) 4.2 else 2.2
-        return (base * voiceGain.toDouble()).coerceIn(0.4, 7.5)
+        // Keep gain in a clean, distortion-free telephony range (avoiding 5x-7x PCM clipping).
+        // COMM_MODE already runs through Android's VOICE_COMMUNICATION loudness pipeline;
+        // MODE_NORMAL mixes over stereo media so it needs slightly higher headroom.
+        val base = when {
+            activeMicProfile == MicCaptureProfile.COMM_MODE -> if (voiceBoostEnabled) 1.35 else 1.0
+            voiceBoostEnabled -> 1.75
+            else -> 1.25
+        }
+        val maxCap = if (activeMicProfile == MicCaptureProfile.COMM_MODE) 2.6 else 3.2
+        return (base * voiceGain.toDouble()).coerceIn(0.3, maxCap)
     }
 
     private fun applyRemoteVoiceGain() {
@@ -417,10 +441,10 @@ class VoiceCallManager(
         val factor = when {
             !voiceEnabled || voiceStatus != VoiceStatus.CONNECTED -> 1.0f
             !autoDuckEnabled -> 1.0f
-            remoteSpeaking && voiceBoostEnabled -> 0.28f
-            remoteSpeaking -> 0.45f
-            voiceBoostEnabled -> 0.65f
-            else -> 0.85f
+            remoteSpeaking && voiceBoostEnabled -> 0.32f
+            remoteSpeaking -> 0.48f
+            voiceBoostEnabled -> 0.78f
+            else -> 0.88f
         }
         onMusicDuckChanged(factor)
     }
@@ -519,6 +543,10 @@ class VoiceCallManager(
             outboundBytesSent = lastOutboundBytesSent,
             inboundPacketsReceived = lastInboundPacketsReceived,
             inboundAudioLevelPct = lastInboundLevelPct,
+            packetLossPct = lastPacketLossPct,
+            jitterMs = lastJitterMs,
+            activeBitrateKbps = (currentTargetBitrateBps / 1000).coerceIn(16, 64),
+            audioRedActive = audioRedNegotiated,
             iceState = iceStr,
             iceRoute = lastIceRouteLabel,
             pingMs = voicePingMs,
@@ -557,6 +585,13 @@ class VoiceCallManager(
         lastInboundPacketsReceived = 0L
         lastInboundLevelPct = 0
         lastIceRouteLabel = "—"
+        lastPacketLossPct = 0
+        lastJitterMs = 0
+        prevInboundPktsForLoss = 0L
+        prevInboundLostForLoss = 0L
+        currentTargetBitrateBps = 40_000
+        cleanBitrateStreak = 0
+        lastBitrateAdaptMs = 0L
         remoteSpeaking = false
         remoteAudioLevel = 0f
         voicePingMs = null
@@ -571,6 +606,10 @@ class VoiceCallManager(
                         var outPackets = 0L
                         var outBytes = 0L
                         var inPackets = 0L
+                        var inPacketsLost = 0L
+                        var inJitterSec = 0.0
+                        var remoteLossFraction: Double? = null
+                        var redDetected = false
                         var selectedLocalCandId: String? = null
                         var selectedRemoteCandId: String? = null
                         var selectedPairNominated = false
@@ -587,6 +626,27 @@ class VoiceCallManager(
                                 if (t == "inbound-rtp" && (kind == null || kind == "audio")) {
                                     val pkts = (stat.members["packetsReceived"] as? Number)?.toLong() ?: 0L
                                     if (pkts > inPackets) inPackets = pkts
+                                    val lost = (stat.members["packetsLost"] as? Number)?.toLong() ?: 0L
+                                    if (lost > inPacketsLost) inPacketsLost = lost
+                                    val jit = (stat.members["jitter"] as? Number)?.toDouble() ?: 0.0
+                                    if (jit > inJitterSec) inJitterSec = jit
+                                }
+                            } else if (t == "remote-inbound-rtp") {
+                                val kind = (stat.members["kind"] ?: stat.members["mediaType"])?.toString()
+                                if (kind == null || kind == "audio") {
+                                    val fl = (stat.members["fractionLost"] as? Number)?.toDouble()
+                                    if (fl != null && fl in 0.0..1.0) {
+                                        remoteLossFraction = fl
+                                    }
+                                    val rttSec = (stat.members["roundTripTime"] as? Number)?.toDouble()
+                                    if (measuredRttMs == null && rttSec != null && rttSec > 0.0 && rttSec < 5.0) {
+                                        measuredRttMs = (rttSec * 1000.0).toInt().coerceIn(1, 2000)
+                                    }
+                                }
+                            } else if (t == "codec") {
+                                val mime = stat.members["mimeType"]?.toString()?.lowercase().orEmpty()
+                                if (mime == "audio/red") {
+                                    redDetected = true
                                 }
                             } else if (t == "outbound-rtp") {
                                 val kind = (stat.members["kind"] ?: stat.members["mediaType"])?.toString()
@@ -625,12 +685,15 @@ class VoiceCallManager(
                             localType != null || remoteType != null -> "Direct P2P (${localType ?: "?"}/${remoteType ?: "?"})"
                             else -> "—"
                         }
+                        val measuredJitterMs = (inJitterSec * 1000.0).toInt().coerceIn(0, 999)
                         mainHandler.post {
                             if (!voiceEnabled || activeSessionId != sessionId || peerConnection !== pc) return@post
                             lastOutboundPacketsSent = outPackets
                             lastOutboundBytesSent = outBytes
                             lastInboundPacketsReceived = inPackets
                             lastIceRouteLabel = routeLabel
+                            lastJitterMs = measuredJitterMs
+                            if (redDetected) audioRedNegotiated = true
                             val normalized = (peakLevel * 5.0).toFloat().coerceIn(0f, 1f)
                             lastInboundLevelPct = (normalized * 100f).toInt().coerceIn(0, 100)
                             if (kotlin.math.abs(remoteAudioLevel - normalized) >= 0.04f ||
@@ -647,6 +710,28 @@ class VoiceCallManager(
                                 if (voiceStatus == VoiceStatus.CONNECTED && !pausedForExternalCall) {
                                     statusMessage = formatConnectedStatus()
                                 }
+                            }
+                            // Adaptive Opus bitrate controller (WhatsApp/Telegram-style weak-network scaling):
+                            // Every ~1.8s, evaluate rolling downlink + uplink packet loss, jitter, and RTT.
+                            if ((now - lastBitrateAdaptMs) >= 1_800L) {
+                                lastBitrateAdaptMs = now
+                                val deltaRecv = (inPackets - prevInboundPktsForLoss).coerceAtLeast(0L)
+                                val deltaLost = (inPacketsLost - prevInboundLostForLoss).coerceAtLeast(0L)
+                                prevInboundPktsForLoss = inPackets
+                                prevInboundLostForLoss = inPacketsLost
+                                val downLossPct = if (deltaRecv + deltaLost >= 10L) {
+                                    ((deltaLost * 100L) / (deltaRecv + deltaLost)).toInt().coerceIn(0, 100)
+                                } else {
+                                    lastPacketLossPct
+                                }
+                                val upLossPct = remoteLossFraction?.let { (it * 100.0).toInt().coerceIn(0, 100) } ?: 0
+                                val effectiveLossPct = maxOf(downLossPct, upLossPct)
+                                lastPacketLossPct = effectiveLossPct
+                                adaptVoiceBitrate(
+                                    lossPct = effectiveLossPct,
+                                    rttMs = measuredRttMs ?: voicePingMs ?: 60,
+                                    jitterMs = measuredJitterMs,
+                                )
                             }
                             if (peakLevel >= 0.012) {
                                 lastRemoteSpeechAtMs = now
@@ -686,15 +771,88 @@ class VoiceCallManager(
         }
     }
 
+    private fun adaptVoiceBitrate(lossPct: Int, rttMs: Int, jitterMs: Int) {
+        val targetBps = when {
+            lossPct >= 6 || rttMs >= 320 || jitterMs >= 60 -> {
+                cleanBitrateStreak = 0
+                20_000
+            }
+            lossPct >= 2 || rttMs >= 200 || jitterMs >= 35 -> {
+                cleanBitrateStreak = 0
+                28_000
+            }
+            lossPct == 0 && rttMs < 170 && jitterMs < 25 -> {
+                cleanBitrateStreak++
+                if (cleanBitrateStreak >= 3) {
+                    cleanBitrateStreak = 0
+                    when {
+                        currentTargetBitrateBps < 28_000 -> 28_000
+                        currentTargetBitrateBps < 40_000 -> 40_000
+                        else -> 40_000
+                    }
+                } else {
+                    currentTargetBitrateBps
+                }
+            }
+            else -> currentTargetBitrateBps
+        }
+        if (targetBps != currentTargetBitrateBps) {
+            currentTargetBitrateBps = targetBps
+            applyAudioSenderBitrate(targetBps)
+        }
+    }
+
+    private fun applyAudioSenderBitrate(maxBitrateBps: Int) {
+        val sender = localAudioSender ?: return
+        try {
+            val params = sender.parameters ?: return
+            val encodings = params.encodings ?: return
+            if (encodings.isNotEmpty()) {
+                for (enc in encodings) {
+                    enc.maxBitrateBps = maxBitrateBps
+                }
+                sender.parameters = params
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun tuneOpusSdp(rawSdp: String): String {
         val opusPayload = Regex("a=rtpmap:(\\d+) opus/48000", RegexOption.IGNORE_CASE)
             .find(rawSdp)?.groupValues?.getOrNull(1) ?: return rawSdp
-        // Standard 20ms Opus framing + in-band FEC gives smooth, jitter-resilient mobile audio.
+        // Speech-optimized 48 kHz mono VBR Opus (40 kbps + in-band FEC, 20ms framing):
+        // VoLTE/WhatsApp-grade clarity with low uplink packet loss on Indian 4G/5G.
         val desiredParams =
-            "maxaveragebitrate=64000;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;minptime=10;ptime=20;maxptime=40"
-        val cleanedSdp = rawSdp
+            "maxaveragebitrate=40000;stereo=0;sprop-stereo=0;cbr=0;usedtx=0;useinbandfec=1;maxplaybackrate=48000;sprop-maxcapturerate=48000;minptime=10;ptime=20;maxptime=40"
+        var sdp = rawSdp
             .replace(Regex("a=(?:max)?ptime:\\d+\\r?\\n", RegexOption.IGNORE_CASE), "")
-        val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(cleanedSdp)
+
+        // RFC 2198 Audio RED prioritization (native in WebRTC M150):
+        // Prefer red/48000 wrapping Opus ahead of bare Opus so burst packet loss on 4G/5G
+        // recovers cleanly without robotic voice glitches.
+        val redPayload = Regex("a=rtpmap:(\\d+) red/48000", RegexOption.IGNORE_CASE)
+            .find(sdp)?.groupValues?.getOrNull(1)
+        val hasOpusRedFmtp = redPayload != null &&
+            Regex("a=fmtp:$redPayload\\s+$opusPayload/$opusPayload", RegexOption.IGNORE_CASE).containsMatchIn(sdp)
+        audioRedNegotiated = hasOpusRedFmtp
+        if (redPayload != null && hasOpusRedFmtp) {
+            val mAudioRegex = Regex("^(m=audio \\d+ [A-Z/]+ )(.+)$", RegexOption.MULTILINE)
+            val match = mAudioRegex.find(sdp)
+            if (match != null) {
+                val prefix = match.groupValues[1]
+                val payloads = match.groupValues[2].trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (redPayload in payloads && opusPayload in payloads) {
+                    val reordered = buildList {
+                        add(redPayload)
+                        add(opusPayload)
+                        payloads.forEach { if (it != redPayload && it != opusPayload) add(it) }
+                    }
+                    sdp = sdp.replaceRange(match.range, prefix + reordered.joinToString(" "))
+                }
+            }
+        }
+
+        val fmtpMatch = Regex("a=fmtp:$opusPayload ([^\\r\\n]+)").find(sdp)
         return if (fmtpMatch != null) {
             val existing = fmtpMatch.groupValues[1].trim().trimEnd(';')
             val filtered = existing.split(';')
@@ -702,6 +860,9 @@ class VoiceCallManager(
                 .filter {
                     it.isNotBlank() &&
                         !it.startsWith("maxaveragebitrate=") &&
+                        !it.startsWith("stereo=") &&
+                        !it.startsWith("sprop-stereo=") &&
+                        !it.startsWith("cbr=") &&
                         !it.startsWith("usedtx=") &&
                         !it.startsWith("useinbandfec=") &&
                         !it.startsWith("maxplaybackrate=") &&
@@ -716,11 +877,11 @@ class VoiceCallManager(
             } else {
                 "a=fmtp:$opusPayload $desiredParams"
             }
-            cleanedSdp.replaceRange(fmtpMatch.range, "$fmtpLine\r\na=ptime:20\r\na=maxptime:40")
+            sdp.replaceRange(fmtpMatch.range, "$fmtpLine\r\na=ptime:20\r\na=maxptime:40")
         } else {
             val rtpmapMatch = Regex("a=rtpmap:$opusPayload opus/48000[^\\r\\n]*", RegexOption.IGNORE_CASE)
-                .find(cleanedSdp) ?: return cleanedSdp
-            cleanedSdp.replaceRange(
+                .find(sdp) ?: return sdp
+            sdp.replaceRange(
                 rtpmapMatch.range,
                 "${rtpmapMatch.value}\r\na=fmtp:$opusPayload $desiredParams\r\na=ptime:20\r\na=maxptime:40",
             )
@@ -1220,23 +1381,25 @@ class VoiceCallManager(
             val profile = activeMicProfile
             val useModernVoip = profile == MicCaptureProfile.MODERN_VOIP
             val useCommMode = profile == MicCaptureProfile.COMM_MODE
+            val supportsModernDsp = useModernVoip ||
+                (useCommMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
             val audioSourceType = when (profile) {
                 MicCaptureProfile.MODERN_VOIP,
                 MicCaptureProfile.COMM_MODE -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
                 MicCaptureProfile.COMPAT_MIC -> MediaRecorder.AudioSource.MIC
                 MicCaptureProfile.FALLBACK_VOICE_REC -> MediaRecorder.AudioSource.VOICE_RECOGNITION
             }
-            val useHwAec = useModernVoip && try {
+            val useHwAec = supportsModernDsp && try {
                 JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
             } catch (_: Throwable) {
                 false
             }
-            val useHwNs = useModernVoip && try {
+            val useHwNs = supportsModernDsp && try {
                 JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
             } catch (_: Throwable) {
                 false
             }
-            val nativeSampleRate = if (useModernVoip) {
+            val nativeSampleRate = if (supportsModernDsp) {
                 try {
                     audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
                 } catch (_: Throwable) {
@@ -1245,7 +1408,7 @@ class VoiceCallManager(
             } else {
                 null
             }
-            val supports48kFastPath = useModernVoip && nativeSampleRate == 48_000
+            val supports48kFastPath = supportsModernDsp && nativeSampleRate == 48_000
             micCaptureStartedAtMs = 0L
             micNonZeroSampleSeen = false
             audioRecordRunningFlag = false
@@ -1384,8 +1547,11 @@ class VoiceCallManager(
         if (audioSource == null) {
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation2", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl2", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression2", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "true"))
             }
@@ -2006,9 +2172,12 @@ class VoiceCallManager(
         }) ?: return false
 
         createdPc = pc
+        localAudioSender = null
         val track = localAudioTrack
         if (track != null) {
-            pc.addTrack(track, listOf("wp-voice-stream"))
+            localAudioSender = pc.addTrack(track, listOf("wp-voice-stream"))
+            currentTargetBitrateBps = 40_000
+            applyAudioSenderBitrate(currentTargetBitrateBps)
         }
         peerConnection = pc
         return true
@@ -2312,6 +2481,8 @@ class VoiceCallManager(
         remoteAudioLevel = 0f
         voicePingMs = null
         remoteAudioTrack = null
+        localAudioSender = null
+        audioRedNegotiated = false
         onMusicDuckChanged(1.0f)
         outgoingIceBuffer.clear()
         if (preserveRemoteIceForSession != null) {

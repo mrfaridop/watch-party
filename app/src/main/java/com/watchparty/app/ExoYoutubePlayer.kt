@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.content.Context
 import android.graphics.Color
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -47,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
+import kotlin.math.pow
 
 /**
  * Wraps [HttpDataSource] for YouTube `googlevideo.com` progressive streams so
@@ -253,6 +255,13 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var voiceDuckFactor = 1.0f
     @Volatile private var targetDuckFactor = 1.0f
     private var duckRampJob: kotlinx.coroutines.Job? = null
+
+    // Spotify-style Smart Volume Normalization (YouTube loudnessDb attenuation + safe LoudnessEnhancer)
+    @Volatile private var volumeNormalizationEnabled = AppSettingsStore.getVolumeNormalizationEnabled(appCtx)
+    @Volatile private var currentTrackLoudnessDb: Float? = null
+    @Volatile private var loudnessAttenuationGain = 1.0f
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var loudnessEnhancerSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
     // Dual-deck equal-power crossfade state
     private var outgoingPlayer: ExoPlayer? = null
@@ -687,6 +696,11 @@ class ExoYoutubePlayer(context: Context) {
                     cancelCrossfade(snapToFull = true)
                     onStatus?.invoke("Couldn't load playback stream. Tap Retry.")
                 }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (exo !== player) return
+                applyTrackLoudnessNormalization(currentTrackLoudnessDb)
             }
 
             override fun onRenderedFirstFrame() {
@@ -1594,6 +1608,7 @@ class ExoYoutubePlayer(context: Context) {
         trackSelector = promoted.trackSelector
         player = sExo
         attachMainPlayerListener(sExo)
+        applyTrackLoudnessNormalization(promoted.streams.loudnessDb)
         applyVolume()
         applyEffectivePlaybackSpeed()
 
@@ -1855,6 +1870,7 @@ class ExoYoutubePlayer(context: Context) {
 
                         mediaReady = true
                         microSyncMultiplier = 1.0f
+                        applyTrackLoudnessNormalization(streams.loudnessDb)
                         applyVolume()
                         applyEffectivePlaybackSpeed()
                         if (startPosMs > 0L) {
@@ -2214,11 +2230,87 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun applyVolume() {
         try {
-            val base = if (userMuted) 0f else (musicVolume * voiceDuckFactor).coerceIn(0f, 1f)
+            val normGain = if (volumeNormalizationEnabled) loudnessAttenuationGain else 1.0f
+            val base = if (userMuted) 0f else (musicVolume * voiceDuckFactor * normGain).coerceIn(0f, 1f)
             player?.volume = (base * crossfadeInGain).coerceIn(0f, 1f)
             outgoingPlayer?.volume = (base * crossfadeOutGain).coerceIn(0f, 1f)
         } catch (_: Throwable) {
         }
+    }
+
+    fun setVolumeNormalizationEnabled(enabled: Boolean) {
+        volumeNormalizationEnabled = enabled
+        applyTrackLoudnessNormalization(currentTrackLoudnessDb)
+        applyVolume()
+    }
+
+    /**
+     * Spotify-style LUFS Volume Normalization:
+     * - Overly loud modern videos/trailers (loudnessDb > +0.5 dB) are smoothly attenuated so
+     *   intros never blast or drown out live voice chat.
+     * - Quiet older songs (loudnessDb < -1.5 dB) receive a clean, distortion-free boost via
+     *   Android's native LoudnessEnhancer (capped at +4.5 dB).
+     */
+    private fun applyTrackLoudnessNormalization(loudnessDb: Float?) {
+        currentTrackLoudnessDb = loudnessDb
+        if (!volumeNormalizationEnabled || loudnessDb == null) {
+            loudnessAttenuationGain = 1.0f
+            applyLoudnessEnhancerGainMb(0)
+            return
+        }
+        when {
+            loudnessDb > 0.5f -> {
+                loudnessAttenuationGain = 10.0.pow(-loudnessDb.toDouble() / 20.0).toFloat().coerceIn(0.55f, 1.0f)
+                applyLoudnessEnhancerGainMb(0)
+            }
+            loudnessDb < -1.5f -> {
+                loudnessAttenuationGain = 1.0f
+                val boostMb = (((-loudnessDb) - 1.0f) * 100f).toInt().coerceIn(0, 450)
+                applyLoudnessEnhancerGainMb(boostMb)
+            }
+            else -> {
+                loudnessAttenuationGain = 1.0f
+                applyLoudnessEnhancerGainMb(0)
+            }
+        }
+    }
+
+    private fun applyLoudnessEnhancerGainMb(targetGainMb: Int) {
+        val p = player
+        val sessionId = try {
+            p?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+        } catch (_: Throwable) {
+            C.AUDIO_SESSION_ID_UNSET
+        }
+        if (targetGainMb <= 0 || sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) {
+            try {
+                loudnessEnhancer?.setTargetGain(0)
+                loudnessEnhancer?.enabled = false
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        try {
+            if (loudnessEnhancer == null || loudnessEnhancerSessionId != sessionId) {
+                releaseLoudnessEnhancer()
+                loudnessEnhancer = LoudnessEnhancer(sessionId)
+                loudnessEnhancerSessionId = sessionId
+            }
+            loudnessEnhancer?.setTargetGain(targetGainMb)
+            loudnessEnhancer?.enabled = true
+        } catch (_: Throwable) {
+            releaseLoudnessEnhancer()
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        try {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (_: Throwable) {
+        }
+        loudnessEnhancer = null
+        loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
     }
 
     fun setMusicVolume(volume: Float) {
@@ -2307,6 +2399,7 @@ class ExoYoutubePlayer(context: Context) {
         resolveGen++
         clearStandbyDeck()
         cancelCrossfade(snapToFull = false)
+        releaseLoudnessEnhancer()
         scope.cancel()
         try { playerView?.player = null } catch (_: Throwable) {}
         try { player?.release() } catch (_: Throwable) {}

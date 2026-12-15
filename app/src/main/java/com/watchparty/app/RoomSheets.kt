@@ -140,6 +140,7 @@ internal fun AudioMixerBottomSheet(
     voiceMuted: Boolean,
     voiceGain: Float,
     autoDuckEnabled: Boolean,
+    volumeNormalizationEnabled: Boolean,
     crossfadeMode: Int,
     crossfadeSeconds: Int,
     remoteSpeaking: Boolean,
@@ -151,6 +152,7 @@ internal fun AudioMixerBottomSheet(
     onToggleMusicMute: () -> Unit,
     onVoiceGainChange: (Float) -> Unit,
     onToggleAutoDuck: (Boolean) -> Unit,
+    onToggleVolumeNormalization: (Boolean) -> Unit,
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
     onChangeCrossfadeSecondsFinished: () -> Unit,
@@ -396,6 +398,36 @@ internal fun AudioMixerBottomSheet(
                     Switch(
                         checked = autoDuckEnabled,
                         onCheckedChange = onToggleAutoDuck,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = accent,
+                        ),
+                    )
+                }
+                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleVolumeNormalization(!volumeNormalizationEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Volume Normalization",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Balance quiet & loud videos automatically",
+                            color = Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    Switch(
+                        checked = volumeNormalizationEnabled,
+                        onCheckedChange = onToggleVolumeNormalization,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = accent,
@@ -815,9 +847,12 @@ internal fun QueueBottomSheet(
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     spotifyVideoIds: Set<String>,
+    relatedVideos: List<YoutubeResolver.RelatedVideo> = emptyList(),
     onPlayFromQueue: (String) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     onClearQueue: () -> Unit,
+    onPlayRecommended: (YoutubeResolver.RelatedVideo) -> Unit = {},
+    onQueueRecommended: (YoutubeResolver.RelatedVideo) -> Unit = {},
     onOpenAddSong: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -958,39 +993,45 @@ internal fun QueueBottomSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            if (videoQueue.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF141D24))
-                        .border(1.dp, Wa.DarkLine, RoundedCornerShape(20.dp))
-                        .padding(vertical = 26.dp, horizontal = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = "No songs queued yet",
-                        color = Wa.DarkText,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Add songs from YouTube or Spotify to auto-play in sync.",
-                        color = Wa.DarkMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            val recommendedToShow = remember(relatedVideos, videoQueue, currentVideoId) {
+                relatedVideos.filter { it.videoId != currentVideoId && it.videoId !in videoQueue }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (videoQueue.isEmpty()) {
+                    item(key = "empty_queue_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141D24))
+                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
+                                .padding(vertical = 18.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "No songs queued yet",
+                                color = Wa.DarkText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "Add songs or pick from Recommended below.",
+                                color = Wa.DarkMuted,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                } else {
                     itemsIndexed(
                         items = videoQueue,
-                        key = { _, vid -> vid },
+                        key = { _, vid -> "q_$vid" },
                     ) { index, vid ->
                         val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
                         val fromSp = vid in spotifyVideoIds
@@ -1062,6 +1103,107 @@ internal fun QueueBottomSheet(
                                         modifier = Modifier.size(17.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (recommendedToShow.isNotEmpty()) {
+                    item(key = "recommended_header") {
+                        Text(
+                            text = "RECOMMENDED",
+                            color = Wa.DarkMuted,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(
+                        items = recommendedToShow,
+                        key = { rec -> "rec_${rec.videoId}" },
+                    ) { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF131C23))
+                                .border(1.dp, Wa.DarkLine.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onPlayRecommended(rec)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(76.dp)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(9.dp)),
+                            ) {
+                                YoutubeThumbnailImage(
+                                    videoId = rec.videoId,
+                                    contentDescription = rec.title,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                                if (rec.durationText.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(3.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color.Black.copy(alpha = 0.80f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = rec.durationText,
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rec.title,
+                                    color = Wa.DarkText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 16.sp,
+                                )
+                                if (rec.author.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = rec.author,
+                                        color = Wa.DarkMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Wa.DarkCard)
+                                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                                    .clickable { onQueueRecommended(rec) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Add to queue",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
