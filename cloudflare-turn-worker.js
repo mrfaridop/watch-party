@@ -1,17 +1,15 @@
-// Watch Party — Unified Cloudflare Worker (Agora RTC Token + Cloudflare TURN)
-// 100% Free Tier · Single-file deploy (zero external dependencies)
+// Watch Party — Agora RTC AccessToken2 Worker (100% Free Tier, Zero Dependencies)
 //
 // Setup in Cloudflare Workers (https://dash.cloudflare.com -> Workers & Pages):
-// 1. Open your existing Watch Party Worker -> Edit Code -> replace with this file -> Deploy.
-// 2. Go to Worker Settings -> Variables & Secrets -> add Secrets:
+// 1. Open your Worker -> Edit Code -> replace with this file -> Deploy.
+// 2. Worker Settings -> Variables & Secrets -> add Secrets:
 //      AGORA_APP_ID          = <your Agora App ID (32-char hex)>
 //      AGORA_APP_CERTIFICATE = <your Agora Primary Certificate (32-char hex)>
-//      (Keep your existing CF_TURN_KEY_ID & CF_TURN_API_TOKEN secrets for WebRTC fallback!)
 // 3. In Watch Party -> Admin Dashboard -> Controls -> tap "Test Agora" to verify!
 //
 // Routes:
-//   GET/POST /              -> Cloudflare TURN ICE credentials (WebRTC fallback)
-//   GET/POST /agora-token   -> Fresh Agora AccessToken2 ("007...") for a Watch Party room
+//   GET/POST /agora-token?channel=ROOM&uid=123&ttl=7200  -> Fresh Agora AccessToken2 ("007...")
+//   GET      /                                           -> Worker health check
 
 const AGORA_VERSION = '007';
 const SERVICE_RTC = 1;
@@ -200,8 +198,12 @@ async function handleAgoraToken(request, env, url) {
   channel = channel.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64);
   if (!channel) {
     return Response.json(
-      { configured: true, error: 'Missing channel parameter' },
-      { status: 400, headers: { 'Cache-Control': 'no-store' } },
+      {
+        configured: true,
+        service: 'watchparty-agora-token',
+        colo: request.cf?.colo || '',
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
@@ -233,48 +235,12 @@ async function handleAgoraToken(request, env, url) {
   );
 }
 
-async function handleCloudflareTurn(request, env) {
-  const keyId = env.CF_TURN_KEY_ID;
-  const token = env.CF_TURN_API_TOKEN;
-  if (!keyId || !token) {
-    return Response.json(
-      { error: 'Missing CF_TURN_KEY_ID or CF_TURN_API_TOKEN secret' },
-      { status: 500, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const resp = await fetch(
-    `https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ ttl: 86400 }),
-    },
-  );
-
-  const body = await resp.text();
-  return new Response(body, {
-    status: resp.status,
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-    },
-  });
-}
-
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204 });
     }
     const url = new URL(request.url);
-    const pathname = url.pathname.replace(/\/+$/, '') || '/';
-    if (pathname === '/agora-token') {
-      return handleAgoraToken(request, env, url);
-    }
-    return handleCloudflareTurn(request, env);
+    return handleAgoraToken(request, env, url);
   },
 };

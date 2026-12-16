@@ -9,10 +9,10 @@ const GRADLE_RELEASE_V7A = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 're
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const V7A_APK_PATH = path.join(ROOT, '.build-outputs', 'app-armeabi-v7a-release.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.4';
-const BUILD_NUM = 105;
+const VERSION = '1.0.5';
+const BUILD_NUM = 106;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Agora HD Voice Update: Ultra-low-latency APAC/India Agora Voice SDK (Game Streaming stereo mode) with automatic WebRTC M150 fallback, unified Cloudflare Worker token server, Admin Test Agora diagnostics, and Audio Mixer voice engine toggle.';
+const RELEASE_NOTES = 'Slim Agora HD Voice Update: Pure Agora APAC/India voice engine (stereo Game Streaming mode), legacy WebRTC/TURN/signaling stack removed for a lighter & faster APK.';
 
 function pickExistingFile(...candidates) {
   for (const p of candidates) {
@@ -207,12 +207,12 @@ const server = http.createServer((req, res) => {
   <div class="card">
     <div class="badge">v${VERSION} (Build ${BUILD_NUM}) · Native Android APK</div>
     <h1>Watch Party</h1>
-    <p>Agora HD Voice + WebRTC fallback, synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
+    <p>Agora HD Voice (APAC/India), synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
     <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (64-bit · ${apkSize} MB)</a>
     <a class="btn secondary" href="/WatchParty-v7a.apk" download="WatchParty-32bit-v${VERSION}.apk">Download 32-bit APK (Old Phones · ${v7aApkSize} MB)</a>
     <a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>
     <button class="btn copy" id="copyBtn" type="button">Copy Direct APK Link</button>
-    <div class="note" id="copyNote">Fast ~20 MB download · works on Android Chrome.</div>
+    <div class="note" id="copyNote">Slim Agora-only build · works on Android Chrome.</div>
   </div>
   <script>
     document.getElementById('copyBtn').addEventListener('click', async () => {

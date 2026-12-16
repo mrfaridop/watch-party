@@ -20,30 +20,6 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 
-# WebRTC P2P Audio-Only Voice Chat: keep JNI bridge & core audio/peer classes without forcing unused Camera/GL/Video UI classes
--keep class org.webrtc.audio.** { *; }
--keep class org.webrtc.NetworkMonitor** { *; }
--keep class org.webrtc.NetworkChangeDetector** { *; }
--keep class org.webrtc.PeerConnection** { *; }
--keep class org.webrtc.PeerConnectionFactory** { *; }
--keep class org.webrtc.ContextUtils { *; }
--keep class org.webrtc.NativeLibrary** { *; }
--keep class org.webrtc.JniCommon { *; }
--keep class org.webrtc.JniHelper { *; }
--keep class org.webrtc.Logging** { *; }
--keep class org.webrtc.WebRtcClassLoader { *; }
--keep class org.webrtc.CalledByNative** { *; }
--keepclasseswithmembers class org.webrtc.** {
-    @org.webrtc.CalledByNative <methods>;
-}
--keepclasseswithmembers class org.webrtc.** {
-    @org.webrtc.CalledByNativeUnchecked <methods>;
-}
--keepclasseswithmembers class org.webrtc.** {
-    native <methods>;
-}
--dontwarn org.webrtc.**
-
 # Keep Compose LocalLifecycleOwner reflection bridge
 -keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt { *; }
 

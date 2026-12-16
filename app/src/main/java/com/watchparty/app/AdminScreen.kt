@@ -814,8 +814,6 @@ private fun AdminControlsTab(
     var invitesOn by remember(currentSettings) { mutableStateOf(currentSettings.inviteNotificationsEnabled) }
     var maxQueue by remember(currentSettings) { mutableIntStateOf(currentSettings.maxQueueSize.coerceIn(5, 50)) }
     var turnEndpoint by remember(currentSettings) { mutableStateOf(currentSettings.cloudflareTurnEndpoint) }
-    var testingTurn by remember { mutableStateOf(false) }
-    var turnTestResult by remember { mutableStateOf<CloudflareTurnTestResult?>(null) }
     var testingAgora by remember { mutableStateOf(false) }
     var agoraTestResult by remember { mutableStateOf<AgoraTokenProvider.AgoraTestResult?>(null) }
     val context = LocalContext.current
@@ -939,28 +937,27 @@ private fun AdminControlsTab(
         }
     }
 
-    // ---- 5) Voice Engine: Agora HD (APAC) + WebRTC M150 + Cloudflare TURN ----
-    AdminPanelCard(title = "Voice Engine · Agora HD + WebRTC M150") {
-        val cfActive = CloudflareTurnProvider.isCloudflareTurnActive()
-        val cfEdge = CloudflareTurnProvider.lastEdgeLabel
+    // ---- 5) Voice Engine: Agora HD Voice (APAC/India · 10,000 mins/mo Free) ----
+    AdminPanelCard(title = "Voice Engine · Agora HD Voice") {
+        val workerReady = AgoraTokenProvider.isConfigured()
+        val edgeColo = AgoraTokenProvider.lastEdgeLabel
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MiniBadge("Agora HD", Color(0xFF00B4D8))
-            MiniBadge("WebRTC M150", Wa.Green)
             MiniBadge(
                 text = when {
-                    cfActive && cfEdge.isNotBlank() -> "CF · $cfEdge"
-                    cfActive -> "CF TURN Live"
-                    else -> "STUN Fallback"
+                    workerReady && edgeColo.isNotBlank() -> "Worker · Edge $edgeColo"
+                    workerReady -> "Token Worker Live"
+                    else -> "Worker URL Needed"
                 },
-                color = if (cfActive) Color(0xFF25D366) else Color(0xFFFFB74D),
+                color = if (workerReady) Color(0xFF25D366) else Color(0xFFFFB74D),
             )
         }
         Text(
-            text = "Your single Cloudflare Worker powers both Agora HD Voice tokens (/agora-token, 10k mins/mo free) and Cloudflare TURN fallback (1 TB/mo free). Add AGORA_APP_ID & AGORA_APP_CERTIFICATE in Worker Secrets.",
+            text = "Cloudflare Worker generates ephemeral Agora 007 tokens server-side (keeps AGORA_APP_CERTIFICATE secret). 10,000 free mins/month included.",
             color = Wa.DarkMuted,
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -969,7 +966,6 @@ private fun AdminControlsTab(
             value = turnEndpoint,
             onValueChange = {
                 turnEndpoint = it.take(256)
-                turnTestResult = null
                 agoraTestResult = null
             },
             placeholder = "https://watchparty-turn.yourname.workers.dev",
@@ -1016,56 +1012,28 @@ private fun AdminControlsTab(
                     .height(36.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Wa.DarkHeader)
-                    .border(1.dp, Wa.Green.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
                     .hyperClickable(
-                        enabled = !testingTurn,
                         onClick = {
-                            testingTurn = true
-                            turnTestResult = null
-                            scope.launch {
-                                val res = CloudflareTurnProvider.testEndpoint(turnEndpoint)
-                                turnTestResult = res
-                                testingTurn = false
-                            }
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "Watch Party Agora Worker",
+                                    AgoraTokenProvider.WORKER_JS_TEMPLATE,
+                                ),
+                            )
+                            Toast.makeText(context, "Agora Worker code copied!", Toast.LENGTH_SHORT).show()
                         },
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (testingTurn) "Testing…" else "Test TURN",
-                    color = Wa.Green,
+                    text = "Copy Worker Code",
+                    color = Color.White,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Wa.DarkHeader)
-                .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
-                .hyperClickable(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(
-                            ClipData.newPlainText(
-                                "Watch Party Unified Cloudflare Worker",
-                                CloudflareTurnProvider.WORKER_JS_TEMPLATE,
-                            ),
-                        )
-                        Toast.makeText(context, "Unified Agora + TURN Worker code copied!", Toast.LENGTH_SHORT).show()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Copy Unified Worker Code (Agora + TURN)",
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
         }
         agoraTestResult?.let { res ->
             Text(
@@ -1075,14 +1043,6 @@ private fun AdminControlsTab(
                     !res.configured -> Color(0xFFFFB74D)
                     else -> Color(0xFFFF6B6B)
                 },
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-        turnTestResult?.let { res ->
-            Text(
-                text = res.message,
-                color = if (res.ok) Color(0xFF25D366) else Color(0xFFFF6B6B),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
             )

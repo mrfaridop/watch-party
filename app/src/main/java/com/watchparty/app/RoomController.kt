@@ -37,10 +37,6 @@ class RoomPlaybackController(
         myClientId = vm.clientId,
         roomCode = roomCode,
         onSendVoiceActive = { active, force -> vm.setVoiceActive(active, force) },
-        onSendSignal = { target, session, type, sdp, candidates ->
-            vm.sendVoiceSignal(target, session, type, sdp, candidates)
-        },
-        onClearSignals = { vm.clearVoiceSignals() },
         onVoiceCallModeChanged = { active -> player.setVoiceCallMode(active) },
         onMusicDuckChanged = { factor -> player.setVoiceDuckFactor(factor) },
     )
@@ -432,12 +428,6 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     LaunchedEffect(peers) {
         controller.voiceManager.onPeersUpdated(peers)
-    }
-
-    LaunchedEffect(controller) {
-        vm.voiceSignals.collect { sig ->
-            controller.voiceManager.onIncomingSignal(sig)
-        }
     }
 
     LaunchedEffect(browseHolder) {

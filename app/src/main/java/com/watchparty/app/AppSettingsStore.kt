@@ -135,7 +135,6 @@ object AppSettingsStore {
     private val KEY_VOICE_GAIN = floatPreferencesKey("voice_gain_multiplier")
     private val KEY_AUTO_DUCK_ENABLED = booleanPreferencesKey("voice_auto_duck_enabled")
     private val KEY_VOLUME_NORMALIZATION_ENABLED = booleanPreferencesKey("volume_normalization_enabled")
-    private val KEY_AGORA_VOICE_ENABLED = booleanPreferencesKey("voice_agora_enabled")
     private val KEY_BLUETOOTH_MIC_ENABLED = booleanPreferencesKey("voice_auto_bluetooth_mic_enabled")
     private val KEY_CROSSFADE_MODE = intPreferencesKey("crossfade_mode")
     private val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
@@ -172,9 +171,6 @@ object AppSettingsStore {
 
     private val _volumeNormalizationEnabled = MutableStateFlow(true)
     val volumeNormalizationEnabledFlow: StateFlow<Boolean> = _volumeNormalizationEnabled.asStateFlow()
-
-    private val _agoraVoiceEnabled = MutableStateFlow(true)
-    val agoraVoiceEnabledFlow: StateFlow<Boolean> = _agoraVoiceEnabled.asStateFlow()
 
     private val _bluetoothMicEnabled = MutableStateFlow(true)
     val bluetoothMicEnabledFlow: StateFlow<Boolean> = _bluetoothMicEnabled.asStateFlow()
@@ -218,7 +214,6 @@ object AppSettingsStore {
                             _voiceGain.value = (prefs[KEY_VOICE_GAIN] ?: 1.35f).coerceIn(0.2f, 2.0f)
                             _autoDuckEnabled.value = prefs[KEY_AUTO_DUCK_ENABLED] ?: true
                             _volumeNormalizationEnabled.value = prefs[KEY_VOLUME_NORMALIZATION_ENABLED] ?: true
-                            _agoraVoiceEnabled.value = prefs[KEY_AGORA_VOICE_ENABLED] ?: true
                             _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: true
                             _crossfadeMode.value = CrossfadeMode.coerce(
                                 prefs[KEY_CROSSFADE_MODE] ?: CrossfadeMode.AUTOMATIC,
@@ -377,25 +372,6 @@ object AppSettingsStore {
             try {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_VOLUME_NORMALIZATION_ENABLED] = enabled
-                }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getAgoraVoiceEnabled(context: Context): Boolean {
-        init(context)
-        return _agoraVoiceEnabled.value
-    }
-
-    fun setAgoraVoiceEnabled(context: Context, enabled: Boolean) {
-        init(context)
-        _agoraVoiceEnabled.value = enabled
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs ->
-                    prefs[KEY_AGORA_VOICE_ENABLED] = enabled
                 }
             } catch (_: Throwable) {
             }

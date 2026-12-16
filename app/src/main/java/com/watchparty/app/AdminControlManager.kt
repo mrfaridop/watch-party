@@ -79,13 +79,13 @@ class AdminControlManager {
 
     private fun applyRuntimeFlags(settings: AdminRemoteSettings) {
         YoutubeResolver.preferOpusHigh = settings.opusPriorityEnabled
-        CloudflareTurnProvider.updateEndpoint(settings.cloudflareTurnEndpoint)
+        AgoraTokenProvider.updateEndpoint(settings.cloudflareTurnEndpoint)
     }
 
     fun clearSession() {
         _state.value = AdminControlState()
         YoutubeResolver.preferOpusHigh = true
-        CloudflareTurnProvider.updateEndpoint("")
+        AgoraTokenProvider.updateEndpoint("")
     }
 
     /**

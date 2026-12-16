@@ -141,8 +141,6 @@ internal fun AudioMixerBottomSheet(
     voiceGain: Float,
     autoDuckEnabled: Boolean,
     volumeNormalizationEnabled: Boolean,
-    agoraVoiceEnabled: Boolean,
-    activeVoiceEngine: String,
     crossfadeMode: Int,
     crossfadeSeconds: Int,
     remoteSpeaking: Boolean,
@@ -155,7 +153,6 @@ internal fun AudioMixerBottomSheet(
     onVoiceGainChange: (Float) -> Unit,
     onToggleAutoDuck: (Boolean) -> Unit,
     onToggleVolumeNormalization: (Boolean) -> Unit,
-    onToggleAgoraVoice: (Boolean) -> Unit,
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
     onChangeCrossfadeSecondsFinished: () -> Unit,
@@ -431,40 +428,6 @@ internal fun AudioMixerBottomSheet(
                     Switch(
                         checked = volumeNormalizationEnabled,
                         onCheckedChange = onToggleVolumeNormalization,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accent,
-                        ),
-                    )
-                }
-                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleAgoraVoice(!agoraVoiceEnabled) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Agora HD Voice",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (agoraVoiceEnabled) {
-                                "Low-latency APAC edge · Active: $activeVoiceEngine"
-                            } else {
-                                "Using free WebRTC M150 P2P voice"
-                            },
-                            color = Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                        )
-                    }
-                    Switch(
-                        checked = agoraVoiceEnabled,
-                        onCheckedChange = onToggleAgoraVoice,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = accent,

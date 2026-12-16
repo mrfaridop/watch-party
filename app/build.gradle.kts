@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 105
-        versionName = "1.0.4"
+        versionCode = 106
+        versionName = "1.0.5"
         vectorDrawables { useSupportLibrary = true }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))
@@ -114,7 +114,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Agora HD Voice Update: Ultra-low-latency APAC/India Agora Voice SDK (Game Streaming stereo mode) with automatic WebRTC M150 fallback, unified Cloudflare Worker token server, Admin Test Agora diagnostics, and Audio Mixer voice engine toggle.")
+        resValue("string", "wp_release_notes", "Slim Agora HD Voice Update: Pure Agora APAC/India voice engine (stereo Game Streaming mode), legacy WebRTC/TURN/signaling stack removed for a lighter & faster APK.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -247,9 +247,7 @@ dependencies {
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
-    // WebRTC M150 peer-to-peer full-duplex voice chat with hardware/AEC3 + Cloudflare TURN support
-    implementation("io.github.webrtc-sdk:android:150.7871.10")
-    // Agora Voice-Only SDK for ultra-low-latency APAC/India voice rooms (hybrid primary with WebRTC fallback)
+    // Agora Voice-Only SDK for ultra-low-latency APAC/India voice rooms
     implementation("io.agora.rtc:voice-sdk:4.6.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

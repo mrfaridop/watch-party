@@ -83,7 +83,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
-    val voiceSignals = MutableSharedFlow<VoiceSignal>(extraBufferCapacity = 64)
 
     private val googleSync = GoogleSyncManager(app.applicationContext)
     val googleAccount: StateFlow<GoogleAccountState> = googleSync.account
@@ -295,7 +294,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     kept.forEach { msgSeen.add(it.id) }
                 }
             },
-            onVoiceSignal = { sig -> voiceSignals.tryEmit(sig) },
             onMusicVolume = { vol -> _musicVolume.value = vol.coerceIn(0f, 1f) },
             onCrossfade = { mode, sec ->
                 _roomCrossfade.value = CrossfadeMode.coerce(mode) to CrossfadeMode.clampSeconds(sec)
@@ -686,26 +684,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setVoiceActive(active: Boolean, force: Boolean = false) {
         client?.setVoiceActive(active, force)
-    }
-
-    fun sendVoiceSignal(
-        targetClientId: String,
-        sessionId: String,
-        type: String,
-        sdp: String = "",
-        candidates: List<String> = emptyList(),
-    ) {
-        client?.sendVoiceSignal(
-            targetClientId = targetClientId,
-            sessionId = sessionId,
-            type = type,
-            sdp = sdp,
-            candidates = candidates,
-        )
-    }
-
-    fun clearVoiceSignals() {
-        client?.clearMyVoiceSignals()
     }
 
     private val lastSysAtByText = HashMap<String, Long>()
