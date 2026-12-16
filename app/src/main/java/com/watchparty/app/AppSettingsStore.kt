@@ -169,10 +169,10 @@ object AppSettingsStore {
     private val _autoDuckEnabled = MutableStateFlow(true)
     val autoDuckEnabledFlow: StateFlow<Boolean> = _autoDuckEnabled.asStateFlow()
 
-    private val _volumeNormalizationEnabled = MutableStateFlow(true)
+    private val _volumeNormalizationEnabled = MutableStateFlow(false)
     val volumeNormalizationEnabledFlow: StateFlow<Boolean> = _volumeNormalizationEnabled.asStateFlow()
 
-    private val _bluetoothMicEnabled = MutableStateFlow(true)
+    private val _bluetoothMicEnabled = MutableStateFlow(false)
     val bluetoothMicEnabledFlow: StateFlow<Boolean> = _bluetoothMicEnabled.asStateFlow()
 
     private val _crossfadeMode = MutableStateFlow(CrossfadeMode.AUTOMATIC)
@@ -213,8 +213,8 @@ object AppSettingsStore {
                             _voiceBoostEnabled.value = prefs[KEY_VOICE_BOOST_ENABLED] ?: true
                             _voiceGain.value = (prefs[KEY_VOICE_GAIN] ?: 1.35f).coerceIn(0.2f, 2.0f)
                             _autoDuckEnabled.value = prefs[KEY_AUTO_DUCK_ENABLED] ?: true
-                            _volumeNormalizationEnabled.value = prefs[KEY_VOLUME_NORMALIZATION_ENABLED] ?: true
-                            _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: true
+                            _volumeNormalizationEnabled.value = prefs[KEY_VOLUME_NORMALIZATION_ENABLED] ?: false
+                            _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: false
                             _crossfadeMode.value = CrossfadeMode.coerce(
                                 prefs[KEY_CROSSFADE_MODE] ?: CrossfadeMode.AUTOMATIC,
                             )

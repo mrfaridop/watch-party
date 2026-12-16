@@ -8,10 +8,10 @@ const GRADLE_RELEASE_UNIVERSAL = path.join(ROOT, 'app', 'build', 'outputs', 'apk
 const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.10';
-const BUILD_NUM = 111;
+const VERSION = '1.0.11';
+const BUILD_NUM = 112;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'India Voice Server Lock: Strictly routes voice through India Agora servers & shows live voice ping in Audio panel.';
+const RELEASE_NOTES = 'HD YouTube Audio Fix: Preserves stereo A2DP Bluetooth music, Live Broadcasting Agora profile, high-bitrate Opus/AAC priority, and cleaner default audio levels.';
 
 function pickExistingFile(...candidates) {
   for (const p of candidates) {

@@ -536,7 +536,10 @@ class VoiceCallManager(
                 mEventHandler = eventHandler
             }
             val engine = RtcEngine.create(config) ?: return@withContext false
-            engine.setChannelProfile(Constants.CHANNEL_PROFILE_COMMUNICATION)
+            // Use LIVE_BROADCASTING + GAME_STREAMING so Android keeps media/A2DP stereo audio
+            // quality intact instead of forcing VOICE_COMMUNICATION narrowband DSP onto YouTube music.
+            engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
+            engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
             engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD)
             engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
@@ -664,11 +667,9 @@ class VoiceCallManager(
     private fun updateMusicDuckState() {
         val factor = when {
             !voiceEnabled || voiceStatus != VoiceStatus.CONNECTED -> 1.0f
-            !autoDuckEnabled -> 1.0f
-            remoteSpeaking && voiceBoostEnabled -> 0.32f
-            remoteSpeaking -> 0.48f
-            voiceBoostEnabled -> 0.78f
-            else -> 0.88f
+            !autoDuckEnabled || !remoteSpeaking -> 1.0f
+            voiceBoostEnabled -> 0.48f
+            else -> 0.62f
         }
         onMusicDuckChanged(factor)
     }

@@ -983,9 +983,9 @@ object YoutubeResolver {
     /**
      * Verifies candidate URLs with a fast HTTP 200/206 probe using the EXACT
      * User-Agent and header profile ExoPlayer will use:
-     * 1) HLS (.m3u8) for true live ABR + seamless quality switching
-     * 2) DASH (.mpd) if provided
-     * 3) Adaptive MP4 pair (preferring 360p/480p probe so selected start quality works)
+     * 1) Adaptive MP4/Opus pair (preserves 160 kbps Opus / 128 kbps AAC + live audio switching)
+     * 2) HLS (.m3u8) for live streams or when adaptive progressive URLs are unavailable
+     * 3) DASH (.mpd) if provided
      * 4) Muxed progressive MP4
      */
     private fun verifyPlayableCandidate(raw: Streams): Streams? {
@@ -993,38 +993,7 @@ object YoutubeResolver {
         val web = raw.useWebHeaders
         val cookie = raw.cookieHeader
 
-        // 1. Prefer verified native HLS (.m3u8) manifest — verify down to an actual media segment
-        // so 403-gated HLS playlists fall through immediately to Adaptive MP4 instead of failing in ExoPlayer.
-        if (raw.hasHls()) {
-            if (probeHlsManifest(raw.hlsUrl!!, ua, web, cookie)) {
-                return raw.copy(
-                    muxedUrl = null,
-                    videoUrl = null,
-                    audioUrl = null,
-                    audioOptions = emptyList(),
-                    dashUrl = null,
-                    qualities = emptyList(),
-                    error = null,
-                )
-            }
-        }
-
-        // 2. Try verified DASH (.mpd) manifest if available.
-        if (raw.hasDash()) {
-            if (probeUrl(raw.dashUrl!!, ua, web, isManifest = true, cookieHeader = cookie)) {
-                return raw.copy(
-                    muxedUrl = null,
-                    videoUrl = null,
-                    audioUrl = null,
-                    audioOptions = emptyList(),
-                    hlsUrl = null,
-                    qualities = emptyList(),
-                    error = null,
-                )
-            }
-        }
-
-        // 3. Adaptive multi-quality tracks (144p..2160p) + multi-bitrate audio (Low..Highest).
+        // 1. Adaptive multi-quality tracks (144p..2160p) + high-bitrate audio (Opus 251 / AAC 140).
         val adaptiveQualities = raw.qualities.filter { !it.videoUrl.isNullOrBlank() }
         if (adaptiveQualities.isNotEmpty() && (!raw.audioUrl.isNullOrBlank() || !raw.fallbackAudioUrl.isNullOrBlank())) {
             val target = adaptiveQualities.firstOrNull { it.height == 360 }
@@ -1052,6 +1021,37 @@ object YoutubeResolver {
                         )
                     }
                 }
+            }
+        }
+
+        // 2. Fallback to verified native HLS (.m3u8) manifest (e.g. live streams) — verify down
+        // to an actual media segment so 403-gated playlists fall through immediately.
+        if (raw.hasHls()) {
+            if (probeHlsManifest(raw.hlsUrl!!, ua, web, cookie)) {
+                return raw.copy(
+                    muxedUrl = null,
+                    videoUrl = null,
+                    audioUrl = null,
+                    audioOptions = emptyList(),
+                    dashUrl = null,
+                    qualities = emptyList(),
+                    error = null,
+                )
+            }
+        }
+
+        // 3. Try verified DASH (.mpd) manifest if available.
+        if (raw.hasDash()) {
+            if (probeUrl(raw.dashUrl!!, ua, web, isManifest = true, cookieHeader = cookie)) {
+                return raw.copy(
+                    muxedUrl = null,
+                    videoUrl = null,
+                    audioUrl = null,
+                    audioOptions = emptyList(),
+                    hlsUrl = null,
+                    qualities = emptyList(),
+                    error = null,
+                )
             }
         }
 

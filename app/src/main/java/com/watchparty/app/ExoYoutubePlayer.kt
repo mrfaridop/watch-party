@@ -625,8 +625,8 @@ class ExoYoutubePlayer(context: Context) {
                 } catch (_: Throwable) {
                     -1L
                 }
-                if (estBps in 1L..250_000L) {
-                    opts.minByOrNull { kotlin.math.abs(it.bitrateKbps - 70) } ?: opts.first()
+                if (estBps in 1L..95_000L) {
+                    opts.minByOrNull { kotlin.math.abs(it.bitrateKbps - 128) } ?: opts.first()
                 } else {
                     opts.firstOrNull { it.url == streams.audioUrl } ?: opts.first()
                 }
@@ -1038,7 +1038,7 @@ class ExoYoutubePlayer(context: Context) {
             }
         }
         val clamped = AudioQualityPreset.coerce(preset)
-        if (clamped == AudioQualityPreset.AUTO || all.isEmpty()) {
+        if (all.isEmpty()) {
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .setMaxAudioBitrate(Int.MAX_VALUE)
@@ -1052,6 +1052,23 @@ class ExoYoutubePlayer(context: Context) {
 
         val pool = all.filter { it.supported }.ifEmpty { all }.sortedBy { it.bitrateBps }
         val chosen = when (clamped) {
+            AudioQualityPreset.AUTO -> {
+                val estBps = try {
+                    DefaultBandwidthMeter.getSingletonInstance(appCtx).bitrateEstimate
+                } catch (_: Throwable) {
+                    -1L
+                }
+                if (estBps in 1L..95_000L) {
+                    pool.minByOrNull { kotlin.math.abs(it.bitrateBps - 128_000) } ?: pool.last()
+                } else {
+                    pool.maxWithOrNull(
+                        compareBy<AudioTrackCandidate> { it.bitrateBps }
+                            .thenBy {
+                                if (YoutubeResolver.preferOpusHigh) it.codec == "Opus" else it.codec == "AAC"
+                            },
+                    ) ?: pool.last()
+                }
+            }
             AudioQualityPreset.LOW -> pool.first()
             AudioQualityPreset.MEDIUM -> {
                 val midPool = if (pool.size >= 3) pool.drop(1).dropLast(1) else pool
@@ -2279,12 +2296,12 @@ class ExoYoutubePlayer(context: Context) {
         }
         when {
             loudnessDb > 0.5f -> {
-                loudnessAttenuationGain = 10.0.pow(-loudnessDb.toDouble() / 20.0).toFloat().coerceIn(0.55f, 1.0f)
+                loudnessAttenuationGain = 10.0.pow(-loudnessDb.toDouble() / 20.0).toFloat().coerceIn(0.75f, 1.0f)
                 applyLoudnessEnhancerGainMb(0)
             }
-            loudnessDb < -1.5f -> {
+            loudnessDb < -3.5f -> {
                 loudnessAttenuationGain = 1.0f
-                val boostMb = (((-loudnessDb) - 1.0f) * 100f).toInt().coerceIn(0, 450)
+                val boostMb = (((-loudnessDb) - 3.0f) * 75f).toInt().coerceIn(0, 250)
                 applyLoudnessEnhancerGainMb(boostMb)
             }
             else -> {
