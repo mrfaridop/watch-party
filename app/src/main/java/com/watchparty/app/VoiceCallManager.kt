@@ -77,7 +77,7 @@ class VoiceCallManager(
         private set
     var remoteFriendWaiting by mutableStateOf(false)
         private set
-    var voiceBoostEnabled by mutableStateOf(true)
+    var voiceBoostEnabled by mutableStateOf(AppSettingsStore.getVoiceBoostEnabled(appCtx))
         private set
     var voiceGain by mutableStateOf(AppSettingsStore.getVoiceGain(appCtx))
         private set
@@ -118,6 +118,15 @@ class VoiceCallManager(
                 if (kotlin.math.abs(voiceGain - gain) > 0.01f) {
                     voiceGain = gain
                     applyRemoteVoiceGain()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceBoostEnabledFlow.collect { enabled ->
+                if (voiceBoostEnabled != enabled) {
+                    voiceBoostEnabled = enabled
+                    applyRemoteVoiceGain()
+                    updateMusicDuckState()
                 }
             }
         }
@@ -176,6 +185,7 @@ class VoiceCallManager(
         val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
         try {
             agoraEngine?.setEnableSpeakerphone(useSpeaker)
+            agoraEngine?.muteLocalAudioStream(selfMuted || pausedForExternalCall)
         } catch (_: Throwable) {
         }
         applyRemoteVoiceGain()
@@ -337,8 +347,7 @@ class VoiceCallManager(
                                 "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
                             }
                         }
-                        applyRemoteVoiceGain()
-                        updateMusicDuckState()
+                        refreshAudioRouting()
                     }
                 }
 
@@ -348,8 +357,7 @@ class VoiceCallManager(
                         remoteAgoraUid = uid
                         voiceStatus = VoiceStatus.CONNECTED
                         statusMessage = if (pausedForExternalCall) "Phone call · Mic paused" else formatConnectedStatus()
-                        applyRemoteVoiceGain()
-                        updateMusicDuckState()
+                        refreshAudioRouting()
                     }
                 }
 
@@ -443,6 +451,10 @@ class VoiceCallManager(
                                 statusMessage = "Reconnecting Agora HD…"
                             }
                             Constants.CONNECTION_STATE_CONNECTED -> {
+                                try {
+                                    agoraEngine?.muteLocalAudioStream(selfMuted || pausedForExternalCall)
+                                } catch (_: Throwable) {
+                                }
                                 if (remoteAgoraUid != 0) {
                                     voiceStatus = VoiceStatus.CONNECTED
                                     statusMessage = if (pausedForExternalCall) "Phone call · Mic paused" else formatConnectedStatus()
@@ -499,6 +511,17 @@ class VoiceCallManager(
             val rc = engine.joinChannel(bundle.token, bundle.channel, agoraLocalUid, mediaOpts)
             if (rc != 0) {
                 Log.w(TAG, "Agora joinChannel returned $rc")
+                try {
+                    RtcEngine.destroy()
+                } catch (_: Throwable) {
+                }
+                return@withContext false
+            }
+            if (!voiceEnabled || gen != agoraGeneration) {
+                try {
+                    engine.leaveChannel()
+                } catch (_: Throwable) {
+                }
                 try {
                     RtcEngine.destroy()
                 } catch (_: Throwable) {
@@ -588,7 +611,9 @@ class VoiceCallManager(
             val modeListener = AudioManager.OnModeChangedListener { mode ->
                 mainHandler.post {
                     if (!voiceEnabled) return@post
-                    val externalCall = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+                    // Only pause for active OS-level cellular calls (MODE_IN_CALL).
+                    // Never pause for MODE_RINGTONE or other apps' MODE_IN_COMMUNICATION.
+                    val externalCall = mode == AudioManager.MODE_IN_CALL
                     if (externalCall && !pausedForExternalCall) {
                         pausedForExternalCall = true
                         try {
@@ -598,7 +623,7 @@ class VoiceCallManager(
                         if (voiceStatus == VoiceStatus.CONNECTED) {
                             statusMessage = "Phone call · Mic paused"
                         }
-                    } else if (!externalCall && mode == AudioManager.MODE_NORMAL && pausedForExternalCall) {
+                    } else if (!externalCall && pausedForExternalCall) {
                         pausedForExternalCall = false
                         try {
                             agoraEngine?.muteLocalAudioStream(selfMuted)
@@ -652,8 +677,7 @@ class VoiceCallManager(
     }
 
     private fun isExternalPhoneCallActive(): Boolean = try {
-        val m = audioManager.mode
-        m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_RINGTONE
+        audioManager.mode == AudioManager.MODE_IN_CALL
     } catch (_: Throwable) {
         false
     }

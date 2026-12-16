@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "1.0.5"
+        versionCode = 107
+        versionName = "1.0.6"
         vectorDrawables { useSupportLibrary = true }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))

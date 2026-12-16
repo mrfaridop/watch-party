@@ -9,8 +9,8 @@ const GRADLE_RELEASE_V7A = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 're
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const V7A_APK_PATH = path.join(ROOT, '.build-outputs', 'app-armeabi-v7a-release.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.5';
-const BUILD_NUM = 106;
+const VERSION = '1.0.6';
+const BUILD_NUM = 107;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
 const RELEASE_NOTES = 'Slim Agora HD Voice Update: Pure Agora APAC/India voice engine (stereo Game Streaming mode), legacy WebRTC/TURN/signaling stack removed for a lighter & faster APK.';
 
