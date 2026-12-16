@@ -103,9 +103,6 @@ android {
         versionCode = 105
         versionName = "1.0.4"
         vectorDrawables { useSupportLibrary = true }
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))
         resValue("string", "wp_firebase_app_id", androidFirebaseAppId)
@@ -195,6 +192,15 @@ android {
                 "**/libagora_ai_noise_suppression_extension.so",
                 "**/libagora_ai_echo_cancellation_extension.so",
             )
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 }

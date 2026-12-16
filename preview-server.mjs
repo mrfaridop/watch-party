@@ -4,13 +4,26 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 const PORT = 3000;
+const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
+const GRADLE_RELEASE_V7A = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-armeabi-v7a-release.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
-const DEBUG_APK_PATH = path.join(ROOT, '.build-outputs', 'app-debug.apk');
+const V7A_APK_PATH = path.join(ROOT, '.build-outputs', 'app-armeabi-v7a-release.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
 const VERSION = '1.0.4';
 const BUILD_NUM = 105;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
 const RELEASE_NOTES = 'Agora HD Voice Update: Ultra-low-latency APAC/India Agora Voice SDK (Game Streaming stereo mode) with automatic WebRTC M150 fallback, unified Cloudflare Worker token server, Admin Test Agora diagnostics, and Audio Mixer voice engine toggle.';
+
+function pickExistingFile(...candidates) {
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).size > 0) return p;
+    } catch {
+      // try next
+    }
+  }
+  return candidates[candidates.length - 1];
+}
 
 function fileSizeBytes(filePath) {
   try {
@@ -35,6 +48,7 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
   const total = stat.size;
   const headers = {
     'Content-Type': contentType,
+    'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
     'Content-Disposition': `attachment; filename="${downloadName}"`,
@@ -98,19 +112,17 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
+  const activeReleaseApk = pickExistingFile(GRADLE_RELEASE_ARM64, APK_PATH);
+  const activeV7aApk = pickExistingFile(GRADLE_RELEASE_V7A, V7A_APK_PATH);
 
   if (urlPath === '/version.json') {
-    const rawProto = req.headers['x-forwarded-proto'];
-    const proto = (rawProto || (req.socket?.encrypted ? 'https' : 'http')).toString().split(',')[0].trim();
-    const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
-    const origin = host ? `${proto}://${host}` : 'https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app';
     const payload = JSON.stringify({
       versionCode: BUILD_NUM,
       versionName: VERSION,
       apkUrl: GITHUB_APK_URL,
       downloadPageUrl: GITHUB_APK_URL,
       releaseNotes: RELEASE_NOTES,
-      apkSizeBytes: fileSizeBytes(APK_PATH),
+      apkSizeBytes: fileSizeBytes(activeReleaseApk),
     });
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -129,19 +141,19 @@ const server = http.createServer((req, res) => {
     return sendFileWithRange(
       req,
       res,
-      APK_PATH,
+      activeReleaseApk,
       'application/vnd.android.package-archive',
       `WatchParty-v${VERSION}.apk`,
     );
   }
 
-  if (urlPath === '/app-debug.apk' || urlPath === '/WatchParty-debug.apk' || urlPath === `/WatchParty-debug-v${VERSION}.apk`) {
+  if (urlPath === '/WatchParty-v7a.apk' || urlPath === `/WatchParty-v7a-v${VERSION}.apk`) {
     return sendFileWithRange(
       req,
       res,
-      DEBUG_APK_PATH,
+      activeV7aApk,
       'application/vnd.android.package-archive',
-      `WatchParty-debug-v${VERSION}.apk`,
+      `WatchParty-32bit-v${VERSION}.apk`,
     );
   }
 
@@ -155,8 +167,8 @@ const server = http.createServer((req, res) => {
     );
   }
 
-  const apkSize = fileMb(APK_PATH);
-  const debugApkSize = fileMb(DEBUG_APK_PATH);
+  const apkSize = fileMb(activeReleaseApk);
+  const v7aApkSize = fileMb(activeV7aApk);
   const zipSize = fileMb(ZIP_PATH);
   const html = `<!doctype html>
 <html lang="en">
@@ -195,12 +207,12 @@ const server = http.createServer((req, res) => {
   <div class="card">
     <div class="badge">v${VERSION} (Build ${BUILD_NUM}) · Native Android APK</div>
     <h1>Watch Party</h1>
-    <p>Synced YouTube ExoPlayer, live 2-person voice chat, synced music volume slider, PiP &amp; background playback.</p>
-    <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (${apkSize} MB)</a>
-    <a class="btn secondary" href="/WatchParty-debug.apk" download="WatchParty-debug-v${VERSION}.apk">Download Debug APK (${debugApkSize} MB)</a>
+    <p>Agora HD Voice + WebRTC fallback, synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
+    <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (64-bit · ${apkSize} MB)</a>
+    <a class="btn secondary" href="/WatchParty-v7a.apk" download="WatchParty-32bit-v${VERSION}.apk">Download 32-bit APK (Old Phones · ${v7aApkSize} MB)</a>
     <a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>
     <button class="btn copy" id="copyBtn" type="button">Copy Direct APK Link</button>
-    <div class="note" id="copyNote">Direct download works on Android Chrome &amp; desktop.</div>
+    <div class="note" id="copyNote">Fast ~20 MB download · works on Android Chrome.</div>
   </div>
   <script>
     document.getElementById('copyBtn').addEventListener('click', async () => {
