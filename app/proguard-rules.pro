@@ -1,9 +1,9 @@
 # Keep stack trace & reflection metadata for Firebase Crashlytics / Coroutines / Compose
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 
-# AndroidX Credentials & Google ID (consumer rules already cover playservices provider)
--keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential { *; }
--keep class com.google.android.libraries.identity.googleid.GetGoogleIdOption { *; }
+# AndroidX Credentials & Google ID (keep GetSignInWithGoogleOption, GetGoogleIdOption, GoogleIdTokenCredential)
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class androidx.credentials.playservices.** { *; }
 -dontwarn androidx.credentials.**
 -dontwarn com.google.android.libraries.identity.googleid.**
 

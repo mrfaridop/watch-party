@@ -349,16 +349,26 @@ class GoogleSyncManager(private val appContext: Context) {
         val dbId = resStr(R.string.wp_firebase_db_id)
         val storageBucket = resStr(R.string.wp_firebase_storage_bucket)
         val senderId = resStr(R.string.wp_firebase_sender_id)
-        webClientId = resStr(R.string.wp_google_web_client_id)
+        val resWebClientId = resStr(R.string.wp_google_web_client_id)
+        webClientId = if (resWebClientId.isNotBlank()) {
+            resWebClientId
+        } else {
+            val defaultId = appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
+            if (defaultId != 0) resStr(defaultId) else ""
+        }
 
-        if (projectId.isBlank() || appId.isBlank() || apiKey.isBlank() || webClientId.isBlank()) {
+        val existingApp = FirebaseApp.getApps(appContext).firstOrNull()
+        if ((projectId.isBlank() || appId.isBlank() || apiKey.isBlank()) && existingApp == null) {
+            _account.value = GoogleAccountState(configured = false)
+            return
+        }
+        if (webClientId.isBlank()) {
             _account.value = GoogleAccountState(configured = false)
             return
         }
 
         try {
-            val existing = FirebaseApp.getApps(appContext).firstOrNull()
-            val firebaseApp = existing ?: run {
+            val firebaseApp = existingApp ?: run {
                 val builder = FirebaseOptions.Builder()
                     .setProjectId(projectId)
                     .setApplicationId(appId)
@@ -380,6 +390,12 @@ class GoogleSyncManager(private val appContext: Context) {
             _account.value = GoogleAccountState(configured = true)
 
             testConnection()
+
+            firebaseAuth.pendingAuthResult?.addOnSuccessListener { result ->
+                if (result?.user != null) {
+                    onAuthChanged(result.user)
+                }
+            }
 
             val listener = FirebaseAuth.AuthStateListener { fa ->
                 onAuthChanged(fa.currentUser)
@@ -706,8 +722,12 @@ class GoogleSyncManager(private val appContext: Context) {
                     firebaseAuth.signInWithCredential(cred).await()
                 } catch (cancel: GetCredentialCancellationException) {
                     throw cancel
-                } catch (credErr: GetCredentialException) {
-                    Log.w(TAG, "CredentialManager failed (${credErr.type}: ${credErr.message}), falling back to browser OAuth")
+                } catch (credErr: Throwable) {
+                    val msg = credErr.message.orEmpty()
+                    if (msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true)) {
+                        throw credErr
+                    }
+                    Log.w(TAG, "CredentialManager failed (${credErr.javaClass.simpleName}: $msg), falling back to browser OAuth")
                     signInViaFirebaseOAuthProvider(activity, firebaseAuth)
                 }
 

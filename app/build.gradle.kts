@@ -22,7 +22,32 @@ val firebaseConfig: Map<String, Any?> = run {
         @Suppress("UNCHECKED_CAST")
         (JsonSlurper().parse(f) as? Map<String, Any?>) ?: emptyMap()
     } else {
-        emptyMap()
+        val gs = file("google-services.json")
+        if (gs.exists()) {
+            @Suppress("UNCHECKED_CAST")
+            val parsed = (JsonSlurper().parse(gs) as? Map<String, Any?>) ?: emptyMap()
+            @Suppress("UNCHECKED_CAST")
+            val projInfo = (parsed["project_info"] as? Map<String, Any?>) ?: emptyMap()
+            @Suppress("UNCHECKED_CAST")
+            val clients = (parsed["client"] as? List<Map<String, Any?>>) ?: emptyList()
+            val firstClient = clients.firstOrNull() ?: emptyMap()
+            @Suppress("UNCHECKED_CAST")
+            val apiKeys = (firstClient["api_key"] as? List<Map<String, Any?>>) ?: emptyList()
+            @Suppress("UNCHECKED_CAST")
+            val oauthClients = (firstClient["oauth_client"] as? List<Map<String, Any?>>) ?: emptyList()
+            val webClient = oauthClients.firstOrNull { (it["client_type"] as? Number)?.toInt() == 3 }
+                ?: oauthClients.firstOrNull()
+            mapOf(
+                "projectId" to (projInfo["project_id"] as? String).orEmpty(),
+                "storageBucket" to (projInfo["storage_bucket"] as? String).orEmpty(),
+                "messagingSenderId" to (projInfo["project_number"] as? String).orEmpty(),
+                "apiKey" to (apiKeys.firstOrNull()?.get("current_key") as? String).orEmpty(),
+                "oAuthClientId" to (webClient?.get("client_id") as? String).orEmpty(),
+                "firestoreDatabaseId" to "ai-studio-watchparty-722e2b2b-ae77-4686-af69-d4ad5a57caeb",
+            )
+        } else {
+            emptyMap()
+        }
     }
 }
 

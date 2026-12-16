@@ -124,12 +124,16 @@ jobs:
         if: steps.meta.outputs.use_prebuilt != 'true'
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Ensure unified project signing keystore
+      - name: Ensure unified signing keystore & Firebase config
         if: steps.meta.outputs.use_prebuilt != 'true'
         run: |
           rm -f keystore.properties release.keystore
           if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f firebase-applet-config.json ] && [ ! -f app/google-services.json ]; then
+            echo "ERROR: Neither firebase-applet-config.json nor app/google-services.json found; Google Sign-In requires one of them." >&2
+            exit 1
           fi
           echo "Using unified Watch Party keystore (alias: androiddebugkey, SHA-1: 46:27:C7:BD:FC:35:BC:1C:93:14:99:66:A3:16:B0:F3:FC:36:0D:4A)."
 
