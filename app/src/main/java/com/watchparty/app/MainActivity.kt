@@ -14,9 +14,12 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.watchparty.app.core.security.AppLockManager
+import com.watchparty.app.feature.home.AppLockOverlayScreen
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -46,7 +49,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     companion object {
         private const val ACTION_PIP_CONTROL = "com.watchparty.app.action.PIP_CONTROL"
@@ -59,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private val pipModeFlow = MutableStateFlow(false)
     private val isForegroundFlow = MutableStateFlow(false)
     private val pendingInviteJoinFlow = MutableStateFlow<IncomingRoomInvite?>(null)
+    private val appLockErrorFlow = MutableStateFlow<String?>(null)
+    private var coldLockChecked = false
 
     @Volatile
     private var activeRoomController: RoomPlaybackController? = null
@@ -112,6 +117,13 @@ class MainActivity : ComponentActivity() {
         val notifId = intent.getIntExtra(RoomInviteNotifier.EXTRA_NOTIF_ID, 0)
         if (notifId > 0) RoomInviteNotifier.cancelNotificationById(this, notifId)
         if (roomCode.length == 12) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                try {
+                    setShowWhenLocked(true)
+                    setTurnScreenOn(true)
+                } catch (_: Throwable) {
+                }
+            }
             RoomInviteNotifier.cancelNotification(this, roomCode)
             pendingInviteJoinFlow.value = IncomingRoomInvite(
                 inviteId = inviteId,
@@ -133,10 +145,16 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isForegroundFlow.value = true
+        AppLockManager.onAppResumed(
+            context = this,
+            enabled = AppSettingsStore.appLockEnabledFlow.value,
+            timeoutSec = AppSettingsStore.appLockTimeoutSecFlow.value,
+        )
     }
 
     override fun onPause() {
         isForegroundFlow.value = false
+        AppLockManager.onAppBackgrounded()
         super.onPause()
     }
 
@@ -271,14 +289,29 @@ class MainActivity : ComponentActivity() {
 
     private fun ensureNotificationPermissionIfNeeded() {
         if (askedNotifPerm || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        askedNotifPerm = true
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
         ) {
-            try {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } catch (_: Throwable) {
-            }
+            askedNotifPerm = true
+            return
+        }
+        // Never compete with the room's in-flight microphone / Bluetooth permission dialog.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        askedNotifPerm = true
+        try {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (_: Throwable) {
+            askedNotifPerm = false
         }
     }
 
@@ -306,6 +339,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         activeRoomController = null
+        VoiceForegroundService.onToggleMuteFromNotification = null
         super.onDestroy()
     }
 
@@ -326,6 +360,11 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableHighRefreshRateIfSupported()
         RoomInviteNotifier.ensureChannel(this)
+        VoiceForegroundService.onToggleMuteFromNotification = {
+            activeRoomController?.voiceManager?.let { vmVoice ->
+                if (vmVoice.voiceEnabled) vmVoice.toggleMute()
+            }
+        }
         handleInviteIntent(intent)
 
         setContent {
@@ -341,6 +380,34 @@ class MainActivity : ComponentActivity() {
             val pendingInviteJoin by pendingInviteJoinFlow.collectAsState()
             val inPipMode by pipModeFlow.collectAsState()
             val settingsLoaded by vm.settingsLoadedFlow.collectAsState()
+            val themeMode by vm.themeModeFlow.collectAsState()
+            val appLockEnabled by vm.appLockEnabledFlow.collectAsState()
+            val appLockLocked by AppLockManager.lockedFlow.collectAsState()
+            val appLockError by appLockErrorFlow.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = when (themeMode) {
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+                else -> systemDark
+            }
+
+            LaunchedEffect(settingsLoaded, appLockEnabled) {
+                if (settingsLoaded && !coldLockChecked) {
+                    coldLockChecked = true
+                    AppLockManager.markLockedIfEnabled(this@MainActivity, appLockEnabled)
+                }
+            }
+
+            fun triggerAppUnlock() {
+                appLockErrorFlow.value = null
+                AppLockManager.authenticate(this@MainActivity) { ok, err ->
+                    if (!ok) appLockErrorFlow.value = err
+                }
+            }
+
+            LaunchedEffect(appLockLocked) {
+                if (appLockLocked) triggerAppUnlock()
+            }
 
             val remoteSettings = adminControlState.remoteSettings
             val isAnyAdmin = updateState.isAdmin || adminControlState.isAdmin
@@ -455,8 +522,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            WatchPartyTheme(darkTheme = true) {
+            WatchPartyTheme(darkTheme = resolvedDark) {
                 when {
+                    appLockLocked -> {
+                        AppLockOverlayScreen(
+                            errorMessage = appLockError,
+                            onUnlockClick = { triggerAppUnlock() },
+                        )
+                    }
+
                     isBlockedUser -> {
                         val info = adminControlState.myBlockInfo!!
                         AccountBlockedScreen(
@@ -571,7 +645,7 @@ class MainActivity : ComponentActivity() {
                             if (!inPipMode && screen !is Screen.Admin) {
                                 IncomingInviteBanner(
                                     invite = incomingInvite,
-                                    darkTheme = true,
+                                    darkTheme = resolvedDark,
                                     onJoin = { invite -> vm.acceptIncomingInvite(invite) },
                                     onCancel = { invite -> vm.declineIncomingInvite(invite) },
                                     modifier = Modifier.align(Alignment.TopCenter),

@@ -142,6 +142,13 @@ object AppSettingsStore {
     private val KEY_LAST_CHECKIN_MS = longPreferencesKey("device_last_checkin_ms")
     private val KEY_LAST_CHECKIN_SIG = stringPreferencesKey("device_last_checkin_sig")
     private val KEY_DISMISSED_BROADCAST_ID = stringPreferencesKey("dismissed_broadcast_id")
+    private val KEY_THEME_MODE = intPreferencesKey("theme_mode")
+    private val KEY_CHAT_WALLPAPER_ID = intPreferencesKey("chat_wallpaper_id")
+    private val KEY_APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+    private val KEY_APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_sec")
+    private val KEY_READ_RECEIPTS_ENABLED = booleanPreferencesKey("read_receipts_enabled")
+    private val KEY_TYPING_INDICATORS_ENABLED = booleanPreferencesKey("typing_indicators_enabled")
+    private val KEY_INVITE_RINGTONE_ENABLED = booleanPreferencesKey("invite_ringtone_enabled")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -184,6 +191,27 @@ object AppSettingsStore {
     private val _dismissedBroadcastId = MutableStateFlow("")
     val dismissedBroadcastIdFlow: StateFlow<String> = _dismissedBroadcastId.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(ThemeMode.DARK)
+    val themeModeFlow: StateFlow<Int> = _themeMode.asStateFlow()
+
+    private val _chatWallpaperId = MutableStateFlow(0)
+    val chatWallpaperIdFlow: StateFlow<Int> = _chatWallpaperId.asStateFlow()
+
+    private val _appLockEnabled = MutableStateFlow(false)
+    val appLockEnabledFlow: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
+
+    private val _appLockTimeoutSec = MutableStateFlow(60)
+    val appLockTimeoutSecFlow: StateFlow<Int> = _appLockTimeoutSec.asStateFlow()
+
+    private val _readReceiptsEnabled = MutableStateFlow(true)
+    val readReceiptsEnabledFlow: StateFlow<Boolean> = _readReceiptsEnabled.asStateFlow()
+
+    private val _typingIndicatorsEnabled = MutableStateFlow(true)
+    val typingIndicatorsEnabledFlow: StateFlow<Boolean> = _typingIndicatorsEnabled.asStateFlow()
+
+    private val _inviteRingtoneEnabled = MutableStateFlow(true)
+    val inviteRingtoneEnabledFlow: StateFlow<Boolean> = _inviteRingtoneEnabled.asStateFlow()
+
     private val _loaded = MutableStateFlow(false)
     val loadedFlow: StateFlow<Boolean> = _loaded.asStateFlow()
 
@@ -222,6 +250,13 @@ object AppSettingsStore {
                                 prefs[KEY_CROSSFADE_SECONDS] ?: 6,
                             )
                             _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
+                            _themeMode.value = ThemeMode.coerce(prefs[KEY_THEME_MODE] ?: ThemeMode.DARK)
+                            _chatWallpaperId.value = (prefs[KEY_CHAT_WALLPAPER_ID] ?: 0).coerceIn(0, 5)
+                            _appLockEnabled.value = prefs[KEY_APP_LOCK_ENABLED] ?: false
+                            _appLockTimeoutSec.value = (prefs[KEY_APP_LOCK_TIMEOUT_SEC] ?: 60).coerceIn(0, 300)
+                            _readReceiptsEnabled.value = prefs[KEY_READ_RECEIPTS_ENABLED] ?: true
+                            _typingIndicatorsEnabled.value = prefs[KEY_TYPING_INDICATORS_ENABLED] ?: true
+                            _inviteRingtoneEnabled.value = prefs[KEY_INVITE_RINGTONE_ENABLED] ?: true
                             if (!initialLoaded.isCompleted) initialLoaded.complete(Unit)
                             _loaded.value = true
                         }
@@ -492,6 +527,93 @@ object AppSettingsStore {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_DISMISSED_BROADCAST_ID] = broadcastId
                 }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setThemeMode(context: Context, mode: Int) {
+        init(context)
+        val clamped = ThemeMode.coerce(mode)
+        _themeMode.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_THEME_MODE] = clamped }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setChatWallpaperId(context: Context, wallpaperId: Int) {
+        init(context)
+        val clamped = wallpaperId.coerceIn(0, 5)
+        _chatWallpaperId.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_CHAT_WALLPAPER_ID] = clamped }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setAppLockEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _appLockEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_APP_LOCK_ENABLED] = enabled }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setAppLockTimeoutSec(context: Context, seconds: Int) {
+        init(context)
+        val clamped = seconds.coerceIn(0, 300)
+        _appLockTimeoutSec.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_APP_LOCK_TIMEOUT_SEC] = clamped }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setReadReceiptsEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _readReceiptsEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_READ_RECEIPTS_ENABLED] = enabled }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setTypingIndicatorsEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _typingIndicatorsEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_TYPING_INDICATORS_ENABLED] = enabled }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setInviteRingtoneEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _inviteRingtoneEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_INVITE_RINGTONE_ENABLED] = enabled }
             } catch (_: Throwable) {
             }
         }

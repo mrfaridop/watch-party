@@ -1,12 +1,14 @@
 package com.watchparty.app
 
 import android.Manifest
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -75,6 +77,21 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import com.watchparty.app.core.chat.ChatProtocol
+import com.watchparty.app.core.chat.ChatWallpaper
+import com.watchparty.app.core.voice.VoiceNoteEngine
+import com.watchparty.app.feature.chat.ChatWallpaperBackdrop
+import com.watchparty.app.feature.chat.EditMessageDialog
+import com.watchparty.app.feature.chat.MessageActionSheet
+import com.watchparty.app.feature.chat.MessageReactionsRow
+import com.watchparty.app.feature.chat.MessageTickIcon
+import com.watchparty.app.feature.chat.RoomInfoAndMediaSheet
+import com.watchparty.app.feature.chat.RoomSearchBar
+import com.watchparty.app.feature.chat.VoiceNoteBubble
+import com.watchparty.app.feature.chat.VoiceNoteMicIcon
+import com.watchparty.app.feature.chat.VoiceRecordBar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -109,6 +126,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.launch
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -177,7 +195,15 @@ fun RoomScreen(
     val videoTitles by vm.videoTitles.collectAsState()
     val spotifyVideoIds by vm.spotifyVideoIds.collectAsState()
     val relatedVideos by vm.relatedVideos.collectAsState()
+    val peerTypingName by vm.peerTypingName.collectAsState()
+    val roomMetaMap by vm.roomMetaMap.collectAsState()
+    val starredMessages by vm.starredMessages.collectAsState()
+    val globalWallpaperId by vm.chatWallpaperIdFlow.collectAsState()
     val isSpotifyTrack = currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
+    val roomMeta = roomMetaMap[controller.roomCode]
+    val effectiveWallpaperId = roomMeta?.wallpaperId?.takeIf { it >= 0 } ?: globalWallpaperId
+    val chatWallpaper = remember(effectiveWallpaperId) { ChatWallpaper.fromId(effectiveWallpaperId) }
+    val friendEmailForRoom = remember(controller.roomCode, roomMeta) { roomMeta?.friendEmail.orEmpty() }
 
     LaunchedEffect(currentVideoId) {
         vm.prefetchRelatedVideos(currentVideoId)
@@ -206,8 +232,27 @@ fun RoomScreen(
     var showAudioMixerSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAddSongSheet by remember { mutableStateOf(false) }
+    var showRoomInfoSheet by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedActionMsg by remember { mutableStateOf<ChatMsg?>(null) }
+    var editingMsg by remember { mutableStateOf<ChatMsg?>(null) }
+    var replyingTo by remember { mutableStateOf<ChatMsg?>(null) }
     var chatInput by remember { mutableStateOf("") }
     var micPermError by remember { mutableStateOf("") }
+    var micPermPermanentlyDenied by remember { mutableStateOf(false) }
+    var micPermRequested by remember { mutableStateOf(false) }
+
+    val voiceNoteEngine = remember(context) { VoiceNoteEngine(context) }
+    DisposableEffect(voiceNoteEngine) {
+        onDispose { voiceNoteEngine.release() }
+    }
+    val vnRecording by voiceNoteEngine.recording.collectAsState()
+    val vnElapsedSec by voiceNoteEngine.recordingElapsedSec.collectAsState()
+    val vnLiveAmp by voiceNoteEngine.liveAmplitude.collectAsState()
+    val vnPlayingPath by voiceNoteEngine.playingPath.collectAsState()
+    val vnPlayProgress by voiceNoteEngine.playbackProgress.collectAsState()
+    val vnPlaySpeed by voiceNoteEngine.playbackSpeed.collectAsState()
 
     val rawPalette = controller.ambientPalette
     val animAccent by animateColorAsState(rawPalette.accent, tween(450), label = "ambientAccent")
@@ -280,15 +325,31 @@ fun RoomScreen(
 
     val voiceManager = controller.voiceManager
     fun requiredVoicePermissions(): Array<String> {
-        val perms = ArrayList<String>(3)
+        val perms = ArrayList<String>(2)
         perms.add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
         return perms.toTypedArray()
+    }
+
+    fun openMicAppSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun canStillAskMicPermission(): Boolean {
+        val activity = context.findActivity() ?: return true
+        return ActivityCompat.shouldShowRequestPermissionRationale(
+            activity,
+            Manifest.permission.RECORD_AUDIO,
+        )
     }
 
     val voicePermLauncher = rememberLauncherForActivityResult(
@@ -299,13 +360,20 @@ fun RoomScreen(
             PackageManager.PERMISSION_GRANTED
         if (micGranted) {
             micPermError = ""
+            micPermPermanentlyDenied = false
             if (voiceManager.voiceEnabled) {
                 voiceManager.refreshAudioRouting()
             } else {
                 voiceManager.setVoiceCallEnabled(true)
             }
         } else {
-            micPermError = "Allow Microphone & Bluetooth audio permissions for clear voice"
+            val blocked = micPermRequested && !canStillAskMicPermission()
+            micPermPermanentlyDenied = blocked
+            micPermError = if (blocked) {
+                "Microphone blocked · Enable it in App Settings"
+            } else {
+                "Allow Microphone & Bluetooth audio permissions for clear voice"
+            }
         }
     }
 
@@ -327,11 +395,17 @@ fun RoomScreen(
             return
         }
         if (micGranted) {
+            micPermPermanentlyDenied = false
             voiceManager.setVoiceCallEnabled(true)
             if (missingVoicePerms.isNotEmpty()) {
                 voicePermLauncher.launch(missingVoicePerms.toTypedArray())
             }
+        } else if (micPermRequested && !canStillAskMicPermission()) {
+            // Android stopped showing the permission dialog after repeated denials.
+            micPermPermanentlyDenied = true
+            micPermError = "Microphone blocked · Enable it in App Settings"
         } else {
+            micPermRequested = true
             voicePermLauncher.launch(missingVoicePerms.toTypedArray())
         }
     }
@@ -364,7 +438,17 @@ fun RoomScreen(
             onDispose { }
         } else {
             val obs = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    vm.refresh()
+                    if (micPermError.isNotBlank() &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        micPermError = ""
+                        micPermPermanentlyDenied = false
+                        if (!voiceManager.voiceEnabled) ensureVoiceStarted()
+                    }
+                }
             }
             owner.lifecycle.addObserver(obs)
             onDispose { owner.lifecycle.removeObserver(obs) }
@@ -376,9 +460,15 @@ fun RoomScreen(
 
     val lastMessageId = messages.lastOrNull()?.id
     LaunchedEffect(lastMessageId, controller.tab, controller.isFullscreen, inPipMode, imeVisible) {
-        if (!inPipMode && !controller.isFullscreen && controller.tab == 1 && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+        if (!inPipMode && !controller.isFullscreen && controller.tab == 1) {
+            vm.markRoomChatRead()
+            if (messages.isNotEmpty() && searchQuery.isBlank()) {
+                listState.animateScrollToItem(messages.size - 1)
+            }
         }
+    }
+    LaunchedEffect(controller.unreadChatCount, controller.roomCode) {
+        vm.updateRoomUnreadCount(controller.roomCode, controller.unreadChatCount)
     }
 
     fun playRecommendedVideo(video: YoutubeResolver.RelatedVideo, isAutoplay: Boolean) {
@@ -528,7 +618,9 @@ fun RoomScreen(
             connected = connected,
             connection = connection,
             peerCount = peers.size,
+            typingName = peerTypingName,
             voiceStatus = voiceManager.voiceStatus,
+            voiceMuted = voiceManager.selfMuted,
             remoteSpeaking = voiceManager.remoteSpeaking,
             microSyncActive = controller.microSyncActive,
             mixerHighlight = voiceManager.voiceEnabled || controller.crossfadeMode != CrossfadeMode.OFF,
@@ -537,10 +629,37 @@ fun RoomScreen(
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
             canClearChat = messages.isNotEmpty(),
             onBack = { handleMinimizeOrLeave() },
+            onHeaderClick = { showRoomInfoSheet = true },
+            onToggleSearch = {
+                showSearchBar = !showSearchBar
+                if (!showSearchBar) searchQuery = ""
+            },
             onRetryConnect = { vm.retryConnection() },
             onOpenMixer = { showAudioMixerSheet = true },
             onEnterPip = { onEnterPip() },
             onClearChat = { showClearChatDialog = true },
+        )
+
+        val filteredChatMessages = remember(messages, searchQuery) {
+            val q = searchQuery.trim().lowercase(Locale.US)
+            if (q.isBlank()) messages
+            else messages.filter {
+                !it.deleted && (
+                    it.text.lowercase(Locale.US).contains(q) ||
+                        it.name.lowercase(Locale.US).contains(q)
+                    )
+            }
+        }
+        RoomSearchBar(
+            visible = showSearchBar && controller.tab == 1,
+            query = searchQuery,
+            matchCount = filteredChatMessages.size,
+            accentColor = livePalette.accent,
+            onQueryChange = { searchQuery = it.take(80) },
+            onClose = {
+                showSearchBar = false
+                searchQuery = ""
+            },
         )
 
         if (!imeVisible || controller.tab == 0) {
@@ -758,13 +877,18 @@ fun RoomScreen(
                     }
                 }
 
-                var replyingTo by remember { mutableStateOf<ChatMsg?>(null) }
-
                 RoomChatSection(
-                    messages = messages,
+                    messages = filteredChatMessages,
                     listState = listState,
                     chatInput = chatInput,
                     replyingTo = replyingTo,
+                    wallpaper = chatWallpaper,
+                    vnRecording = vnRecording,
+                    vnElapsedSec = vnElapsedSec,
+                    vnLiveAmp = vnLiveAmp,
+                    vnPlayingPath = vnPlayingPath,
+                    vnPlayProgress = vnPlayProgress,
+                    vnPlaySpeed = vnPlaySpeed,
                     palette = livePalette,
                     voiceEnabled = voiceManager.voiceEnabled,
                     voiceStatus = voiceManager.voiceStatus,
@@ -774,19 +898,48 @@ fun RoomScreen(
                     remoteVoiceName = voiceManager.remoteVoiceName,
                     voiceStatusText = voiceManager.statusMessage,
                     micPermissionError = micPermError,
+                    micPermissionBlocked = micPermPermanentlyDenied,
                     onDismissMicError = {
                         micPermError = ""
+                        micPermPermanentlyDenied = false
                         voiceManager.clearError()
                     },
-                    onRequestMicPermission = { ensureVoiceStarted() },
+                    onRequestMicPermission = {
+                        if (micPermPermanentlyDenied) openMicAppSettings() else ensureVoiceStarted()
+                    },
                     onMicButtonClick = { onMicButtonClick() },
                     onOpenAddSong = { showAddSongSheet = true },
                     onOpenMixer = { showAudioMixerSheet = true },
                     onToggleVoiceMute = { voiceManager.toggleMute() },
                     onRetryVoice = { ensureVoiceStarted() },
                     onReplyToMessage = { replyingTo = it },
+                    onLongPressMessage = { selectedActionMsg = it },
+                    onToggleReaction = { msgId, emoji -> vm.sendReactionOnMessage(msgId, emoji) },
+                    onToggleVoiceNotePlay = { path -> voiceNoteEngine.togglePlayback(path) },
+                    onCycleVoiceNoteSpeed = { voiceNoteEngine.cycleSpeed() },
+                    onStartVoiceNoteRecord = {
+                        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (!micOk) {
+                            ensureVoiceStarted()
+                        } else if (!voiceNoteEngine.startRecording()) {
+                            Toast.makeText(context, "Unable to record voice note right now", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCancelVoiceNoteRecord = { voiceNoteEngine.stopRecording(save = false) },
+                    onSendVoiceNoteRecord = {
+                        val rec = voiceNoteEngine.stopRecording(save = true)
+                        if (rec != null) {
+                            vm.sendVoiceNote(rec.durationSec, rec.filePath)
+                        } else {
+                            Toast.makeText(context, "Hold a little longer to record", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onClearReply = { replyingTo = null },
-                    onChatInputChange = { chatInput = it },
+                    onChatInputChange = {
+                        chatInput = it
+                        vm.sendTypingState(it.isNotBlank())
+                    },
                     onSendChat = {
                         val text = chatInput.trim()
                         if (text.isNotBlank()) {
@@ -951,6 +1104,78 @@ fun RoomScreen(
             },
         )
     }
+
+    val actionTarget = selectedActionMsg
+    if (actionTarget != null) {
+        val parsedAction = remember(actionTarget.id, actionTarget.text) { parseQuotedChatMessage(actionTarget.text) }
+        MessageActionSheet(
+            msg = actionTarget,
+            accentColor = livePalette.accent,
+            onReact = { emoji -> vm.sendReactionOnMessage(actionTarget.id, emoji) },
+            onReply = {
+                replyingTo = actionTarget
+                controller.tab = 1
+            },
+            onCopy = {
+                try {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Message", parsedAction.body))
+                    Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {
+                }
+            },
+            onToggleStar = { vm.toggleStarMessage(actionTarget.id) },
+            onEdit = { editingMsg = actionTarget },
+            onDelete = { vm.deleteChatMessage(actionTarget.id) },
+            onDismiss = { selectedActionMsg = null },
+        )
+    }
+
+    val editTarget = editingMsg
+    if (editTarget != null) {
+        EditMessageDialog(
+            initialText = parseQuotedChatMessage(editTarget.text).body,
+            onConfirm = { newText ->
+                vm.editChatMessage(editTarget.id, newText)
+                editingMsg = null
+            },
+            onDismiss = { editingMsg = null },
+        )
+    }
+
+    if (showRoomInfoSheet) {
+        val infoTitle = peers.firstOrNull { it.id != vm.clientId }?.name?.takeIf { it.isNotBlank() } ?: roomTitle.ifBlank { "Watch Party" }
+        RoomInfoAndMediaSheet(
+            roomTitle = infoTitle,
+            roomCode = controller.roomCode,
+            peerCount = peers.size,
+            messages = messages,
+            starredMessages = starredMessages,
+            isMuted = roomMeta?.muted == true,
+            wallpaperId = effectiveWallpaperId,
+            accentColor = livePalette.accent,
+            onCopyRoomCode = {
+                try {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Room Code", controller.roomCode))
+                    Toast.makeText(context, "Room code copied", Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {
+                }
+            },
+            onToggleMute = {
+                vm.toggleMuteRoom(controller.roomCode, !(roomMeta?.muted == true), infoTitle, friendEmailForRoom)
+            },
+            onSelectWallpaper = { wpId ->
+                vm.setRoomWallpaper(controller.roomCode, wpId, infoTitle, friendEmailForRoom)
+            },
+            onPlayLink = { link ->
+                playPastedLink(link)
+                controller.tab = 1
+            },
+            onClearChat = { showClearChatDialog = true },
+            onDismiss = { showRoomInfoSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -959,7 +1184,9 @@ private fun RoomHeader(
     connected: Boolean,
     connection: String,
     peerCount: Int,
+    typingName: String = "",
     voiceStatus: VoiceStatus,
+    voiceMuted: Boolean,
     remoteSpeaking: Boolean,
     microSyncActive: Boolean,
     mixerHighlight: Boolean,
@@ -968,6 +1195,8 @@ private fun RoomHeader(
     canPip: Boolean,
     canClearChat: Boolean,
     onBack: () -> Unit,
+    onHeaderClick: () -> Unit = {},
+    onToggleSearch: () -> Unit = {},
     onRetryConnect: () -> Unit,
     onOpenMixer: () -> Unit,
     onEnterPip: () -> Unit,
@@ -1013,7 +1242,13 @@ private fun RoomHeader(
             }
         }
         Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onHeaderClick)
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+        ) {
             Text(
                 text = title,
                 color = Wa.DarkText,
@@ -1028,6 +1263,7 @@ private fun RoomHeader(
                 Spacer(Modifier.width(4.dp))
                 val friendHere = connected && peerCount > 1
                 val voiceTag = when {
+                    voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> " · Mic Muted"
                     voiceStatus == VoiceStatus.CONNECTED && remoteSpeaking -> " · Speaking"
                     voiceStatus == VoiceStatus.CONNECTED -> " · Voice Live"
                     voiceStatus == VoiceStatus.CONNECTING -> " · Connecting…"
@@ -1037,11 +1273,14 @@ private fun RoomHeader(
                 val syncTag = if (microSyncActive && connected) " · Syncing" else ""
                 Text(
                     text = when {
+                        typingName.isNotBlank() -> "$typingName is typing…"
                         friendHere -> "$peerCount in party$voiceTag$syncTag"
                         connected -> "Waiting for friend…$voiceTag"
                         else -> connection
                     },
                     color = when {
+                        typingName.isNotBlank() -> Wa.Green
+                        voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> Wa.Amber
                         remoteSpeaking || microSyncActive -> palette.accent
                         voiceStatus == VoiceStatus.CONNECTED -> Wa.Green
                         friendHere -> Wa.Green
@@ -1054,6 +1293,9 @@ private fun RoomHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        IconButton(onClick = onToggleSearch, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Filled.Search, contentDescription = "Search chat", tint = Wa.DarkMuted, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.width(6.dp))
         if (showRetry) {
@@ -1658,6 +1900,13 @@ private fun RoomChatSection(
     listState: LazyListState,
     chatInput: String,
     replyingTo: ChatMsg?,
+    wallpaper: ChatWallpaper,
+    vnRecording: Boolean,
+    vnElapsedSec: Int,
+    vnLiveAmp: Float,
+    vnPlayingPath: String?,
+    vnPlayProgress: Float,
+    vnPlaySpeed: Float,
     palette: AmbientPalette,
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
@@ -1667,6 +1916,7 @@ private fun RoomChatSection(
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
+    micPermissionBlocked: Boolean,
     onDismissMicError: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onMicButtonClick: () -> Unit,
@@ -1675,6 +1925,13 @@ private fun RoomChatSection(
     onToggleVoiceMute: () -> Unit,
     onRetryVoice: () -> Unit,
     onReplyToMessage: (ChatMsg) -> Unit,
+    onLongPressMessage: (ChatMsg) -> Unit,
+    onToggleReaction: (String, String) -> Unit,
+    onToggleVoiceNotePlay: (String) -> Unit,
+    onCycleVoiceNoteSpeed: () -> Unit,
+    onStartVoiceNoteRecord: () -> Unit,
+    onCancelVoiceNoteRecord: () -> Unit,
+    onSendVoiceNoteRecord: () -> Unit,
     onClearReply: () -> Unit,
     onChatInputChange: (String) -> Unit,
     onSendChat: () -> Unit,
@@ -1694,9 +1951,13 @@ private fun RoomChatSection(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .background(Color(0x55080D11)),
+                .fillMaxWidth(),
         ) {
+            ChatWallpaperBackdrop(
+                wallpaper = wallpaper,
+                isDark = true,
+                modifier = Modifier.fillMaxSize(),
+            )
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -1724,7 +1985,14 @@ private fun RoomChatSection(
                     ChatMessageRow(
                         msg = msg,
                         accentColor = palette.accent,
+                        vnPlayingPath = vnPlayingPath,
+                        vnPlayProgress = vnPlayProgress,
+                        vnPlaySpeed = vnPlaySpeed,
                         onSwipeReply = { onReplyToMessage(msg) },
+                        onLongPress = { onLongPressMessage(msg) },
+                        onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
+                        onToggleVoiceNotePlay = onToggleVoiceNotePlay,
+                        onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
                         modifier = Modifier.animateItem(
                             placementSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1781,6 +2049,7 @@ private fun RoomChatSection(
             remoteVoiceName = remoteVoiceName,
             voiceStatusText = voiceStatusText,
             micPermissionError = micPermissionError,
+            micPermissionBlocked = micPermissionBlocked,
             onDismissError = onDismissMicError,
             onRequestMicPermission = onRequestMicPermission,
             onOpenMixer = onOpenMixer,
@@ -1849,80 +2118,105 @@ private fun RoomChatSection(
             }
         }
 
-        // Material 3 Expressive Floating Pill Dock
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Transparent)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-        ) {
-            Row(
+        if (vnRecording) {
+            VoiceRecordBar(
+                elapsedSec = vnElapsedSec,
+                liveAmplitude = vnLiveAmp,
+                accentColor = palette.accent,
+                onCancel = onCancelVoiceNoteRecord,
+                onSend = onSendVoiceNoteRecord,
+            )
+        } else {
+            // Material 3 Expressive Floating Pill Dock (WhatsApp-style Send / Voice Note toggle)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(8.dp, RoundedCornerShape(28.dp))
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(palette.surfaceMid.copy(alpha = 0.95f))
-                    .border(1.dp, palette.border, RoundedCornerShape(28.dp))
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(Color.Transparent)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
             ) {
-                VoiceMicButton(
-                    voiceEnabled = voiceEnabled,
-                    voiceStatus = voiceStatus,
-                    voiceMuted = voiceMuted,
-                    remoteSpeaking = remoteSpeaking,
-                    remoteAudioLevel = remoteAudioLevel,
-                    palette = palette,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onMicButtonClick()
-                    },
-                )
-                Spacer(Modifier.width(6.dp))
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(38.dp)
-                        .hyperClickable(pressedScale = 0.90f, onClick = onOpenAddSong)
-                        .clip(CircleShape)
-                        .background(palette.container)
-                        .border(1.dp, palette.border, CircleShape),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .shadow(8.dp, RoundedCornerShape(28.dp))
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(palette.surfaceMid.copy(alpha = 0.95f))
+                        .border(1.dp, palette.border, RoundedCornerShape(28.dp))
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        Icons.Filled.Add,
-                        contentDescription = "Add song",
-                        tint = palette.accent,
-                        modifier = Modifier.size(20.dp),
+                    VoiceMicButton(
+                        voiceEnabled = voiceEnabled,
+                        voiceStatus = voiceStatus,
+                        voiceMuted = voiceMuted,
+                        remoteSpeaking = remoteSpeaking,
+                        remoteAudioLevel = remoteAudioLevel,
+                        palette = palette,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onMicButtonClick()
+                        },
                     )
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    WaTextField(
-                        value = chatInput,
-                        onValueChange = onChatInputChange,
-                        placeholder = "Message or song link…",
-                        dark = true,
-                        height = 42.dp,
-                        cornerRadius = 21.dp,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { onSendChat() }),
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .hyperClickable(enabled = chatInput.isNotBlank(), pressedScale = 0.90f, onClick = onSendChat)
-                        .clip(CircleShape)
-                        .background(if (chatInput.isNotBlank()) palette.accent else Wa.DarkLine),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send",
-                        tint = if (chatInput.isNotBlank()) Color(0xFF06130F) else Wa.DarkMuted,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .hyperClickable(pressedScale = 0.90f, onClick = onOpenAddSong)
+                            .clip(CircleShape)
+                            .background(palette.container)
+                            .border(1.dp, palette.border, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = "Add song",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        WaTextField(
+                            value = chatInput,
+                            onValueChange = onChatInputChange,
+                            placeholder = "Message or song link…",
+                            dark = true,
+                            height = 42.dp,
+                            cornerRadius = 21.dp,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { onSendChat() }),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    val hasText = chatInput.isNotBlank()
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .hyperClickable(
+                                pressedScale = 0.90f,
+                                onClick = {
+                                    if (hasText) {
+                                        onSendChat()
+                                    } else {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onStartVoiceNoteRecord()
+                                    }
+                                },
+                            )
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (hasText) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                                tint = Color(0xFF06130F),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        } else {
+                            VoiceNoteMicIcon(tint = Color(0xFF06130F), size = 19.dp)
+                        }
+                    }
                 }
             }
         }
@@ -2025,6 +2319,7 @@ private fun VoiceStatusStrip(
     remoteVoiceName: String,
     voiceStatusText: String,
     micPermissionError: String,
+    micPermissionBlocked: Boolean,
     onDismissError: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onOpenMixer: () -> Unit,
@@ -2062,7 +2357,12 @@ private fun VoiceStatusStrip(
                         .clickable(onClick = onRequestMicPermission)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Allow", color = Color(0xFF06130F), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (micPermissionBlocked) "Settings" else "Allow",
+                        color = Color(0xFF06130F),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Spacer(Modifier.width(6.dp))
                 Box(
@@ -2114,6 +2414,7 @@ private fun VoiceStatusStrip(
             }
             val friendLabel = remoteVoiceName.ifBlank { "Friend" }
             val label = when {
+                isLive && remoteSpeaking && voiceMuted -> "$friendLabel speaking… · Muted"
                 isLive && remoteSpeaking -> "$friendLabel speaking…"
                 isLive && voiceMuted -> "Voice Live ($friendLabel) · Muted"
                 voiceMuted -> "Mic Muted"
@@ -2346,7 +2647,14 @@ private fun formatChatWithReply(text: String, replyTo: ChatMsg?): String {
 private fun ChatMessageRow(
     msg: ChatMsg,
     accentColor: Color = Wa.Green,
+    vnPlayingPath: String? = null,
+    vnPlayProgress: Float = 0f,
+    vnPlaySpeed: Float = 1f,
     onSwipeReply: () -> Unit = {},
+    onLongPress: () -> Unit = {},
+    onToggleReaction: (String) -> Unit = {},
+    onToggleVoiceNotePlay: (String) -> Unit = {},
+    onCycleVoiceNoteSpeed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -2497,17 +2805,14 @@ private fun ChatMessageRow(
                         .combinedClickable(
                             onClick = {},
                             onDoubleClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSwipeReply()
+                                if (!msg.deleted) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSwipeReply()
+                                }
                             },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                try {
-                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Message", parsed.body))
-                                    Toast.makeText(ctx, "Message copied", Toast.LENGTH_SHORT).show()
-                                } catch (_: Throwable) {
-                                }
+                                onLongPress()
                             },
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2562,23 +2867,82 @@ private fun ChatMessageRow(
                                 }
                             }
                         }
-                        Text(
-                            parsed.body,
-                            color = Wa.DarkText,
-                            fontSize = 14.sp,
-                            lineHeight = 19.sp,
-                            fontFamily = FontFamily.SansSerif,
-                        )
+                        val parsedVn = remember(msg.id, msg.text) { ChatProtocol.parseVoiceNote(msg.text) }
+                        if (msg.deleted) {
+                            Text(
+                                text = ChatProtocol.DELETED_PLACEHOLDER,
+                                color = Wa.DarkMuted,
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        } else if (parsedVn != null) {
+                            VoiceNoteBubble(
+                                msgId = msg.id,
+                                durationSec = parsedVn.durationSec.takeIf { it > 0 } ?: msg.voiceDurationSec,
+                                localPath = msg.voiceLocalPath,
+                                isPlaying = msg.voiceLocalPath != null && vnPlayingPath == msg.voiceLocalPath,
+                                playbackProgress = vnPlayProgress,
+                                playbackSpeed = vnPlaySpeed,
+                                accentColor = accentColor,
+                                isMe = isMe,
+                                onTogglePlay = { msg.voiceLocalPath?.let(onToggleVoiceNotePlay) },
+                                onCycleSpeed = onCycleVoiceNoteSpeed,
+                            )
+                        } else {
+                            Text(
+                                parsed.body,
+                                color = Wa.DarkText,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontFamily = FontFamily.SansSerif,
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            chatTime(msg.ts),
-                            color = if (isMe) Color(0xFF8CD9BF) else Wa.DarkMuted,
-                            fontSize = 10.sp,
+                        Row(
                             modifier = Modifier.align(Alignment.End),
-                            fontFamily = FontFamily.SansSerif,
-                            style = TextStyle(fontFeatureSettings = "tnum"),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (msg.starred && !msg.deleted) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = "Starred",
+                                    tint = Wa.Amber,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                            }
+                            if (msg.edited && !msg.deleted) {
+                                Text(
+                                    text = "edited",
+                                    color = if (isMe) Color(0xFF8CD9BF) else Wa.DarkMuted,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                            }
+                            Text(
+                                chatTime(msg.ts),
+                                color = if (isMe) Color(0xFF8CD9BF) else Wa.DarkMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.SansSerif,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                            if (isMe && !msg.deleted) {
+                                MessageTickIcon(
+                                    status = msg.status,
+                                    size = 14.dp,
+                                    defaultTint = Color(0xFF8CD9BF),
+                                )
+                            }
+                        }
                     }
+                }
+                if (msg.reactions.isNotEmpty() && !msg.deleted) {
+                    MessageReactionsRow(
+                        reactions = msg.reactions,
+                        accentColor = accentColor,
+                        isMe = isMe,
+                        onToggleReaction = onToggleReaction,
+                    )
                 }
             }
         }

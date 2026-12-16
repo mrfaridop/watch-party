@@ -29,7 +29,11 @@ class VoiceForegroundService : Service() {
         private const val CHANNEL_ID = "watchparty_voice_call"
         private const val NOTIF_ID = 4102
         private const val EXTRA_GEN = "gen"
+        private const val ACTION_TOGGLE_MUTE = "com.watchparty.app.VOICE_TOGGLE_MUTE"
         private const val MAX_WAKELOCK_MS = 12L * 60L * 60L * 1000L
+
+        @Volatile
+        var onToggleMuteFromNotification: (() -> Unit)? = null
 
         private val serviceGen = AtomicLong(0L)
         @Volatile private var activeGen = 0L
@@ -121,7 +125,17 @@ class VoiceForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val intentGen = intent?.getLongExtra(EXTRA_GEN, activeGen) ?: activeGen
+        if (intent == null) {
+            // Do not resurrect a stale "Voice Active" notification/locks after process death.
+            releaseKeepAliveLocks()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_TOGGLE_MUTE) {
+            onToggleMuteFromNotification?.invoke()
+            return START_NOT_STICKY
+        }
+        val intentGen = intent.getLongExtra(EXTRA_GEN, activeGen)
         ensureChannel()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -132,14 +146,28 @@ class VoiceForegroundService : Service() {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val muteIntent = Intent(this, VoiceForegroundService::class.java).apply {
+            action = ACTION_TOGGLE_MUTE
+        }
+        val mutePi = PendingIntent.getService(
+            this,
+            103,
+            muteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
+            .setColor(0xFF00A884.toInt())
             .setContentTitle("Watch Party Voice Active")
             .setContentText("Voice call active · Low-latency background mode")
             .setOngoing(true)
             .setSilent(true)
+            .setUsesChronometer(true)
+            .setWhen(System.currentTimeMillis())
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setContentIntent(pi)
+            .addAction(0, "Mute / Unmute", mutePi)
+            .addAction(0, "Open", pi)
             .build()
 
         val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
@@ -167,7 +195,7 @@ class VoiceForegroundService : Service() {
             return START_NOT_STICKY
         }
         acquireKeepAliveLocks()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

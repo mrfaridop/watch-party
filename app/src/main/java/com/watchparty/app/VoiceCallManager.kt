@@ -362,6 +362,7 @@ class VoiceCallManager(
         bundle: AgoraTokenProvider.AgoraTokenBundle,
         gen: Long,
     ): Boolean = withContext(agoraDispatcher) {
+        var createdEngine: RtcEngine? = null
         try {
             try {
                 agoraEngine?.leaveChannel()
@@ -536,6 +537,10 @@ class VoiceCallManager(
                 mEventHandler = eventHandler
             }
             val engine = RtcEngine.create(config) ?: return@withContext false
+            createdEngine = engine
+            // Publish the engine immediately so join callbacks (which post to the main thread)
+            // can apply mute/speaker routing instead of racing a null agoraEngine.
+            agoraEngine = engine
             // Use LIVE_BROADCASTING + GAME_STREAMING so Android keeps media/A2DP stereo audio
             // quality intact instead of forcing VOICE_COMMUNICATION narrowband DSP onto YouTube music.
             engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
@@ -580,6 +585,7 @@ class VoiceCallManager(
             val rc = engine.joinChannel(bundle.token, bundle.channel, agoraLocalUid, mediaOpts)
             if (rc != 0) {
                 Log.w(TAG, "Agora joinChannel returned $rc")
+                if (agoraEngine === engine) agoraEngine = null
                 try {
                     RtcEngine.destroy()
                 } catch (_: Throwable) {
@@ -587,6 +593,7 @@ class VoiceCallManager(
                 return@withContext false
             }
             if (!voiceEnabled || gen != agoraGeneration) {
+                if (agoraEngine === engine) agoraEngine = null
                 try {
                     engine.leaveChannel()
                 } catch (_: Throwable) {
@@ -597,10 +604,21 @@ class VoiceCallManager(
                 }
                 return@withContext false
             }
-            agoraEngine = engine
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Agora engine start failed", t)
+            val failed = createdEngine
+            if (failed != null) {
+                if (agoraEngine === failed) agoraEngine = null
+                try {
+                    failed.leaveChannel()
+                } catch (_: Throwable) {
+                }
+                try {
+                    RtcEngine.destroy()
+                } catch (_: Throwable) {
+                }
+            }
             false
         }
     }

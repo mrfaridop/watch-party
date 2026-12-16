@@ -65,6 +65,15 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.watchparty.app.core.db.CallDirection
+import com.watchparty.app.core.security.AppLockManager
+import com.watchparty.app.feature.home.GlobalStarredSheet
+import com.watchparty.app.feature.home.HomeCallsTab
+import com.watchparty.app.feature.home.HomeChatsTab
+import com.watchparty.app.feature.home.HomeSettingsTab
+import com.watchparty.app.feature.home.HomeTab
+import com.watchparty.app.feature.home.HomeWatchTab
+import com.watchparty.app.feature.home.WpBottomNavBar
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,6 +138,22 @@ fun HomeScreen(
     val installedDevicesState by vm.installedDevicesState.collectAsState()
     val adminControlState by vm.adminControlState.collectAsState()
     val dismissedBroadcastId by vm.dismissedBroadcastId.collectAsState()
+    val themeMode by vm.themeModeFlow.collectAsState()
+    val chatWallpaperId by vm.chatWallpaperIdFlow.collectAsState()
+    val appLockEnabled by vm.appLockEnabledFlow.collectAsState()
+    val appLockTimeoutSec by vm.appLockTimeoutSecFlow.collectAsState()
+    val readReceiptsEnabled by vm.readReceiptsEnabledFlow.collectAsState()
+    val typingIndicatorsEnabled by vm.typingIndicatorsEnabledFlow.collectAsState()
+    val inviteRingtoneEnabled by vm.inviteRingtoneEnabledFlow.collectAsState()
+    val roomMetaMap by vm.roomMetaMap.collectAsState()
+    val callLogs by vm.callLogs.collectAsState()
+    val starredMessages by vm.starredMessages.collectAsState()
+    val wp = LocalWpColors.current
+    var selectedTab by remember { mutableStateOf(HomeTab.CHATS) }
+    var showStarredSheet by remember { mutableStateOf(false) }
+    val appLockSupported = remember(context) { AppLockManager.canAuthenticate(context) }
+    val totalUnread = remember(roomMetaMap) { roomMetaMap.values.sumOf { it.unreadCount } }
+    val missedCallsCount = remember(callLogs) { callLogs.count { it.direction == CallDirection.MISSED } }
 
     val hasActiveMedia = activeRoom != null && (
         currentVideoId.isNotBlank() ||
@@ -179,148 +204,258 @@ fun HomeScreen(
         }
     }
 
-    SystemBars(light = false, color = Wa.DarkBg)
+    SystemBars(light = !wp.isDark, color = wp.bg)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg)
+            .background(wp.bg)
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 20.dp),
+        val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
+        HomeHeader(
+            updateAvailable = updateState.updateAvailable,
+            checkingUpdate = updateState.checking,
+            onUpdateIconClick = {
+                if (updateState.updateAvailable || isAdminUser) {
+                    vm.clearUpdateMessages()
+                    showUpdateDialog = true
+                } else {
+                    vm.checkForUpdates(manual = true) { available, msg ->
+                        if (available) {
+                            showUpdateDialog = true
+                        } else {
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+        )
+
+        val remoteBroadcast = adminControlState.remoteSettings
+        val effectiveBroadcastId = remoteBroadcast.broadcastId.ifBlank {
+            "default:${remoteBroadcast.broadcastTitle.hashCode()}:${remoteBroadcast.broadcastMessage.hashCode()}"
+        }
+        val showBroadcast = remoteBroadcast.broadcastEnabled &&
+            remoteBroadcast.broadcastMessage.isNotBlank() &&
+            dismissedBroadcastId != effectiveBroadcastId
+        AnimatedVisibility(
+            visible = showBroadcast && selectedTab != HomeTab.SETTINGS,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
         ) {
-            val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
-            HomeHeader(
-                updateAvailable = updateState.updateAvailable,
-                checkingUpdate = updateState.checking,
-                onUpdateIconClick = {
-                    if (updateState.updateAvailable || isAdminUser) {
-                        vm.clearUpdateMessages()
-                        showUpdateDialog = true
-                    } else {
-                        vm.checkForUpdates(manual = true) { available, msg ->
-                            if (available) {
-                                showUpdateDialog = true
-                            } else {
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                },
-            )
-
-            val remoteBroadcast = adminControlState.remoteSettings
-            val effectiveBroadcastId = remoteBroadcast.broadcastId.ifBlank {
-                "default:${remoteBroadcast.broadcastTitle.hashCode()}:${remoteBroadcast.broadcastMessage.hashCode()}"
-            }
-            val showBroadcast = remoteBroadcast.broadcastEnabled &&
-                remoteBroadcast.broadcastMessage.isNotBlank() &&
-                dismissedBroadcastId != effectiveBroadcastId
-            AnimatedVisibility(
-                visible = showBroadcast,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                Column {
-                    HomeBroadcastBanner(
-                        title = remoteBroadcast.broadcastTitle.ifBlank { "Announcement" },
-                        message = remoteBroadcast.broadcastMessage,
-                        onDismiss = {
-                            vm.dismissBroadcast(effectiveBroadcastId)
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-            }
-
-            AnimatedVisibility(
-                visible = updateState.updateAvailable && updateState.latestRelease != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                val rel = updateState.latestRelease
-                if (rel != null) {
-                    Column {
-                        HomeUpdateBanner(
-                            release = rel,
-                            state = updateState,
-                            onClick = {
-                                vm.clearUpdateMessages()
-                                showUpdateDialog = true
-                            },
-                            onInstallReady = {
-                                vm.installDownloadedUpdate(context)
-                            },
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                }
-            }
-
-            HomeHeroCard()
-
-            Spacer(Modifier.height(14.dp))
-        if (googleAccount.configured) {
-            GoogleSyncCard(
-                account = googleAccount,
-                friends = savedFriends,
-                nowMs = nowMs,
-                displayName = name,
-                onNameChange = {
-                    val clean = it.take(24)
-                    name = clean
-                    vm.updateDisplayName(clean)
-                },
-                onSignIn = { activity ->
-                    vm.signInWithGoogle(activity) { googleName ->
-                        if (name.isBlank()) {
-                            name = googleName
-                            vm.updateDisplayName(googleName)
-                        }
-                    }
-                },
-                onSignOut = { activity -> vm.signOutGoogle(activity) },
-                onClearError = { vm.clearGoogleError() },
-                onJoinSelfRoom = { vm.joinGoogleSelfRoom(name) },
-                onAddFriend = { email, onDone -> vm.addGoogleFriend(email, onDone = onDone) },
-                onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
-                onRemoveFriend = { friendId -> vm.removeGoogleFriend(friendId) },
-            )
-        } else {
-            SectionCard(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                padding = 16.dp,
-            ) {
-                SectionLabel("Google sync")
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = googleAccount.error ?: "Unable to load Google Sync. Please reopen the app.",
-                    color = Color(0xFFFF7A8A),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+            Column {
+                HomeBroadcastBanner(
+                    title = remoteBroadcast.broadcastTitle.ifBlank { "Announcement" },
+                    message = remoteBroadcast.broadcastMessage,
+                    onDismiss = {
+                        vm.dismissBroadcast(effectiveBroadcastId)
+                    },
                 )
+                Spacer(Modifier.height(8.dp))
             }
         }
 
-            Spacer(Modifier.height(12.dp))
-            BackgroundKeepAliveCard(
-                status = keepAliveStatus,
-                onEnableBatteryUnrestricted = {
-                    BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context)
-                },
-                onEnableNotifications = {
-                    BackgroundKeepAlive.openNotificationSettings(context)
-                },
-                onOpenAutostart = {
-                    BackgroundKeepAlive.openOemAutostartOrAppSettings(context)
-                },
-            )
+        AnimatedVisibility(
+            visible = updateState.updateAvailable && updateState.latestRelease != null && selectedTab != HomeTab.SETTINGS,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            val rel = updateState.latestRelease
+            if (rel != null) {
+                Column {
+                    HomeUpdateBanner(
+                        release = rel,
+                        state = updateState,
+                        onClick = {
+                            vm.clearUpdateMessages()
+                            showUpdateDialog = true
+                        },
+                        onInstallReady = {
+                            vm.installDownloadedUpdate(context)
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (selectedTab) {
+                HomeTab.CHATS -> {
+                    if (googleAccount.configured && googleAccount.signedIn) {
+                        HomeChatsTab(
+                            account = googleAccount,
+                            friends = savedFriends,
+                            roomMetaMap = roomMetaMap,
+                            starredCount = starredMessages.size,
+                            nowMs = nowMs,
+                            onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
+                            onRemoveFriend = { friendId -> vm.removeGoogleFriend(friendId) },
+                            onTogglePinRoom = { code, pinned, title, email ->
+                                vm.togglePinRoom(code, pinned, title, email)
+                            },
+                            onToggleMuteRoom = { code, muted, title, email ->
+                                vm.toggleMuteRoom(code, muted, title, email)
+                            },
+                            onJoinSelfRoom = { vm.joinGoogleSelfRoom(name) },
+                            onAddFriend = { email, onDone -> vm.addGoogleFriend(email, onDone = onDone) },
+                            onOpenStarred = { showStarredSheet = true },
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 20.dp),
+                        ) {
+                            HomeHeroCard()
+                            Spacer(Modifier.height(14.dp))
+                            if (googleAccount.configured) {
+                                GoogleSyncCard(
+                                    account = googleAccount,
+                                    friends = savedFriends,
+                                    nowMs = nowMs,
+                                    displayName = name,
+                                    onNameChange = {
+                                        val clean = it.take(24)
+                                        name = clean
+                                        vm.updateDisplayName(clean)
+                                    },
+                                    onSignIn = { act ->
+                                        vm.signInWithGoogle(act) { googleName ->
+                                            if (name.isBlank()) {
+                                                name = googleName
+                                                vm.updateDisplayName(googleName)
+                                            }
+                                        }
+                                    },
+                                    onSignOut = { act -> vm.signOutGoogle(act) },
+                                    onClearError = { vm.clearGoogleError() },
+                                    onJoinSelfRoom = { vm.joinGoogleSelfRoom(name) },
+                                    onAddFriend = { email, onDone -> vm.addGoogleFriend(email, onDone = onDone) },
+                                    onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
+                                    onRemoveFriend = { friendId -> vm.removeGoogleFriend(friendId) },
+                                )
+                            } else {
+                                SectionCard(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    dark = wp.isDark,
+                                    padding = 16.dp,
+                                ) {
+                                    SectionLabel("Google sync", dark = wp.isDark)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = googleAccount.error ?: "Unable to load Google Sync. Please reopen the app.",
+                                        color = Color(0xFFFF7A8A),
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeTab.WATCH -> {
+                    HomeWatchTab(
+                        friends = savedFriends,
+                        nowMs = nowMs,
+                        onJoinSelfRoom = { vm.joinGoogleSelfRoom(name) },
+                        onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
+                        onQuickPlayLink = { raw ->
+                            val yt = parseYoutubeMessageLink(raw)
+                            val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(raw) else null
+                            if (!googleAccount.signedIn) {
+                                Toast.makeText(context, "Sign in with Google on Chats tab first", Toast.LENGTH_SHORT).show()
+                                selectedTab = HomeTab.CHATS
+                            } else if (yt == null && sp == null) {
+                                Toast.makeText(context, "Paste a valid YouTube or Spotify link", Toast.LENGTH_SHORT).show()
+                            } else {
+                                vm.joinGoogleSelfRoom(name)
+                                if (yt != null) {
+                                    if (yt.playlistId != null) {
+                                        vm.loadPlaylist(yt.playlistId, yt.videoId) { }
+                                    } else if (yt.videoId != null) {
+                                        vm.markYoutubeVideo(yt.videoId)
+                                        vm.loadVideo(yt.videoId)
+                                    }
+                                } else if (sp != null) {
+                                    vm.loadSpotifyLink(sp) { }
+                                }
+                            }
+                        },
+                    )
+                }
+
+                HomeTab.CALLS -> {
+                    HomeCallsTab(
+                        callLogs = callLogs,
+                        friends = savedFriends,
+                        nowMs = nowMs,
+                        onCallBack = { log ->
+                            val match = savedFriends.firstOrNull { it.roomCode == log.roomCode }
+                            if (match != null) {
+                                vm.joinGoogleFriendRoom(match, name)
+                            } else if (googleAccount.signedIn && log.peerEmail.isNotBlank()) {
+                                vm.joinRoom(
+                                    code = log.roomCode,
+                                    name = name.ifBlank { googleAccount.displayName.ifBlank { "Guest" } },
+                                    memberEmails = listOf(googleAccount.email, log.peerEmail).sorted(),
+                                    title = log.peerName,
+                                )
+                            } else {
+                                Toast.makeText(context, "Add this friend to call again", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onCallFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
+                        onClearLogs = { vm.clearCallLogs() },
+                    )
+                }
+
+                HomeTab.SETTINGS -> {
+                    HomeSettingsTab(
+                        account = googleAccount,
+                        displayName = name,
+                        themeMode = themeMode,
+                        wallpaperId = chatWallpaperId,
+                        appLockEnabled = appLockEnabled,
+                        appLockTimeoutSec = appLockTimeoutSec,
+                        appLockSupported = appLockSupported,
+                        readReceiptsEnabled = readReceiptsEnabled,
+                        typingIndicatorsEnabled = typingIndicatorsEnabled,
+                        inviteRingtoneEnabled = inviteRingtoneEnabled,
+                        starredCount = starredMessages.size,
+                        keepAliveStatus = keepAliveStatus,
+                        isAdmin = isAdminUser,
+                        versionLabel = "v${updateState.currentVersionName} (${updateState.currentVersionCode})",
+                        onEditName = { clean ->
+                            name = clean
+                            vm.updateDisplayName(clean)
+                        },
+                        onSignOut = { activity?.let { vm.signOutGoogle(it) } },
+                        onSelectThemeMode = { vm.setThemeMode(it) },
+                        onSelectWallpaper = { vm.setChatWallpaperId(it) },
+                        onToggleAppLock = { vm.setAppLockEnabled(it) },
+                        onSelectLockTimeout = { vm.setAppLockTimeoutSec(it) },
+                        onToggleReadReceipts = { vm.setReadReceiptsEnabled(it) },
+                        onToggleTypingIndicators = { vm.setTypingIndicatorsEnabled(it) },
+                        onToggleInviteRingtone = { vm.setInviteRingtoneEnabled(it) },
+                        onOpenStarred = { showStarredSheet = true },
+                        onEnableBatteryUnrestricted = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },
+                        onEnableNotifications = { BackgroundKeepAlive.openNotificationSettings(context) },
+                        onOpenAutostart = { BackgroundKeepAlive.openOemAutostartOrAppSettings(context) },
+                        onCheckUpdates = {
+                            vm.checkForUpdates(manual = true) { available, msg ->
+                                if (available) showUpdateDialog = true
+                                else Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenAdmin = { vm.openAdminDashboard() },
+                    )
+                }
+            }
         }
 
         if (activeRoom != null && activeController != null) {
@@ -334,6 +469,20 @@ fun HomeScreen(
                 onCloseRoom = { vm.leaveRoom() },
             )
         }
+
+        WpBottomNavBar(
+            selectedTab = selectedTab,
+            totalUnread = totalUnread,
+            missedCallsCount = missedCallsCount,
+            onSelect = { selectedTab = it },
+        )
+    }
+
+    if (showStarredSheet) {
+        GlobalStarredSheet(
+            starred = starredMessages,
+            onDismiss = { showStarredSheet = false },
+        )
     }
 
     if (showUpdateDialog) {
@@ -394,9 +543,13 @@ private fun HomeMiniPlayerBar(
     val subline = buildString {
         append(roomTitle)
         if (controller.voiceManager.voiceEnabled) {
+            val vmVoice = controller.voiceManager
             append(
-                if (controller.voiceManager.voiceStatus == VoiceStatus.CONNECTED) " · Mic Live"
-                else " · Mic ON",
+                when {
+                    vmVoice.selfMuted -> " · Mic Muted"
+                    vmVoice.voiceStatus == VoiceStatus.CONNECTED -> " · Mic Live"
+                    else -> " · Mic ON"
+                },
             )
         }
         if (dur > 0.0) {
@@ -579,17 +732,18 @@ private fun HomeHeader(
     checkingUpdate: Boolean,
     onUpdateIconClick: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 18.dp, top = 16.dp, bottom = 14.dp),
+            .padding(start = 20.dp, end = 18.dp, top = 12.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = "Watch Party",
-                style = MaterialTheme.typography.displaySmall,
-                color = Wa.DarkText,
+                style = MaterialTheme.typography.headlineLarge,
+                color = wp.ink,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(2.dp))
@@ -600,8 +754,8 @@ private fun HomeHeader(
                 StatusDot(online = true, size = 7.dp)
                 Text(
                     text = "Watch & listen together",
-                    color = Wa.DarkMuted,
-                    fontSize = 12.sp,
+                    color = wp.muted,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -618,17 +772,17 @@ private fun HomeHeader(
                 Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(if (updateAvailable) Wa.Green.copy(alpha = 0.18f) else Color(0xFF141E26))
+                    .background(if (updateAvailable) wp.accentSoft else wp.field)
                     .border(
                         1.dp,
-                        if (updateAvailable) Wa.Green.copy(alpha = 0.65f) else Wa.DarkLine,
+                        if (updateAvailable) wp.accent.copy(alpha = 0.65f) else wp.line,
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (checkingUpdate) {
                     CircularProgressIndicator(
-                        color = Wa.Green,
+                        color = wp.accent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(16.dp),
                     )
@@ -636,7 +790,7 @@ private fun HomeHeader(
                     Icon(
                         Icons.Filled.Notifications,
                         contentDescription = "App updates",
-                        tint = if (updateAvailable) Wa.Green else Wa.DarkText,
+                        tint = if (updateAvailable) wp.accent else wp.ink,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -649,7 +803,7 @@ private fun HomeHeader(
                         .size(16.dp)
                         .clip(CircleShape)
                         .background(Wa.Green)
-                        .border(1.5.dp, Wa.DarkBg, CircleShape),
+                        .border(1.5.dp, wp.bg, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

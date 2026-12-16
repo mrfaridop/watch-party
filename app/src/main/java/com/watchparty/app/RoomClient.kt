@@ -11,6 +11,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.watchparty.app.core.chat.ChatControlEvent
+import com.watchparty.app.core.chat.ChatProtocol
+import com.watchparty.app.core.chat.MessageStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +47,14 @@ data class ChatMsg(
     val text: String,
     val ts: Long,
     val mine: Boolean,
+    val status: MessageStatus = MessageStatus.DELIVERED,
+    val edited: Boolean = false,
+    val deleted: Boolean = false,
+    val starred: Boolean = false,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val voiceLocalPath: String? = null,
+    val voiceDurationSec: Int = 0,
+    val senderUid: String = "",
 )
 
 data class ReactionEvent(
@@ -96,6 +107,8 @@ class RoomClient(
     private val onChatCleared: (Long) -> Unit = {},
     private val onMusicVolume: (Float) -> Unit = {},
     private val onCrossfade: (Int, Int) -> Unit = { _, _ -> },
+    private val onControl: (ChatControlEvent, senderUid: String, senderClientId: String, mine: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onMessageAcked: (msgId: String, status: MessageStatus) -> Unit = { _, _ -> },
 ) {
     companion object {
         private const val TAG = "WatchPartyRoomFS"
@@ -733,6 +746,7 @@ class RoomClient(
                 val cutoff = chatClearedAtMs
                 val parsed = docs.mapNotNull { doc ->
                     val id = doc.getString("id") ?: doc.id
+                    val senderUid = doc.getString("senderUid").orEmpty()
                     val senderCid = doc.getString("senderClientId").orEmpty()
                     val name = doc.getString("name")?.takeIf { it.isNotBlank() } ?: "Friend"
                     val text = doc.getString("text")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -740,12 +754,23 @@ class RoomClient(
                     val serverCreatedMs = doc.getTimestamp("createdAt")?.toDate()?.time
                     val effectiveTs = serverCreatedMs ?: ts
                     if (cutoff > 0L && effectiveTs <= cutoff) return@mapNotNull null
+                    val isMine = senderCid == clientId || (senderUid.isNotBlank() && senderUid == auth.currentUser?.uid)
+                    if (ChatProtocol.isControlMessage(text)) {
+                        ChatProtocol.parseControl(text)?.let { ev ->
+                            postMain { onControl(ev, senderUid, senderCid, isMine) }
+                        }
+                        return@mapNotNull null
+                    }
+                    val vn = ChatProtocol.parseVoiceNote(text)
                     ChatMsg(
                         id = id,
                         name = name,
                         text = text,
                         ts = ts,
-                        mine = senderCid == clientId,
+                        mine = isMine,
+                        status = if (isMine) MessageStatus.DELIVERED else MessageStatus.DELIVERED,
+                        voiceDurationSec = vn?.durationSec ?: 0,
+                        senderUid = senderUid,
                     )
                 }
                 if (parsed.isNotEmpty()) {
@@ -1105,9 +1130,76 @@ class RoomClient(
             text = cleanText,
             ts = now,
             mine = true,
+            status = MessageStatus.SENDING,
+            senderUid = uid,
         )
         postMain { onChat(listOf(local)) }
 
+        scope.launch {
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "id" to msgId,
+                    "senderUid" to uid,
+                    "senderClientId" to clientId,
+                    "name" to safeDisplayName,
+                    "text" to cleanText,
+                    "ts" to now,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                roomRef.collection("messages").document(msgId).set(payload).await()
+                postMain { onMessageAcked(msgId, MessageStatus.DELIVERED) }
+            } catch (t: Throwable) {
+                postMain { onMessageAcked(msgId, MessageStatus.FAILED) }
+                logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/messages/$msgId")
+            }
+        }
+    }
+
+    fun sendVoiceNote(durationSec: Int, label: String, localPath: String) {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank() || !running || !roomReady) return
+        val wireText = ChatProtocol.encodeVoiceNote(durationSec, label)
+        val now = System.currentTimeMillis()
+        val msgId = "v-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
+        val local = ChatMsg(
+            id = msgId,
+            name = safeDisplayName,
+            text = wireText,
+            ts = now,
+            mine = true,
+            status = MessageStatus.SENDING,
+            voiceLocalPath = localPath,
+            voiceDurationSec = durationSec.coerceIn(1, 3600),
+            senderUid = uid,
+        )
+        postMain { onChat(listOf(local)) }
+
+        scope.launch {
+            try {
+                val payload = hashMapOf<String, Any>(
+                    "id" to msgId,
+                    "senderUid" to uid,
+                    "senderClientId" to clientId,
+                    "name" to safeDisplayName,
+                    "text" to wireText,
+                    "ts" to now,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                roomRef.collection("messages").document(msgId).set(payload).await()
+                postMain { onMessageAcked(msgId, MessageStatus.DELIVERED) }
+            } catch (t: Throwable) {
+                postMain { onMessageAcked(msgId, MessageStatus.FAILED) }
+                logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/messages/$msgId")
+            }
+        }
+    }
+
+    fun sendControlMessage(encodedControl: String) {
+        val cleanText = encodedControl.trim().take(MAX_MSG_LEN)
+        val uid = auth.currentUser?.uid
+        if (cleanText.isBlank() || uid.isNullOrBlank() || !running || !roomReady) return
+        val now = System.currentTimeMillis()
+        val msgId = "c-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
         scope.launch {
             try {
                 val payload = hashMapOf<String, Any>(

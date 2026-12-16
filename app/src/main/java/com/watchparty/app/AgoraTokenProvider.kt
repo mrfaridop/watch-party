@@ -9,7 +9,6 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import kotlin.math.abs
 
 /**
  * Fetches ephemeral Agora AccessToken2 ("007...") RTC tokens from the Admin's
@@ -80,7 +79,7 @@ object AgoraTokenProvider {
             hash = hash xor ch.code
             hash *= 0x01000193
         }
-        val positive = abs(hash) % 2_000_000_000
+        val positive = ((hash.toLong() and 0xFFFF_FFFFL) % 2_000_000_000L).toInt()
         return if (positive == 0) 10001 else positive
     }
 

@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 112
-        versionName = "1.0.11"
+        versionCode = 113
+        versionName = "1.0.12"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "HD YouTube Audio Fix: Preserves stereo A2DP Bluetooth music, switches Agora to Live Broadcasting profile, prioritizes high-bitrate Opus/AAC adaptive audio, and disables harsh volume compression by default.")
+        resValue("string", "wp_release_notes", "WhatsApp-grade upgrade (Phases 1-4): 4-tab Bottom Nav (Chats, Watch, Calls, Settings), offline SQLite chat history, read receipts (blue ticks), emoji reactions, edit/delete for everyone, starred messages, typing indicators, 6 chat wallpapers, local voice notes with waveform & speed toggle, CallStyle full-screen invites, call history, light/dark theme parity, biometric App Lock, plus mic permission fixes.")
     }
 
     val unifiedKeystoreB64 = (
@@ -269,6 +269,8 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
     implementation("androidx.graphics:graphics-shapes:1.0.1")
+    // Biometric / device-credential App Lock
+    implementation("androidx.biometric:biometric:1.1.0")
     // Firebase Auth, Firestore, and Crashlytics
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-auth-ktx")

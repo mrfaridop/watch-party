@@ -4,6 +4,14 @@ import android.app.Activity
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.watchparty.app.core.chat.ChatControlEvent
+import com.watchparty.app.core.chat.ChatProtocol
+import com.watchparty.app.core.chat.MessageStatus
+import com.watchparty.app.core.db.CallDirection
+import com.watchparty.app.core.db.CallLogRecord
+import com.watchparty.app.core.db.RoomMetaRecord
+import com.watchparty.app.core.db.StarredMessageRecord
+import com.watchparty.app.core.db.WatchPartyDb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,13 +34,42 @@ sealed interface Screen {
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val appContext = app.applicationContext
+    private val localDb = WatchPartyDb.get(appContext)
 
     init {
         AppSettingsStore.init(appContext)
+        refreshLocalDbSnapshots()
     }
 
     val savedNameFlow: StateFlow<String> = AppSettingsStore.savedNameFlow
     val settingsLoadedFlow: StateFlow<Boolean> = AppSettingsStore.loadedFlow
+    val themeModeFlow: StateFlow<Int> = AppSettingsStore.themeModeFlow
+    val chatWallpaperIdFlow: StateFlow<Int> = AppSettingsStore.chatWallpaperIdFlow
+    val appLockEnabledFlow: StateFlow<Boolean> = AppSettingsStore.appLockEnabledFlow
+    val appLockTimeoutSecFlow: StateFlow<Int> = AppSettingsStore.appLockTimeoutSecFlow
+    val readReceiptsEnabledFlow: StateFlow<Boolean> = AppSettingsStore.readReceiptsEnabledFlow
+    val typingIndicatorsEnabledFlow: StateFlow<Boolean> = AppSettingsStore.typingIndicatorsEnabledFlow
+    val inviteRingtoneEnabledFlow: StateFlow<Boolean> = AppSettingsStore.inviteRingtoneEnabledFlow
+    val dbRevisionFlow: StateFlow<Long> = WatchPartyDb.revisionFlow
+
+    private val _peerTypingName = MutableStateFlow("")
+    val peerTypingName: StateFlow<String> = _peerTypingName.asStateFlow()
+
+    private val _roomMetaMap = MutableStateFlow<Map<String, RoomMetaRecord>>(emptyMap())
+    val roomMetaMap: StateFlow<Map<String, RoomMetaRecord>> = _roomMetaMap.asStateFlow()
+
+    private val _callLogs = MutableStateFlow<List<CallLogRecord>>(emptyList())
+    val callLogs: StateFlow<List<CallLogRecord>> = _callLogs.asStateFlow()
+
+    private val _starredMessages = MutableStateFlow<List<StarredMessageRecord>>(emptyList())
+    val starredMessages: StateFlow<List<StarredMessageRecord>> = _starredMessages.asStateFlow()
+
+    private var typingClearJob: Job? = null
+    private var lastTypingSentAtMs = 0L
+    private var lastTypingSentState = false
+    private var lastReadAckSentTs = 0L
+    private var activeCallLogId = 0L
+    private var activeCallStartedMs = 0L
 
     private val _screen = MutableStateFlow<Screen>(Screen.Home)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
@@ -119,19 +156,172 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         addMessages(listOf(msg))
     }
 
-    private fun addMessages(batch: List<ChatMsg>) {
+    private fun addMessages(batch: List<ChatMsg>, persist: Boolean = true) {
         if (batch.isEmpty()) return
+        val room = _activeRoom.value
+        val toPersist = ArrayList<ChatMsg>()
         synchronized(msgSeen) {
             val fresh = ArrayList<ChatMsg>(batch.size)
             for (msg in batch) {
-                if (msgSeen.add(msg.id)) fresh.add(msg)
+                if (msgSeen.add(msg.id)) {
+                    fresh.add(msg)
+                    if (msg.name != "System") toPersist.add(msg)
+                }
             }
             if (fresh.isEmpty()) return
-            val updated = (_messages.value + fresh).distinctBy { it.id }.takeLast(300)
+            val updated = (_messages.value + fresh)
+                .distinctBy { it.id }
+                .sortedBy { it.ts }
+                .takeLast(300)
             _messages.value = updated
             if (msgSeen.size > 1000) {
                 msgSeen.clear()
                 updated.forEach { msgSeen.add(it.id) }
+            }
+        }
+        if (persist && room != null && toPersist.isNotEmpty()) {
+            val friendEmail = savedFriends.value.firstOrNull { it.roomCode == room.code }?.friendEmail.orEmpty()
+            viewModelScope.launch(Dispatchers.IO) {
+                localDb.upsertMessages(room.code, toPersist, room.title, friendEmail)
+                refreshLocalDbSnapshots()
+            }
+        }
+    }
+
+    fun refreshLocalDbSnapshots() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val meta = localDb.loadAllRoomMeta()
+            val logs = localDb.loadCallLogs(100)
+            val starred = localDb.loadStarredMessages(limit = 100)
+            _roomMetaMap.value = meta
+            _callLogs.value = logs
+            _starredMessages.value = starred
+        }
+    }
+
+    private fun statusRank(s: MessageStatus): Int = when (s) {
+        MessageStatus.FAILED -> 0
+        MessageStatus.SENDING -> 1
+        MessageStatus.SENT -> 2
+        MessageStatus.DELIVERED -> 3
+        MessageStatus.READ -> 4
+    }
+
+    private fun handleControlEvent(
+        roomCode: String,
+        event: ChatControlEvent,
+        senderUid: String,
+        mine: Boolean,
+    ) {
+        when (event) {
+            is ChatControlEvent.ReadAck -> {
+                if (!mine && event.lastReadTs > 0L) {
+                    synchronized(msgSeen) {
+                        _messages.update { list ->
+                            list.map { m ->
+                                if (m.mine && m.ts <= event.lastReadTs && m.status != MessageStatus.READ) {
+                                    m.copy(status = MessageStatus.READ)
+                                } else {
+                                    m
+                                }
+                            }
+                        }
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        localDb.markOutgoingReadUpTo(roomCode, event.lastReadTs)
+                        refreshLocalDbSnapshots()
+                    }
+                }
+            }
+            is ChatControlEvent.Reaction -> {
+                val actor = if (mine) "me" else (senderUid.ifBlank { "peer" })
+                synchronized(msgSeen) {
+                    _messages.update { list ->
+                        list.map { m ->
+                            if (m.id != event.targetMsgId) m
+                            else {
+                                val next = LinkedHashMap<String, List<String>>()
+                                m.reactions.forEach { (e, users) ->
+                                    val filtered = users.filterNot { it == actor }
+                                    if (filtered.isNotEmpty()) next[e] = filtered
+                                }
+                                if (event.emoji.isNotBlank()) {
+                                    val prevHad = m.reactions[event.emoji]?.contains(actor) == true
+                                    if (!prevHad) {
+                                        next[event.emoji] = (next[event.emoji].orEmpty() + actor).distinct()
+                                    }
+                                }
+                                m.copy(reactions = next)
+                            }
+                        }
+                    }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    localDb.applyMessageReaction(roomCode, event.targetMsgId, actor, event.emoji)
+                }
+            }
+            is ChatControlEvent.Edit -> {
+                var authorized = false
+                synchronized(msgSeen) {
+                    _messages.update { list ->
+                        list.map { m ->
+                            val sameAuthor = (mine && m.mine) || (!mine && !m.mine && (m.senderUid.isBlank() || m.senderUid == senderUid))
+                            if (m.id == event.targetMsgId && !m.deleted && sameAuthor) {
+                                authorized = true
+                                m.copy(text = event.newText, edited = true)
+                            } else {
+                                m
+                            }
+                        }
+                    }
+                }
+                if (authorized) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        localDb.applyMessageEdit(roomCode, event.targetMsgId, event.newText)
+                        refreshLocalDbSnapshots()
+                    }
+                }
+            }
+            is ChatControlEvent.Delete -> {
+                var authorized = false
+                synchronized(msgSeen) {
+                    _messages.update { list ->
+                        list.map { m ->
+                            val sameAuthor = (mine && m.mine) || (!mine && !m.mine && (m.senderUid.isBlank() || m.senderUid == senderUid))
+                            if (m.id == event.targetMsgId && sameAuthor) {
+                                authorized = true
+                                m.copy(
+                                    text = ChatProtocol.DELETED_PLACEHOLDER,
+                                    deleted = true,
+                                    reactions = emptyMap(),
+                                )
+                            } else {
+                                m
+                            }
+                        }
+                    }
+                }
+                if (authorized) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        localDb.applyMessageDeleted(roomCode, event.targetMsgId)
+                        refreshLocalDbSnapshots()
+                    }
+                }
+            }
+            is ChatControlEvent.Typing -> {
+                if (!mine) {
+                    typingClearJob?.cancel()
+                    if (event.isTyping) {
+                        val label = _peers.value.firstOrNull { it.id != clientId }?.name?.ifBlank { "Friend" } ?: "Friend"
+                        _peerTypingName.value = label
+                        typingClearJob = viewModelScope.launch {
+                            delay(5_500L)
+                            _peerTypingName.value = ""
+                        }
+                    } else {
+                        _peerTypingName.value = ""
+                    }
+                }
             }
         }
     }
@@ -239,10 +429,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         playlistLoadJob?.cancel(); playlistLoadJob = null
         playlistQueueJob?.cancel(); playlistQueueJob = null
+        typingClearJob?.cancel(); typingClearJob = null
+        _peerTypingName.value = ""
+        lastReadAckSentTs = 0L
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
         _messages.value = emptyList()
+        // Preload cached offline chat history immediately for WhatsApp-style instant open.
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = localDb.loadMessages(cleanCode, 200)
+            if (cached.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (_activeRoom.value?.code == cleanCode) {
+                        addMessages(cached, persist = false)
+                    }
+                }
+            }
+            localDb.setRoomUnreadCount(cleanCode, 0)
+            refreshLocalDbSnapshots()
+        }
         _peers.value = emptyList()
         _currentVideoId.value = ""
         _videoQueue.value = emptyList()
@@ -293,10 +499,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     msgSeen.clear()
                     kept.forEach { msgSeen.add(it.id) }
                 }
+                viewModelScope.launch(Dispatchers.IO) {
+                    localDb.clearRoomMessages(cleanCode, clearedAt)
+                    refreshLocalDbSnapshots()
+                }
             },
             onMusicVolume = { vol -> _musicVolume.value = vol.coerceIn(0f, 1f) },
             onCrossfade = { mode, sec ->
                 _roomCrossfade.value = CrossfadeMode.coerce(mode) to CrossfadeMode.clampSeconds(sec)
+            },
+            onControl = { event, senderUid, _, mine ->
+                handleControlEvent(cleanCode, event, senderUid, mine)
+            },
+            onMessageAcked = { msgId, status ->
+                synchronized(msgSeen) {
+                    _messages.update { list ->
+                        list.map { m ->
+                            if (m.id == msgId && statusRank(status) > statusRank(m.status)) {
+                                m.copy(status = status)
+                            } else {
+                                m
+                            }
+                        }
+                    }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    localDb.updateMessageStatus(cleanCode, msgId, status)
+                    refreshLocalDbSnapshots()
+                }
             },
         )
         client = c
@@ -573,6 +803,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         _openChatNonce.value = _openChatNonce.value + 1
         googleSync.sendRoomInvite(friend.roomCode, effectiveName)
+        recordCallStart(friend.roomCode, friend.friendLabel.ifBlank { "Friend" }, friend.friendEmail, CallDirection.OUTGOING, "INVITE")
         addSystemMessage("Room invite sent to ${friend.friendLabel.ifBlank { "Friend" }}")
     }
 
@@ -602,6 +833,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             title = title,
         )
         _openChatNonce.value = _openChatNonce.value + 1
+        recordCallStart(invite.roomCode, title, friendEmail, CallDirection.INCOMING, "INVITE")
         googleSync.respondToRoomInvite(
             roomCode = invite.roomCode,
             friendEmail = friendEmail,
@@ -619,6 +851,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .ifBlank { acc.displayName.ifBlank { acc.email.substringBefore("@").ifBlank { "Friend" } } }
         val friendEmail = invite.fromEmail.trim().lowercase().ifBlank {
             savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendEmail.orEmpty()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.insertCallLog(
+                roomCode = invite.roomCode,
+                peerName = invite.fromName.ifBlank { "Friend" },
+                peerEmail = friendEmail,
+                direction = CallDirection.MISSED,
+                startedAtMs = invite.inviteAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                durationSec = 0,
+                kind = "INVITE",
+            )
+            refreshLocalDbSnapshots()
         }
         googleSync.respondToRoomInvite(
             roomCode = invite.roomCode,
@@ -642,6 +886,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun leaveRoom(onCleanupDone: (() -> Unit)? = null) {
+        finalizeActiveCallLog()
+        typingClearJob?.cancel(); typingClearJob = null
+        _peerTypingName.value = ""
         playlistLoadJob?.cancel(); playlistLoadJob = null
         playlistQueueJob?.cancel(); playlistQueueJob = null
         relatedFetchJob?.cancel(); relatedFetchJob = null
@@ -675,8 +922,164 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendChat(text: String) {
-        if (text.isNotBlank()) client?.sendChat(text)
+        if (text.isNotBlank()) {
+            sendTypingState(false)
+            client?.sendChat(text)
+        }
     }
+
+    fun sendVoiceNote(durationSec: Int, localPath: String) {
+        if (durationSec <= 0 || localPath.isBlank()) return
+        client?.sendVoiceNote(durationSec = durationSec, label = "Voice note", localPath = localPath)
+    }
+
+    fun sendReactionOnMessage(msgId: String, emoji: String) {
+        val roomCode = _activeRoom.value?.code ?: return
+        handleControlEvent(roomCode, ChatControlEvent.Reaction(msgId, emoji), googleAccount.value.uid, mine = true)
+        client?.sendControlMessage(ChatProtocol.encodeReaction(msgId, emoji))
+    }
+
+    fun editChatMessage(msgId: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.isBlank()) return
+        val roomCode = _activeRoom.value?.code ?: return
+        handleControlEvent(roomCode, ChatControlEvent.Edit(msgId, clean), googleAccount.value.uid, mine = true)
+        client?.sendControlMessage(ChatProtocol.encodeEdit(msgId, clean))
+    }
+
+    fun deleteChatMessage(msgId: String) {
+        val roomCode = _activeRoom.value?.code ?: return
+        handleControlEvent(roomCode, ChatControlEvent.Delete(msgId), googleAccount.value.uid, mine = true)
+        client?.sendControlMessage(ChatProtocol.encodeDelete(msgId))
+    }
+
+    fun toggleStarMessage(msgId: String) {
+        val roomCode = _activeRoom.value?.code ?: return
+        var newStarred = false
+        synchronized(msgSeen) {
+            _messages.update { list ->
+                list.map { m ->
+                    if (m.id == msgId) {
+                        newStarred = !m.starred
+                        m.copy(starred = newStarred)
+                    } else {
+                        m
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.setMessageStarred(roomCode, msgId, newStarred)
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    fun sendTypingState(isTyping: Boolean) {
+        if (!typingIndicatorsEnabledFlow.value) return
+        val now = System.currentTimeMillis()
+        if (isTyping == lastTypingSentState && now - lastTypingSentAtMs < 4_000L) return
+        if (!isTyping && !lastTypingSentState) return
+        lastTypingSentState = isTyping
+        lastTypingSentAtMs = now
+        client?.sendControlMessage(ChatProtocol.encodeTyping(isTyping))
+    }
+
+    fun markRoomChatRead() {
+        val room = _activeRoom.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.setRoomUnreadCount(room.code, 0)
+            refreshLocalDbSnapshots()
+        }
+        if (!readReceiptsEnabledFlow.value) return
+        val latestIncomingTs = _messages.value.lastOrNull { !it.mine && it.name != "System" }?.ts ?: return
+        if (latestIncomingTs > lastReadAckSentTs) {
+            lastReadAckSentTs = latestIncomingTs
+            client?.sendControlMessage(ChatProtocol.encodeReadAck(latestIncomingTs))
+        }
+    }
+
+    fun updateRoomUnreadCount(roomCode: String, unreadCount: Int) {
+        if (roomCode.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.setRoomUnreadCount(roomCode, unreadCount)
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    fun togglePinRoom(roomCode: String, pinned: Boolean, title: String, friendEmail: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.setRoomPinned(roomCode, pinned, title, friendEmail)
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    fun toggleMuteRoom(roomCode: String, muted: Boolean, title: String, friendEmail: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.setRoomMuted(roomCode, muted, title, friendEmail)
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    fun setRoomWallpaper(roomCode: String, wallpaperId: Int, title: String, friendEmail: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.setRoomWallpaper(roomCode, wallpaperId, title, friendEmail)
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    private fun recordCallStart(
+        roomCode: String,
+        peerName: String,
+        peerEmail: String,
+        direction: CallDirection,
+        kind: String,
+    ) {
+        finalizeActiveCallLog()
+        val now = System.currentTimeMillis()
+        activeCallStartedMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = localDb.insertCallLog(
+                roomCode = roomCode,
+                peerName = peerName,
+                peerEmail = peerEmail,
+                direction = direction,
+                startedAtMs = now,
+                durationSec = 0,
+                kind = kind,
+            )
+            activeCallLogId = id
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    private fun finalizeActiveCallLog() {
+        val id = activeCallLogId
+        val started = activeCallStartedMs
+        activeCallLogId = 0L
+        activeCallStartedMs = 0L
+        if (id > 0L && started > 0L) {
+            val durSec = ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(0)
+            viewModelScope.launch(Dispatchers.IO) {
+                localDb.updateCallLogDuration(id, durSec)
+                refreshLocalDbSnapshots()
+            }
+        }
+    }
+
+    fun clearCallLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.clearCallLogs()
+            refreshLocalDbSnapshots()
+        }
+    }
+
+    fun setThemeMode(mode: Int) = AppSettingsStore.setThemeMode(appContext, mode)
+    fun setChatWallpaperId(id: Int) = AppSettingsStore.setChatWallpaperId(appContext, id)
+    fun setAppLockEnabled(enabled: Boolean) = AppSettingsStore.setAppLockEnabled(appContext, enabled)
+    fun setAppLockTimeoutSec(seconds: Int) = AppSettingsStore.setAppLockTimeoutSec(appContext, seconds)
+    fun setReadReceiptsEnabled(enabled: Boolean) = AppSettingsStore.setReadReceiptsEnabled(appContext, enabled)
+    fun setTypingIndicatorsEnabled(enabled: Boolean) = AppSettingsStore.setTypingIndicatorsEnabled(appContext, enabled)
+    fun setInviteRingtoneEnabled(enabled: Boolean) = AppSettingsStore.setInviteRingtoneEnabled(appContext, enabled)
 
     fun sendReaction(emoji: String) {
         if (emoji.isNotBlank()) client?.sendReaction(emoji)

@@ -5,6 +5,9 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -135,11 +138,101 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFF15C6D),
 )
 
+@Immutable
+data class WpColors(
+    val isDark: Boolean,
+    val bg: Color,
+    val header: Color,
+    val card: Color,
+    val cardElevated: Color,
+    val field: Color,
+    val line: Color,
+    val ink: Color,
+    val muted: Color,
+    val hint: Color,
+    val outBubble: Color,
+    val inBubble: Color,
+    val outMeta: Color,
+    val navBar: Color,
+    val navIndicator: Color,
+    val accent: Color,
+    val accentSoft: Color,
+    val sky: Color,
+    val danger: Color,
+    val amber: Color,
+)
+
+private val DarkWpColors = WpColors(
+    isDark = true,
+    bg = Wa.DarkBg,
+    header = Wa.DarkHeader,
+    card = Color(0xFF0F171F),
+    cardElevated = Wa.DarkCard,
+    field = Color(0xFF141E26),
+    line = Wa.DarkLine,
+    ink = Wa.DarkText,
+    muted = Wa.DarkMuted,
+    hint = Color(0xFF6B7C8A),
+    outBubble = Wa.OutDark,
+    inBubble = Wa.InDark,
+    outMeta = Color(0xFF8CD9BF),
+    navBar = Color(0xFF0C1319),
+    navIndicator = Color(0xFF103729),
+    accent = Wa.Green,
+    accentSoft = Color(0x2800A884),
+    sky = Wa.Sky,
+    danger = Color(0xFFFF7A8A),
+    amber = Wa.Amber,
+)
+
+private val LightWpColors = WpColors(
+    isDark = false,
+    bg = Wa.LightBg,
+    header = Wa.LightCard,
+    card = Wa.LightCard,
+    cardElevated = Color(0xFFFAFBFC),
+    field = Wa.LightField,
+    line = Wa.LightLine,
+    ink = Wa.Ink,
+    muted = Wa.Muted,
+    hint = Wa.Hint,
+    outBubble = Wa.OutLight,
+    inBubble = Wa.LightCard,
+    outMeta = Color(0xFF4F7A5E),
+    navBar = Color(0xFFFFFFFF),
+    navIndicator = Color(0xFFD8FDD2),
+    accent = Wa.GreenDark,
+    accentSoft = Wa.Mint,
+    sky = Color(0xFF0284C7),
+    danger = Wa.Red,
+    amber = Color(0xFFD97706),
+)
+
+val LocalWpColors = staticCompositionLocalOf { DarkWpColors }
+
+val TabularNumStyle = TextStyle(fontFeatureSettings = "tnum")
+
+object ThemeMode {
+    const val SYSTEM = 0
+    const val DARK = 1
+    const val LIGHT = 2
+
+    fun coerce(value: Int): Int = value.coerceIn(SYSTEM, LIGHT)
+    fun label(mode: Int): String = when (coerce(mode)) {
+        LIGHT -> "Light"
+        DARK -> "Dark"
+        else -> "System"
+    }
+}
+
 @Composable
 fun WatchPartyTheme(darkTheme: Boolean = true, content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = AppTypography,
-        content = content,
-    )
+    val wpColors = if (darkTheme) DarkWpColors else LightWpColors
+    CompositionLocalProvider(LocalWpColors provides wpColors) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkColors else LightColors,
+            typography = AppTypography,
+            content = content,
+        )
+    }
 }

@@ -47,7 +47,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import com.watchparty.app.core.db.CallDirection
+import com.watchparty.app.core.db.WatchPartyDb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,7 +67,7 @@ data class IncomingRoomInvite(
 
 object RoomInviteNotifier {
     private const val TAG = "WatchPartyInviteNotif"
-    const val CHANNEL_ID = "watchparty_room_invites_v1"
+    const val CHANNEL_ID = "watchparty_room_invites_v2"
     const val ACTION_JOIN_INVITE = "com.watchparty.app.ACTION_JOIN_INVITE"
     const val ACTION_CANCEL_INVITE = "com.watchparty.app.ACTION_CANCEL_INVITE"
     const val EXTRA_ROOM_CODE = "invite_room_code"
@@ -84,9 +87,10 @@ object RoomInviteNotifier {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_REQUEST)
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         val channel = NotificationChannel(
@@ -151,21 +155,45 @@ object RoomInviteNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(appCtx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setColor(0xFF00A884.toInt())
             .setContentTitle("$sender invited you to Watch Party")
             .setContentText("Tap Join to enter the synced room")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOngoing(true)
             .setAutoCancel(true)
             .setTimeoutAfter(120_000L)
             .setContentIntent(joinPi)
-            .addAction(0, "Join", joinPi)
-            .addAction(0, "Cancel", cancelPi)
-            .build()
+
+        if (!AppSettingsStore.inviteRingtoneEnabledFlow.value) {
+            builder.setSilent(true)
+        } else {
+            builder.setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
+        }
+
+        val canFullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = appCtx.getSystemService(NotificationManager::class.java)
+            nm?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+        if (canFullScreen) {
+            builder.setFullScreenIntent(joinPi, true)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val caller = Person.Builder().setName(sender).setImportant(true).build()
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(caller, cancelPi, joinPi),
+            )
+        } else {
+            builder.addAction(0, "Join", joinPi)
+            builder.addAction(0, "Decline", cancelPi)
+        }
+        val notification = builder.build()
 
         try {
             NotificationManagerCompat.from(appCtx).notify(notifId, notification)
@@ -219,6 +247,18 @@ class InviteActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
+                try {
+                    WatchPartyDb.get(appCtx).insertCallLog(
+                        roomCode = roomCode,
+                        peerName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().ifBlank { "Friend" },
+                        peerEmail = fromEmail,
+                        direction = CallDirection.MISSED,
+                        startedAtMs = System.currentTimeMillis(),
+                        durationSec = 0,
+                        kind = "INVITE",
+                    )
+                } catch (_: Throwable) {
+                }
                 withTimeoutOrNull(7_000L) {
                     GoogleSyncManager.respondToInviteStandalone(
                         context = appCtx,
