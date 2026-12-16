@@ -1,5 +1,9 @@
 .gradle/
 **/build/
+.kotlin/
+.build-outputs/
+.aistudio/
+public/assets/
 local.properties
 keystore.properties
 .idea/
