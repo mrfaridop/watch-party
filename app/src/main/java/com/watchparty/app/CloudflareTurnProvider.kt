@@ -408,42 +408,116 @@ object CloudflareTurnProvider {
         return if (clean.startsWith("https://", ignoreCase = true)) clean else ""
     }
 
-    const val WORKER_JS_TEMPLATE: String = """// Watch Party - Cloudflare Calls TURN Credential Worker (1 TB/month FREE)
-// 1. Cloudflare Dashboard -> Realtime -> TURN -> Create TURN Key -> copy TURN_KEY_ID & API Token
-// 2. Workers & Pages -> Create Worker -> paste this code -> Deploy
-// 3. Worker Settings -> Variables & Secrets -> Add Secrets:
-//    CF_TURN_KEY_ID     = <your TURN Key ID>
-//    CF_TURN_API_TOKEN  = <your TURN API Token>
-// 4. Paste your Worker URL (https://...workers.dev) in Watch Party -> Admin -> Controls!
+    const val WORKER_JS_TEMPLATE: String = """// Watch Party - Unified Cloudflare Worker (Agora RTC Token + Cloudflare TURN)
+// 100% Free Tier - Single-file deploy (zero external dependencies)
+// 1. Cloudflare Dashboard -> Workers & Pages -> open your Worker -> Edit Code -> paste -> Deploy
+// 2. Settings -> Variables & Secrets -> Add Secrets:
+//    AGORA_APP_ID          = <your 32-char Agora App ID>
+//    AGORA_APP_CERTIFICATE = <your 32-char Agora Primary Certificate>
+//    CF_TURN_KEY_ID        = <your Cloudflare TURN Key ID>
+//    CF_TURN_API_TOKEN     = <your Cloudflare TURN API Token>
+// 3. Watch Party -> Admin -> Controls -> tap "Test Agora" & "Test TURN"!
+
+const AGORA_VERSION = '007';
+const SERVICE_RTC = 1;
+const te = new TextEncoder();
+
+class TokenBuf {
+  constructor() { this.c = []; this.n = 0; }
+  u16(v) { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v & 0xffff, true); this.c.push(b); this.n += 2; return this; }
+  u32(v) { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); this.c.push(b); this.n += 4; return this; }
+  bytes(b) { this.u16(b.length); this.c.push(b); this.n += b.length; return this; }
+  str(s) { return this.bytes(te.encode(s)); }
+  map32(entries) {
+    const sorted = [...entries].sort((a, b) => a[0] - b[0]);
+    this.u16(sorted.length);
+    for (const [k, v] of sorted) { this.u16(k); this.u32(v); }
+    return this;
+  }
+  pack() {
+    const out = new Uint8Array(this.n);
+    let o = 0;
+    for (const x of this.c) { out.set(x, o); o += x.length; }
+    return out;
+  }
+}
+
+async function hmac(keyBytes, msgBytes) {
+  const k = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, msgBytes));
+}
+
+async function deflateZlib(bytes) {
+  const cs = new CompressionStream('deflate');
+  const w = cs.writable.getWriter();
+  w.write(bytes);
+  w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+
+function toB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+const isHex32 = (v) => typeof v === 'string' && /^[0-9a-fA-F]{32}${'$'}/.test(v.trim());
+
+async function buildAgoraToken007(appId, cert, channel, uid, ttl) {
+  const issueTs = Math.floor(Date.now() / 1000);
+  const salt = Math.floor(Math.random() * 99999999) + 1;
+  const uidStr = Number(uid) === 0 ? '' : String(uid);
+  let signing = await hmac(new TokenBuf().u32(issueTs).pack(), te.encode(cert));
+  signing = await hmac(new TokenBuf().u32(salt).pack(), signing);
+  const svc = new TokenBuf().u16(SERVICE_RTC).map32([[1, ttl], [2, ttl], [3, ttl], [4, ttl]]).str(channel).str(uidStr).pack();
+  const hdr = new TokenBuf().str(appId).u32(issueTs).u32(ttl).u32(salt).u16(1).pack();
+  const info = new Uint8Array(hdr.length + svc.length);
+  info.set(hdr, 0);
+  info.set(svc, hdr.length);
+  const sig = new TokenBuf().bytes(await hmac(signing, info)).pack();
+  const body = new Uint8Array(sig.length + info.length);
+  body.set(sig, 0);
+  body.set(info, sig.length);
+  return { token: AGORA_VERSION + toB64(await deflateZlib(body)), expiresAt: issueTs + ttl };
+}
+
+async function handleAgoraToken(request, env, url) {
+  const appId = (env.AGORA_APP_ID || '').trim();
+  const cert = (env.AGORA_APP_CERTIFICATE || '').trim();
+  if (!isHex32(appId) || !isHex32(cert)) {
+    return Response.json({ configured: false, error: 'Missing AGORA_APP_ID or AGORA_APP_CERTIFICATE' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+  }
+  let ch = (url.searchParams.get('channel') || '').trim().replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64);
+  if (!ch) return Response.json({ configured: true, error: 'Missing channel' }, { status: 400 });
+  const uid = Math.max(0, Math.min(2147483647, parseInt(url.searchParams.get('uid') || '0', 10) || 0));
+  const ttl = Math.max(300, Math.min(86400, parseInt(url.searchParams.get('ttl') || '7200', 10) || 7200));
+  const { token, expiresAt } = await buildAgoraToken007(appId, cert, ch, uid, ttl);
+  return Response.json({ configured: true, appId, token, channel: ch, uid, ttl, expiresAt, colo: request.cf?.colo || '' }, { headers: { 'Cache-Control': 'no-store' } });
+}
 
 export default {
   async fetch(request, env) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204 });
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
+    const url = new URL(request.url);
+    if (url.pathname.replace(/\/+${'$'}/, '') === '/agora-token') {
+      return handleAgoraToken(request, env, url);
     }
     const keyId = env.CF_TURN_KEY_ID;
     const token = env.CF_TURN_API_TOKEN;
     if (!keyId || !token) {
-      return Response.json({ error: "Missing CF_TURN_KEY_ID or CF_TURN_API_TOKEN" }, { status: 500 });
+      return Response.json({ error: 'Missing CF_TURN_KEY_ID or CF_TURN_API_TOKEN' }, { status: 500 });
     }
     const resp = await fetch(
       `https://rtc.live.cloudflare.com/v1/turn/keys/${'$'}{keyId}/credentials/generate-ice-servers`,
       {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${'$'}{token}`,
-          "Content-Type": "application/json",
-        },
+        method: 'POST',
+        headers: { Authorization: `Bearer ${'$'}{token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ttl: 86400 }),
       }
     );
-    const data = await resp.text();
-    return new Response(data, {
+    return new Response(await resp.text(), {
       status: resp.status,
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": "no-store",
-      },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   },
 };"""

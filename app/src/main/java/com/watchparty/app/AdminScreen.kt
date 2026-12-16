@@ -816,6 +816,8 @@ private fun AdminControlsTab(
     var turnEndpoint by remember(currentSettings) { mutableStateOf(currentSettings.cloudflareTurnEndpoint) }
     var testingTurn by remember { mutableStateOf(false) }
     var turnTestResult by remember { mutableStateOf<CloudflareTurnTestResult?>(null) }
+    var testingAgora by remember { mutableStateOf(false) }
+    var agoraTestResult by remember { mutableStateOf<AgoraTokenProvider.AgoraTestResult?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -937,8 +939,8 @@ private fun AdminControlsTab(
         }
     }
 
-    // ---- 5) Voice Engine: WebRTC M150 + Cloudflare TURN (1 TB/mo Free) ----
-    AdminPanelCard(title = "Voice Engine · WebRTC M150 + Cloudflare TURN") {
+    // ---- 5) Voice Engine: Agora HD (APAC) + WebRTC M150 + Cloudflare TURN ----
+    AdminPanelCard(title = "Voice Engine · Agora HD + WebRTC M150") {
         val cfActive = CloudflareTurnProvider.isCloudflareTurnActive()
         val cfEdge = CloudflareTurnProvider.lastEdgeLabel
         Row(
@@ -946,18 +948,19 @@ private fun AdminControlsTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            MiniBadge("Agora HD", Color(0xFF00B4D8))
             MiniBadge("WebRTC M150", Wa.Green)
             MiniBadge(
                 text = when {
-                    cfActive && cfEdge.isNotBlank() -> "CF TURN · $cfEdge"
-                    cfActive -> "Cloudflare TURN Live"
-                    else -> "CF STUN + Fallback"
+                    cfActive && cfEdge.isNotBlank() -> "CF · $cfEdge"
+                    cfActive -> "CF TURN Live"
+                    else -> "STUN Fallback"
                 },
                 color = if (cfActive) Color(0xFF25D366) else Color(0xFFFFB74D),
             )
         }
         Text(
-            text = "Enter your Cloudflare TURN Worker URL for low-latency regional edge relays (1 TB/mo free). Leave blank to use Cloudflare STUN with OpenRelay fallback.",
+            text = "Your single Cloudflare Worker powers both Agora HD Voice tokens (/agora-token, 10k mins/mo free) and Cloudflare TURN fallback (1 TB/mo free). Add AGORA_APP_ID & AGORA_APP_CERTIFICATE in Worker Secrets.",
             color = Wa.DarkMuted,
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -967,6 +970,7 @@ private fun AdminControlsTab(
             onValueChange = {
                 turnEndpoint = it.take(256)
                 turnTestResult = null
+                agoraTestResult = null
             },
             placeholder = "https://watchparty-turn.yourname.workers.dev",
             dark = true,
@@ -978,6 +982,34 @@ private fun AdminControlsTab(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Wa.DarkHeader)
+                    .border(1.dp, Color(0xFF00B4D8).copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .hyperClickable(
+                        enabled = !testingAgora,
+                        onClick = {
+                            testingAgora = true
+                            agoraTestResult = null
+                            scope.launch {
+                                val res = AgoraTokenProvider.testEndpoint(turnEndpoint)
+                                agoraTestResult = res
+                                testingAgora = false
+                            }
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (testingAgora) "Testing…" else "Test Agora",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1006,34 +1038,46 @@ private fun AdminControlsTab(
                     fontWeight = FontWeight.Bold,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Wa.DarkHeader)
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
-                    .hyperClickable(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(
-                                ClipData.newPlainText(
-                                    "Cloudflare TURN Worker",
-                                    CloudflareTurnProvider.WORKER_JS_TEMPLATE,
-                                ),
-                            )
-                            Toast.makeText(context, "Cloudflare Worker code copied!", Toast.LENGTH_SHORT).show()
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Copy Worker Code",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Wa.DarkHeader)
+                .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
+                .hyperClickable(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "Watch Party Unified Cloudflare Worker",
+                                CloudflareTurnProvider.WORKER_JS_TEMPLATE,
+                            ),
+                        )
+                        Toast.makeText(context, "Unified Agora + TURN Worker code copied!", Toast.LENGTH_SHORT).show()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Copy Unified Worker Code (Agora + TURN)",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        agoraTestResult?.let { res ->
+            Text(
+                text = res.summary,
+                color = when {
+                    res.ok -> Color(0xFF25D366)
+                    !res.configured -> Color(0xFFFFB74D)
+                    else -> Color(0xFFFF6B6B)
+                },
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
         turnTestResult?.let { res ->
             Text(

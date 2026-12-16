@@ -35,6 +35,7 @@ class RoomPlaybackController(
     val voiceManager = VoiceCallManager(
         context = appContext,
         myClientId = vm.clientId,
+        roomCode = roomCode,
         onSendVoiceActive = { active, force -> vm.setVoiceActive(active, force) },
         onSendSignal = { target, session, type, sdp, candidates ->
             vm.sendVoiceSignal(target, session, type, sdp, candidates)

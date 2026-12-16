@@ -32,6 +32,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import io.agora.rtc2.ChannelMediaOptions
+import io.agora.rtc2.Constants
+import io.agora.rtc2.IRtcEngineEventHandler
+import io.agora.rtc2.RtcEngine
+import io.agora.rtc2.RtcEngineConfig
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -115,6 +122,7 @@ data class VoiceDiagnosticsSnapshot(
 class VoiceCallManager(
     context: Context,
     private val myClientId: String,
+    private val roomCode: String = "",
     private val onSendVoiceActive: (active: Boolean, force: Boolean) -> Unit,
     private val onSendSignal: (
         targetClientId: String,
@@ -156,6 +164,10 @@ class VoiceCallManager(
     private val webrtcDisposeExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wp-webrtc-dispose").apply { isDaemon = true }
     }
+    private val agoraLifecycleExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "wp-agora-lifecycle").apply { isDaemon = true }
+    }
+    private val agoraDispatcher = agoraLifecycleExecutor.asCoroutineDispatcher()
 
     var voiceEnabled by mutableStateOf(false)
         private set
@@ -175,6 +187,10 @@ class VoiceCallManager(
         private set
     var autoDuckEnabled by mutableStateOf(AppSettingsStore.getAutoDuckEnabled(appCtx))
         private set
+    var agoraVoiceEnabled by mutableStateOf(AppSettingsStore.getAgoraVoiceEnabled(appCtx))
+        private set
+    var activeVoiceEngineLabel by mutableStateOf("WebRTC")
+        private set
     var bluetoothMicEnabled by mutableStateOf(true)
         private set
     var bluetoothHeadsetConnected by mutableStateOf(false)
@@ -189,6 +205,18 @@ class VoiceCallManager(
         private set
     var diagnostics by mutableStateOf(VoiceDiagnosticsSnapshot())
         private set
+
+    @Volatile
+    private var agoraEngine: RtcEngine? = null
+    @Volatile
+    private var agoraActive: Boolean = false
+    @Volatile
+    private var agoraConnecting: Boolean = false
+    private var agoraTokenJob: Job? = null
+    private var remoteAgoraUid: Int = 0
+    private var agoraEdgeLabel: String = ""
+    private val agoraLocalUid: Int = AgoraTokenProvider.deterministicUidFor(myClientId)
+    private var agoraGeneration: Long = 0L
 
     private var factory: PeerConnectionFactory? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
@@ -319,6 +347,23 @@ class VoiceCallManager(
                 }
             }
         }
+        scope.launch {
+            AppSettingsStore.agoraVoiceEnabledFlow.collect { enabled ->
+                if (agoraVoiceEnabled != enabled) {
+                    agoraVoiceEnabled = enabled
+                }
+            }
+        }
+    }
+
+    fun setAgoraVoicePreference(enabled: Boolean) {
+        if (agoraVoiceEnabled == enabled) return
+        agoraVoiceEnabled = enabled
+        AppSettingsStore.setAgoraVoiceEnabled(appCtx, enabled)
+        if (voiceEnabled) {
+            stopVoiceMode()
+            startVoiceMode()
+        }
     }
 
     fun refreshAudioRouting() {
@@ -331,6 +376,17 @@ class VoiceCallManager(
                     baseNonBtCaptureProfile()
                 }
             }
+            refreshDiagnosticsSnapshot()
+            return
+        }
+        if (agoraActive || agoraConnecting) {
+            val useSpeaker = !hasBluetoothAudioOutputDevice() && !hasWiredOrUsbAudioOutputDevice()
+            try {
+                agoraEngine?.setEnableSpeakerphone(useSpeaker)
+            } catch (_: Throwable) {
+            }
+            applyRemoteVoiceGain()
+            updateMusicDuckState()
             refreshDiagnosticsSnapshot()
             return
         }
@@ -362,10 +418,15 @@ class VoiceCallManager(
         selfMuted = !selfMuted
         val micActive = !selfMuted && !pausedForExternalCall
         try {
-            localAudioTrack?.setEnabled(micActive)
-            audioDeviceModule?.setMicrophoneMute(!micActive)
+            if (agoraActive || agoraConnecting) {
+                agoraEngine?.muteLocalAudioStream(!micActive)
+            } else {
+                localAudioTrack?.setEnabled(micActive)
+                audioDeviceModule?.setMicrophoneMute(!micActive)
+            }
         } catch (_: Throwable) {
         }
+        refreshDiagnosticsSnapshot()
         return selfMuted
     }
 
@@ -429,10 +490,21 @@ class VoiceCallManager(
         return (base * voiceGain.toDouble()).coerceIn(0.3, maxCap)
     }
 
+    private fun desiredAgoraPlaybackVolume(): Int {
+        // Agora adjustPlaybackSignalVolume accepts 0..400 (100 = original gain).
+        // Map voiceGain (0.2..2.0) cleanly without clipping, with gentle boost option.
+        val boost = if (voiceBoostEnabled) 1.18f else 1.0f
+        return (voiceGain * 110f * boost).toInt().coerceIn(20, 260)
+    }
+
     private fun applyRemoteVoiceGain() {
         try {
-            remoteAudioTrack?.setEnabled(true)
-            remoteAudioTrack?.setVolume(desiredRemoteVoiceVolume())
+            if (agoraActive || agoraConnecting) {
+                agoraEngine?.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
+            } else {
+                remoteAudioTrack?.setEnabled(true)
+                remoteAudioTrack?.setVolume(desiredRemoteVoiceVolume())
+            }
         } catch (_: Throwable) {
         }
     }
@@ -451,7 +523,7 @@ class VoiceCallManager(
 
     private fun formatConnectedStatus(): String {
         val friend = remoteVoiceName.ifBlank { "Friend" }
-        return "Voice · $friend"
+        return if (agoraActive) "Agora HD · $friend" else "Voice · $friend"
     }
 
     private fun readAudioModeLabel(): String = try {
@@ -521,22 +593,40 @@ class VoiceCallManager(
         } catch (_: Throwable) {
             false
         }
+        val isAgora = agoraActive || agoraConnecting
         val trackOn = try {
-            localAudioTrack?.enabled() == true
+            if (isAgora) {
+                voiceEnabled && !selfMuted && !pausedForExternalCall
+            } else {
+                localAudioTrack?.enabled() == true
+            }
         } catch (_: Throwable) {
             false
         }
         val iceStr = try {
-            peerConnection?.iceConnectionState()?.name ?: if (voiceEnabled) "IDLE" else "OFF"
+            if (isAgora) {
+                when {
+                    agoraActive && remoteAgoraUid != 0 -> "AGORA_CONNECTED"
+                    agoraActive -> "AGORA_WAITING"
+                    else -> "AGORA_CONNECTING"
+                }
+            } else {
+                peerConnection?.iceConnectionState()?.name ?: if (voiceEnabled) "IDLE" else "OFF"
+            }
         } catch (_: Throwable) {
             "NONE"
         }
         val recHealth = readRecordingHealthInfo()
+        val effectiveRoute = if (isAgora) {
+            if (agoraEdgeLabel.isNotBlank()) "Agora SD-RTN ($agoraEdgeLabel)" else "Agora SD-RTN (APAC)"
+        } else {
+            lastIceRouteLabel
+        }
         diagnostics = VoiceDiagnosticsSnapshot(
-            micProfileLabel = activeMicProfile.label,
+            micProfileLabel = if (isAgora) "Agora HD · Game Streaming" else activeMicProfile.label,
             micPermissionGranted = permGranted,
-            audioRecordRunning = audioRecordRunningFlag,
-            localMicLevelPct = if (audioRecordRunningFlag && !recHealth.silencedBySystem) latestLocalMicPeakPct else 0,
+            audioRecordRunning = if (isAgora) trackOn else audioRecordRunningFlag,
+            localMicLevelPct = if ((if (isAgora) trackOn else audioRecordRunningFlag) && !recHealth.silencedBySystem) latestLocalMicPeakPct else 0,
             localNonZeroFrames = localNonZeroFrameCount,
             localZeroFrames = localZeroFrameCount,
             outboundPacketsSent = lastOutboundPacketsSent,
@@ -546,9 +636,9 @@ class VoiceCallManager(
             packetLossPct = lastPacketLossPct,
             jitterMs = lastJitterMs,
             activeBitrateKbps = (currentTargetBitrateBps / 1000).coerceIn(16, 64),
-            audioRedActive = audioRedNegotiated,
+            audioRedActive = if (isAgora) true else audioRedNegotiated,
             iceState = iceStr,
-            iceRoute = lastIceRouteLabel,
+            iceRoute = effectiveRoute,
             pingMs = voicePingMs,
             audioModeLabel = readAudioModeLabel(),
             systemMicMuted = sysMuted,
@@ -890,6 +980,12 @@ class VoiceCallManager(
 
     fun retryVoice() {
         if (voiceEnabled) {
+            if (agoraActive || agoraConnecting || shouldAttemptAgora()) {
+                AgoraTokenProvider.invalidateCache()
+                stopVoiceMode()
+                startVoiceMode()
+                return
+            }
             offerRetryCount = 0
             iceReconnectCount = 0
             if (voiceStatus == VoiceStatus.ERROR) {
@@ -935,6 +1031,28 @@ class VoiceCallManager(
         remoteVoiceName = (remoteOnVoice ?: remotePeer)?.name?.takeIf { it.isNotBlank() } ?: "Friend"
 
         if (!voiceEnabled) return
+
+        // While Agora HD Voice is active or connecting, Agora SD-RTN manages peer join/leave directly.
+        if (agoraActive || agoraConnecting) {
+            if (agoraActive) {
+                if (remoteAgoraUid != 0) {
+                    voiceStatus = VoiceStatus.CONNECTED
+                    statusMessage = if (pausedForExternalCall) {
+                        "Phone call · Mic paused"
+                    } else {
+                        formatConnectedStatus()
+                    }
+                } else {
+                    voiceStatus = VoiceStatus.WAITING_FRIEND
+                    statusMessage = if (remotePeer == null) {
+                        "Agora HD · Waiting for friend…"
+                    } else {
+                        "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
+                    }
+                }
+            }
+            return
+        }
 
         if (remoteOnVoice == null) {
             // Guard against signaling-vs-presence race: if we already have a live/recent call
@@ -989,6 +1107,18 @@ class VoiceCallManager(
             return
         }
 
+        // Seamless backwards-compatibility: if we are waiting alone on Agora and a friend
+        // on WebRTC (older app version or Agora disabled) sends a WebRTC offer, switch to WebRTC!
+        if (agoraActive || agoraConnecting) {
+            if (remoteAgoraUid == 0 && signal.type == "offer") {
+                fallbackFromAgoraToWebRtc(
+                    reason = "Friend on WebRTC",
+                    replaySignal = signal,
+                )
+            }
+            return
+        }
+
         lastSignalPeerId = signal.senderClientId
         lastSignalAtElapsedMs = SystemClock.elapsedRealtime()
 
@@ -1004,9 +1134,346 @@ class VoiceCallManager(
         }
     }
 
+    private fun shouldAttemptAgora(): Boolean {
+        return agoraVoiceEnabled &&
+            roomCode.isNotBlank() &&
+            CloudflareTurnProvider.configuredEndpointUrl.isNotBlank()
+    }
+
     private fun startVoiceMode() {
         commModeScoRebindAttempted = false
         manualCommModeOverride = false
+        lastDiagnosticError = "None"
+        if (shouldAttemptAgora()) {
+            startAgoraPipeline()
+            return
+        }
+        startWebRtcPipeline()
+    }
+
+    private fun startAgoraPipeline() {
+        val gen = ++agoraGeneration
+        agoraTokenJob?.cancel()
+        agoraActive = false
+        agoraConnecting = true
+        remoteAgoraUid = 0
+        agoraEdgeLabel = ""
+        activeVoiceEngineLabel = "Agora HD"
+
+        voiceEnabled = true
+        selfMuted = false
+        pausedForExternalCall = isExternalPhoneCallActive()
+        voiceStatus = VoiceStatus.CONNECTING
+        statusMessage = "Connecting Agora HD…"
+
+        startSystemCallbacks()
+        VoiceForegroundService.start(appCtx)
+        onVoiceCallModeChanged(true)
+        onSendVoiceActive(true, true)
+        CloudflareTurnProvider.prefetchAsync()
+
+        agoraTokenJob = scope.launch {
+            val bundle = AgoraTokenProvider.fetchToken(
+                channel = roomCode,
+                uid = agoraLocalUid,
+            )
+            if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (bundle == null) {
+                Log.i(TAG, "Agora token unavailable (${AgoraTokenProvider.lastStatusLabel}); falling back to WebRTC")
+                fallbackFromAgoraToWebRtc(reason = "Agora unavailable")
+                return@launch
+            }
+            agoraEdgeLabel = bundle.edgeColo
+            val joined = startAgoraEngineSuspend(bundle, gen)
+            if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!joined) {
+                fallbackFromAgoraToWebRtc(reason = "Agora init failed")
+            }
+        }
+    }
+
+    private suspend fun startAgoraEngineSuspend(
+        bundle: AgoraTokenProvider.AgoraTokenBundle,
+        gen: Long,
+    ): Boolean = withContext(agoraDispatcher) {
+        try {
+            // Ensure any previous instance is cleanly torn down on this sequential thread first.
+            try {
+                agoraEngine?.leaveChannel()
+            } catch (_: Throwable) {
+            }
+            if (agoraEngine != null) {
+                agoraEngine = null
+                try {
+                    RtcEngine.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+
+            val eventHandler = object : IRtcEngineEventHandler() {
+                override fun onJoinChannelSuccess(channel: String?, uid: Int, elapsed: Int) {
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration) return@post
+                        agoraConnecting = false
+                        agoraActive = true
+                        activeVoiceEngineLabel = "Agora HD"
+                        if (remoteAgoraUid != 0) {
+                            voiceStatus = VoiceStatus.CONNECTED
+                            statusMessage = formatConnectedStatus()
+                        } else {
+                            voiceStatus = VoiceStatus.WAITING_FRIEND
+                            val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
+                            statusMessage = if (remotePeer == null) {
+                                "Agora HD · Waiting for friend…"
+                            } else {
+                                "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
+                            }
+                        }
+                        applyRemoteVoiceGain()
+                        updateMusicDuckState()
+                        refreshDiagnosticsSnapshot()
+                    }
+                }
+
+                override fun onUserJoined(uid: Int, elapsed: Int) {
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration) return@post
+                        remoteAgoraUid = uid
+                        voiceStatus = VoiceStatus.CONNECTED
+                        statusMessage = if (pausedForExternalCall) {
+                            "Phone call · Mic paused"
+                        } else {
+                            formatConnectedStatus()
+                        }
+                        applyRemoteVoiceGain()
+                        updateMusicDuckState()
+                        refreshDiagnosticsSnapshot()
+                    }
+                }
+
+                override fun onUserOffline(uid: Int, reason: Int) {
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration) return@post
+                        if (remoteAgoraUid == uid) {
+                            remoteAgoraUid = 0
+                            remoteSpeaking = false
+                            remoteAudioLevel = 0f
+                            voiceStatus = VoiceStatus.WAITING_FRIEND
+                            val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
+                            statusMessage = if (remotePeer == null) {
+                                "Agora HD · Waiting for friend…"
+                            } else {
+                                "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
+                            }
+                            updateMusicDuckState()
+                            refreshDiagnosticsSnapshot()
+                        }
+                    }
+                }
+
+                override fun onAudioVolumeIndication(
+                    speakers: Array<out AudioVolumeInfo>?,
+                    totalVolume: Int,
+                ) {
+                    if (speakers == null) return
+                    var localVol = -1
+                    var remoteVol = -1
+                    for (s in speakers) {
+                        if (s.uid == 0 || s.uid == agoraLocalUid) {
+                            localVol = s.volume
+                        } else {
+                            if (s.volume > remoteVol) remoteVol = s.volume
+                        }
+                    }
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        if (localVol >= 0) {
+                            val pct = ((localVol / 255f) * 100f).toInt().coerceIn(0, 100)
+                            latestLocalMicPeakPct = pct
+                            if (pct > 0) localNonZeroFrameCount++ else localZeroFrameCount++
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        if (remoteVol >= 0) {
+                            val level = (remoteVol / 180f).coerceIn(0f, 1f)
+                            remoteAudioLevel = level
+                            lastInboundLevelPct = (level * 100f).toInt().coerceIn(0, 100)
+                            if (remoteVol >= 12) {
+                                lastRemoteSpeechAtMs = now
+                                if (!remoteSpeaking) {
+                                    remoteSpeaking = true
+                                    updateMusicDuckState()
+                                }
+                            }
+                        }
+                        if (remoteSpeaking && now - lastRemoteSpeechAtMs > 550L) {
+                            remoteSpeaking = false
+                            remoteAudioLevel = 0f
+                            updateMusicDuckState()
+                        }
+                    }
+                }
+
+                override fun onRtcStats(stats: RtcStats?) {
+                    if (stats == null) return
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        val rtt = stats.lastmileDelay
+                        if (rtt > 0) {
+                            voicePingMs = rtt.coerceIn(1, 2000)
+                        }
+                        lastPacketLossPct = maxOf(stats.txPacketLossRate, stats.rxPacketLossRate).coerceIn(0, 100)
+                        lastOutboundBytesSent = stats.txAudioBytes.toLong().coerceAtLeast(0L)
+                        lastOutboundPacketsSent = (stats.txAudioBytes / 96).toLong().coerceAtLeast(0L)
+                        lastInboundPacketsReceived = (stats.rxAudioBytes / 96).toLong().coerceAtLeast(0L)
+                        currentTargetBitrateBps = (stats.txAudioKBitRate * 1000).coerceIn(16_000, 64_000)
+                        refreshDiagnosticsSnapshot()
+                    }
+                }
+
+                override fun onTokenPrivilegeWillExpire(token: String?) {
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        scope.launch {
+                            val fresh = AgoraTokenProvider.fetchToken(
+                                channel = bundle.channel,
+                                uid = agoraLocalUid,
+                                forceRefresh = true,
+                            )
+                            if (fresh != null && voiceEnabled && gen == agoraGeneration) {
+                                try {
+                                    agoraEngine?.renewToken(fresh.token)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                    }
+                }
+
+                override fun onConnectionStateChanged(state: Int, reason: Int) {
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration) return@post
+                        when (state) {
+                            Constants.CONNECTION_STATE_RECONNECTING -> {
+                                voiceStatus = VoiceStatus.CONNECTING
+                                statusMessage = "Reconnecting Agora HD…"
+                            }
+                            Constants.CONNECTION_STATE_CONNECTED -> {
+                                if (remoteAgoraUid != 0) {
+                                    voiceStatus = VoiceStatus.CONNECTED
+                                    statusMessage = formatConnectedStatus()
+                                }
+                            }
+                            Constants.CONNECTION_STATE_FAILED -> {
+                                lastDiagnosticError = "Agora connection failed ($reason)"
+                                fallbackFromAgoraToWebRtc("Agora connection lost")
+                            }
+                        }
+                        refreshDiagnosticsSnapshot()
+                    }
+                }
+
+                override fun onError(err: Int) {
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration) return@post
+                        lastDiagnosticError = "Agora err $err"
+                        Log.w(TAG, "Agora RTC error code=$err")
+                        // Fatal auth/token/appId/quota errors -> immediately fall back to WebRTC so voice never dies
+                        if (err == Constants.ERR_INVALID_APP_ID ||
+                            err == Constants.ERR_INVALID_TOKEN ||
+                            err == Constants.ERR_TOKEN_EXPIRED ||
+                            err == Constants.ERR_NOT_INITIALIZED ||
+                            err == Constants.ERR_JOIN_CHANNEL_REJECTED ||
+                            err == Constants.ERR_LOAD_MEDIA_ENGINE
+                        ) {
+                            AgoraTokenProvider.invalidateCache()
+                            fallbackFromAgoraToWebRtc("Agora err $err")
+                        }
+                        refreshDiagnosticsSnapshot()
+                    }
+                }
+            }
+
+            val config = RtcEngineConfig().apply {
+                mContext = appCtx
+                mAppId = bundle.appId
+                mAreaCode = RtcEngineConfig.AreaCode.AREA_CODE_GLOB
+                mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
+                mEventHandler = eventHandler
+            }
+            val engine = RtcEngine.create(config) ?: return@withContext false
+            engine.setChannelProfile(Constants.CHANNEL_PROFILE_COMMUNICATION)
+            engine.setAudioProfile(Constants.AUDIO_PROFILE_DEFAULT)
+            engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
+            engine.enableAudio()
+            engine.enableAudioVolumeIndication(250, 3, true)
+            val useSpeaker = !hasBluetoothAudioOutputDevice() && !hasWiredOrUsbAudioOutputDevice()
+            engine.setDefaultAudioRoutetoSpeakerphone(useSpeaker)
+            engine.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
+            engine.muteLocalAudioStream(selfMuted || pausedForExternalCall)
+
+            val mediaOpts = ChannelMediaOptions().apply {
+                autoSubscribeAudio = true
+                publishMicrophoneTrack = true
+                clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
+            }
+            val rc = engine.joinChannel(bundle.token, bundle.channel, agoraLocalUid, mediaOpts)
+            if (rc != 0) {
+                Log.w(TAG, "Agora joinChannel returned $rc")
+                try {
+                    RtcEngine.destroy()
+                } catch (_: Throwable) {
+                }
+                return@withContext false
+            }
+            agoraEngine = engine
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Agora engine start failed", t)
+            lastDiagnosticError = "Agora init: ${t.message?.take(48) ?: "error"}"
+            false
+        }
+    }
+
+    private fun teardownAgoraEngineAsync() {
+        agoraGeneration++
+        agoraTokenJob?.cancel(); agoraTokenJob = null
+        agoraActive = false
+        agoraConnecting = false
+        remoteAgoraUid = 0
+        agoraEdgeLabel = ""
+        val engineToStop = agoraEngine
+        agoraEngine = null
+        if (engineToStop != null) {
+            try {
+                agoraLifecycleExecutor.execute {
+                    try {
+                        engineToStop.leaveChannel()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        RtcEngine.destroy()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun fallbackFromAgoraToWebRtc(reason: String, replaySignal: VoiceSignal? = null) {
+        if (!voiceEnabled) return
+        Log.i(TAG, "Switching from Agora to WebRTC ($reason)")
+        teardownAgoraEngineAsync()
+        activeVoiceEngineLabel = "WebRTC"
+        remoteSpeaking = false
+        remoteAudioLevel = 0f
+        voicePingMs = null
+        onMusicDuckChanged(1.0f)
+        startWebRtcPipeline(replaySignal = replaySignal)
+    }
+
+    private fun startWebRtcPipeline(replaySignal: VoiceSignal? = null) {
+        activeVoiceEngineLabel = "WebRTC"
         val btHeadset = hasBluetoothMicCapableHeadset()
         if (bluetoothMicEnabled && btHeadset) {
             activeMicProfile = MicCaptureProfile.COMM_MODE
@@ -1053,7 +1520,9 @@ class VoiceCallManager(
 
         val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
         val remoteOnVoice = latestPeers.firstOrNull { it.id != myClientId && it.voiceActive }
-        if (remoteOnVoice != null) {
+        if (replaySignal != null) {
+            onIncomingSignal(replaySignal)
+        } else if (remoteOnVoice != null) {
             startNegotiationWith(remoteOnVoice)
         } else {
             voiceStatus = VoiceStatus.WAITING_FRIEND
@@ -1073,6 +1542,8 @@ class VoiceCallManager(
         micProfileFallbackInProgress = false
         micCaptureStartedAtMs = 0L
         micNonZeroSampleSeen = false
+        teardownAgoraEngineAsync()
+        activeVoiceEngineLabel = if (shouldAttemptAgora()) "Agora HD" else "WebRTC"
         voiceEnabled = false
         selfMuted = false
         pausedForExternalCall = false
@@ -1081,6 +1552,8 @@ class VoiceCallManager(
         voiceStatus = VoiceStatus.OFF
         statusMessage = ""
         voicePingMs = null
+        remoteSpeaking = false
+        remoteAudioLevel = 0f
         stopSystemCallbacks()
         confirmedRemoteVoicePeers.clear()
         bufferedPreEnableSignals.clear()
@@ -1091,6 +1564,7 @@ class VoiceCallManager(
         onClearSignals()
         configureAudioForVoiceCall(false)
         onVoiceCallModeChanged(false)
+        onMusicDuckChanged(1.0f)
     }
 
     private fun startSystemCallbacks() {
@@ -1161,8 +1635,12 @@ class VoiceCallManager(
                         pausedForExternalCall = true
                         stopBluetoothScoIfNeeded()
                         try {
-                            localAudioTrack?.setEnabled(false)
-                            audioDeviceModule?.setMicrophoneMute(true)
+                            if (agoraActive || agoraConnecting) {
+                                agoraEngine?.muteLocalAudioStream(true)
+                            } else {
+                                localAudioTrack?.setEnabled(false)
+                                audioDeviceModule?.setMicrophoneMute(true)
+                            }
                         } catch (_: Throwable) {
                         }
                         if (voiceStatus == VoiceStatus.CONNECTED) {
@@ -1171,11 +1649,15 @@ class VoiceCallManager(
                     } else if (!externalCall && mode == AudioManager.MODE_NORMAL && pausedForExternalCall) {
                         pausedForExternalCall = false
                         try {
-                            localAudioTrack?.setEnabled(!selfMuted)
-                            audioDeviceModule?.setMicrophoneMute(selfMuted)
+                            if (agoraActive || agoraConnecting) {
+                                agoraEngine?.muteLocalAudioStream(selfMuted)
+                            } else {
+                                localAudioTrack?.setEnabled(!selfMuted)
+                                audioDeviceModule?.setMicrophoneMute(selfMuted)
+                                configureAudioForVoiceCall(true)
+                            }
                         } catch (_: Throwable) {
                         }
-                        configureAudioForVoiceCall(true)
                         applyRemoteVoiceGain()
                         if (voiceStatus == VoiceStatus.CONNECTED) {
                             statusMessage = formatConnectedStatus()
@@ -1320,10 +1802,14 @@ class VoiceCallManager(
     }
 
     private fun handleNetworkSwitchRecovery() {
+        if (agoraActive || agoraConnecting) {
+            // Agora SD-RTN natively handles Wi-Fi <-> 5G roaming without tearing down the channel.
+            return
+        }
         networkSwitchReconnectJob?.cancel()
         networkSwitchReconnectJob = scope.launch {
             delay(600L)
-            if (!voiceEnabled) return@launch
+            if (!voiceEnabled || agoraActive || agoraConnecting) return@launch
             val remote = latestPeers.firstOrNull { it.id != myClientId && it.voiceActive }
                 ?: latestPeers.firstOrNull { it.id == activeTargetClientId }
                 ?: return@launch
@@ -2545,6 +3031,7 @@ class VoiceCallManager(
         if (voiceEnabled) {
             stopVoiceMode()
         } else {
+            teardownAgoraEngineAsync()
             stopSystemCallbacks()
             closePeerConnectionOnly()
             releaseLocalAudioOnly()
@@ -2566,6 +3053,7 @@ class VoiceCallManager(
                 }
             }
             webrtcDisposeExecutor.shutdown()
+            agoraLifecycleExecutor.shutdown()
         } catch (_: Throwable) {
         }
         mainHandler.removeCallbacksAndMessages(null)

@@ -100,8 +100,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
-        versionName = "1.0.3"
+        versionCode = 105
+        versionName = "1.0.4"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -117,7 +117,7 @@ android {
         resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Pro Polish Update: RFC 2198 Audio RED + adaptive Opus bitrate for crystal-clear voice on weak networks, Smart Volume Normalization, interactive PiP controls (Play/Pause, Next, Mic Mute), and swipe-to-reply quoted chat messages.")
+        resValue("string", "wp_release_notes", "Agora HD Voice Update: Ultra-low-latency APAC/India Agora Voice SDK (Game Streaming stereo mode) with automatic WebRTC M150 fallback, unified Cloudflare Worker token server, Admin Test Agora diagnostics, and Audio Mixer voice engine toggle.")
     }
 
     val debugKs = rootProject.file("debug.keystore")
@@ -184,7 +184,18 @@ android {
                 "/DebugProbesKt.bin",
             )
         }
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // Strip unused optional Agora dynamic extension plugins (~38 MB uncompressed)
+            // while keeping core libagora-rtc-sdk, libaosl, fdkaac, ffmpeg, soundtouch intact.
+            excludes += listOf(
+                "**/libagora_lip_sync_extension.so",
+                "**/libagora_spatial_audio_extension.so",
+                "**/libagora_audio_beauty_extension.so",
+                "**/libagora_ai_noise_suppression_extension.so",
+                "**/libagora_ai_echo_cancellation_extension.so",
+            )
+        }
     }
 }
 
@@ -232,5 +243,7 @@ dependencies {
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // WebRTC M150 peer-to-peer full-duplex voice chat with hardware/AEC3 + Cloudflare TURN support
     implementation("io.github.webrtc-sdk:android:150.7871.10")
+    // Agora Voice-Only SDK for ultra-low-latency APAC/India voice rooms (hybrid primary with WebRTC fallback)
+    implementation("io.agora.rtc:voice-sdk:4.6.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -56,3 +56,8 @@
 # Jetpack DataStore ships official consumer proguard.txt
 -dontwarn androidx.datastore.**
 
+# Agora Voice-Only SDK: keep native JNI callbacks and RTC engine classes
+-keep class io.agora.** { *; }
+-dontwarn io.agora.**
+
+
