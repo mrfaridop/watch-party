@@ -8,10 +8,10 @@ const GRADLE_RELEASE_UNIVERSAL = path.join(ROOT, 'app', 'build', 'outputs', 'apk
 const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.8';
-const BUILD_NUM = 109;
+const VERSION = '1.0.10';
+const BUILD_NUM = 111;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Stability & Voice Fix Update: Bluetooth mic toggle, voice ducking watchdog, server-clock invite sync, safer OTA verification & playback fixes.';
+const RELEASE_NOTES = 'India Voice Server Lock: Strictly routes voice through India Agora servers & shows live voice ping in Audio panel.';
 
 function pickExistingFile(...candidates) {
   for (const p of candidates) {
@@ -204,7 +204,7 @@ const server = http.createServer((req, res) => {
   <div class="card">
     <div class="badge">v${VERSION} (Build ${BUILD_NUM}) · Native Android APK</div>
     <h1>Watch Party</h1>
-    <p>Agora HD Voice (APAC/India), synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
+    <p>Agora HD Voice (India), synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
     <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (${apkSize} MB)</a>
     <a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>
     <button class="btn copy" id="copyBtn" type="button">Copy Direct APK Link</button>

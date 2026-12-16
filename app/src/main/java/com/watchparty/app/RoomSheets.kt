@@ -146,6 +146,7 @@ internal fun AudioMixerBottomSheet(
     remoteSpeaking: Boolean,
     remoteAudioLevel: Float,
     remoteVoiceName: String,
+    voicePingMs: Int? = null,
     bluetoothHeadsetConnected: Boolean,
     bluetoothMicEnabled: Boolean,
     onMusicVolumeChange: (Float) -> Unit,
@@ -223,7 +224,12 @@ internal fun AudioMixerBottomSheet(
                             color = accent,
                         )
                         Text(
-                            text = if (remoteSpeaking) friendLabel else "Live",
+                            text = when {
+                                remoteSpeaking && voicePingMs != null -> "$friendLabel · ${voicePingMs}ms"
+                                remoteSpeaking -> friendLabel
+                                voicePingMs != null -> "India · ${voicePingMs}ms"
+                                else -> "India Live"
+                            },
                             color = accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -342,8 +348,12 @@ internal fun AudioMixerBottomSheet(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Clear voice over music",
-                            color = Wa.DarkMuted,
+                            text = when {
+                                isLive && voicePingMs != null -> "India server · ${voicePingMs} ms ping"
+                                isLive -> "India server · Connected"
+                                else -> "Clear voice over music"
+                            },
+                            color = if (isLive && voicePingMs != null) Wa.Green else Wa.DarkMuted,
                             fontSize = 11.sp,
                         )
                     }

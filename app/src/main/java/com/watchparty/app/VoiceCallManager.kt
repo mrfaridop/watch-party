@@ -103,6 +103,7 @@ class VoiceCallManager(
     @Volatile
     private var agoraConnecting: Boolean = false
     private var agoraTokenJob: Job? = null
+    private var agoraPrefetchJob: Job? = null
     private var remoteSpeechWatchdogJob: Job? = null
     private var audioDeviceDebounceJob: Job? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -148,6 +149,19 @@ class VoiceCallManager(
                     refreshAudioRouting()
                 }
             }
+        }
+        prefetchToken()
+    }
+
+    fun prefetchToken() {
+        if (roomCode.isBlank() || !AgoraTokenProvider.isConfigured()) return
+        if (AgoraTokenProvider.hasValidCachedToken(roomCode, agoraLocalUid)) return
+        if (agoraPrefetchJob?.isActive == true) return
+        agoraPrefetchJob = scope.launch(Dispatchers.IO) {
+            AgoraTokenProvider.fetchToken(
+                channel = roomCode,
+                uid = agoraLocalUid,
+            )
         }
     }
 
@@ -238,6 +252,9 @@ class VoiceCallManager(
         val remoteOnVoice = peers.firstOrNull { it.id != myClientId && it.voiceActive }
         remoteFriendWaiting = remoteOnVoice != null
         remoteVoiceName = (remoteOnVoice ?: remotePeer)?.name?.takeIf { it.isNotBlank() } ?: "Friend"
+        if (!voiceEnabled) {
+            prefetchToken()
+        }
 
         if (!voiceEnabled || !agoraActive) return
         if (remoteAgoraUid != 0) {
@@ -514,15 +531,30 @@ class VoiceCallManager(
             val config = RtcEngineConfig().apply {
                 mContext = appCtx
                 mAppId = bundle.appId
-                mAreaCode = RtcEngineConfig.AreaCode.AREA_CODE_GLOB
+                mAreaCode = RtcEngineConfig.AreaCode.AREA_CODE_IN
                 mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
                 mEventHandler = eventHandler
             }
             val engine = RtcEngine.create(config) ?: return@withContext false
             engine.setChannelProfile(Constants.CHANNEL_PROFILE_COMMUNICATION)
-            engine.setAudioProfile(Constants.AUDIO_PROFILE_DEFAULT)
+            engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD)
             engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
+            try {
+                engine.setAINSMode(true, 0)
+            } catch (_: Throwable) {
+            }
+            for (param in arrayOf(
+                "{\"che.audio.enable.ns\":true}",
+                "{\"che.audio.enable.aec\":true}",
+                "{\"che.audio.enable.agc\":true}",
+                "{\"che.audio.opus.fec\":true}",
+            )) {
+                try {
+                    engine.setParameters(param)
+                } catch (_: Throwable) {
+                }
+            }
             engine.enableAudioVolumeIndication(250, 3, true)
             val btConnected = hasBluetoothAudioOutputDevice()
             val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
@@ -768,6 +800,7 @@ class VoiceCallManager(
 
     fun destroy() {
         remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
+        agoraPrefetchJob?.cancel(); agoraPrefetchJob = null
         if (voiceEnabled) {
             stopVoiceMode()
         } else {

@@ -100,6 +100,21 @@ object AgoraTokenProvider {
         }
     }
 
+    fun hasValidCachedToken(channel: String, uid: Int): Boolean {
+        val baseUrl = configuredEndpointUrl.trim()
+        if (baseUrl.isBlank()) return false
+        val cleanChannel = channel.trim().uppercase().replace(Regex("[^A-Z0-9_\\-]"), "").take(64)
+        if (cleanChannel.isBlank()) return false
+        val cacheKey = "$baseUrl|$cleanChannel|$uid"
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowEpochSec = System.currentTimeMillis() / 1000L
+        synchronized(lock) {
+            val hit = cache[cacheKey] ?: return false
+            return (hit.bundle.expiresAtSec - nowEpochSec) > 300L &&
+                (nowElapsed - hit.fetchedAtElapsedMs) < 3_600_000L
+        }
+    }
+
     suspend fun fetchToken(
         channel: String,
         uid: Int,

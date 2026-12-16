@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 109
-        versionName = "1.0.8"
+        versionCode = 111
+        versionName = "1.0.10"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Stability & Voice Fix Update: Bluetooth mic toggle, voice ducking watchdog, server-clock invite sync, safer OTA verification, and playback/PiP fixes.")
+        resValue("string", "wp_release_notes", "India Voice Server Lock: Strictly routes Agora voice via India servers with live voice ping (ms) inside the Audio panel.")
     }
 
     val unifiedKeystoreB64 = (
