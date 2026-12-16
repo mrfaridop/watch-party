@@ -576,8 +576,13 @@ private fun AdminDevicesTab(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val capSuffix = if (devicesState.devices.size >= DeviceInstallTracker.MAX_ADMIN_LIST_LIMIT.toInt()) {
+            " · latest 100 max"
+        } else {
+            ""
+        }
         Text(
-            text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)",
+            text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)$capSuffix",
             color = Wa.DarkMuted,
             fontSize = 11.sp,
             modifier = Modifier.weight(1f),
@@ -968,7 +973,7 @@ private fun AdminControlsTab(
                 turnEndpoint = it.take(256)
                 agoraTestResult = null
             },
-            placeholder = "https://watchparty-turn.yourname.workers.dev",
+            placeholder = "https://watchparty-agora.yourname.workers.dev",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
             height = 44.dp,

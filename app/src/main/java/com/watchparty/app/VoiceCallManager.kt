@@ -93,6 +93,8 @@ class VoiceCallManager(
         private set
     var pausedForExternalCall by mutableStateOf(false)
         private set
+    var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
+        private set
 
     @Volatile
     private var agoraEngine: RtcEngine? = null
@@ -101,6 +103,7 @@ class VoiceCallManager(
     @Volatile
     private var agoraConnecting: Boolean = false
     private var agoraTokenJob: Job? = null
+    private var remoteSpeechWatchdogJob: Job? = null
     private var audioDeviceDebounceJob: Job? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var audioModeListener: AudioManager.OnModeChangedListener? = null
@@ -135,6 +138,14 @@ class VoiceCallManager(
                 if (autoDuckEnabled != enabled) {
                     autoDuckEnabled = enabled
                     updateMusicDuckState()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.bluetoothMicEnabledFlow.collect { enabled ->
+                if (bluetoothMicEnabled != enabled) {
+                    bluetoothMicEnabled = enabled
+                    refreshAudioRouting()
                 }
             }
         }
@@ -178,12 +189,26 @@ class VoiceCallManager(
         updateMusicDuckState()
     }
 
+    fun setBluetoothMic(enabled: Boolean) {
+        if (bluetoothMicEnabled == enabled) return
+        bluetoothMicEnabled = enabled
+        AppSettingsStore.setBluetoothMicEnabled(appCtx, enabled)
+        refreshAudioRouting()
+    }
+
     fun refreshAudioRouting() {
         val btConnected = hasBluetoothAudioOutputDevice()
         bluetoothHeadsetConnected = btConnected
         if (!voiceEnabled || (!agoraActive && !agoraConnecting)) return
         val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
         try {
+            agoraEngine?.setParameters(
+                if (btConnected && !bluetoothMicEnabled) {
+                    "{\"che.audio.force_bluetooth_a2dp\":true}"
+                } else {
+                    "{\"che.audio.force_bluetooth_a2dp\":false}"
+                },
+            )
             agoraEngine?.setEnableSpeakerphone(useSpeaker)
             agoraEngine?.muteLocalAudioStream(selfMuted || pausedForExternalCall)
         } catch (_: Throwable) {
@@ -195,7 +220,7 @@ class VoiceCallManager(
     fun retryVoice() {
         AgoraTokenProvider.invalidateCache()
         if (voiceEnabled) {
-            stopVoiceMode()
+            stopVoiceMode(stopForegroundService = false)
         }
         startVoiceMode()
     }
@@ -279,6 +304,7 @@ class VoiceCallManager(
     }
 
     private fun failVoice(message: String) {
+        remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
         teardownAgoraEngineAsync()
         stopSystemCallbacks()
         voiceEnabled = false
@@ -295,7 +321,8 @@ class VoiceCallManager(
         onMusicDuckChanged(1.0f)
     }
 
-    private fun stopVoiceMode() {
+    private fun stopVoiceMode(stopForegroundService: Boolean = true) {
+        remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
         teardownAgoraEngineAsync()
         stopSystemCallbacks()
         voiceEnabled = false
@@ -306,7 +333,9 @@ class VoiceCallManager(
         voicePingMs = null
         remoteSpeaking = false
         remoteAudioLevel = 0f
-        VoiceForegroundService.stop(appCtx)
+        if (stopForegroundService) {
+            VoiceForegroundService.stop(appCtx)
+        }
         onSendVoiceActive(false, false)
         onVoiceCallModeChanged(false)
         onMusicDuckChanged(1.0f)
@@ -366,6 +395,7 @@ class VoiceCallManager(
                         if (!voiceEnabled || gen != agoraGeneration) return@post
                         if (remoteAgoraUid == uid) {
                             remoteAgoraUid = 0
+                            remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
                             remoteSpeaking = false
                             remoteAudioLevel = 0f
                             voiceStatus = VoiceStatus.WAITING_FRIEND
@@ -394,21 +424,16 @@ class VoiceCallManager(
                     mainHandler.post {
                         if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
                         val now = SystemClock.elapsedRealtime()
-                        if (remoteVol >= 0) {
-                            val level = (remoteVol / 180f).coerceIn(0f, 1f)
-                            remoteAudioLevel = level
-                            if (remoteVol >= 12) {
-                                lastRemoteSpeechAtMs = now
-                                if (!remoteSpeaking) {
-                                    remoteSpeaking = true
-                                    updateMusicDuckState()
-                                }
+                        if (remoteVol >= 12) {
+                            lastRemoteSpeechAtMs = now
+                            remoteAudioLevel = (remoteVol / 180f).coerceIn(0f, 1f)
+                            if (!remoteSpeaking) {
+                                remoteSpeaking = true
+                                updateMusicDuckState()
                             }
-                        }
-                        if (remoteSpeaking && now - lastRemoteSpeechAtMs > 550L) {
-                            remoteSpeaking = false
-                            remoteAudioLevel = 0f
-                            updateMusicDuckState()
+                            armRemoteSpeechWatchdog()
+                        } else if (remoteSpeaking && now - lastRemoteSpeechAtMs > 550L) {
+                            clearRemoteSpeaking()
                         }
                     }
                 }
@@ -447,6 +472,7 @@ class VoiceCallManager(
                         if (!voiceEnabled || gen != agoraGeneration) return@post
                         when (state) {
                             Constants.CONNECTION_STATE_RECONNECTING -> {
+                                clearRemoteSpeaking()
                                 voiceStatus = VoiceStatus.CONNECTING
                                 statusMessage = "Reconnecting Agora HD…"
                             }
@@ -498,7 +524,15 @@ class VoiceCallManager(
             engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
             engine.enableAudioVolumeIndication(250, 3, true)
-            val useSpeaker = !hasBluetoothAudioOutputDevice() && !hasWiredOrUsbAudioOutputDevice()
+            val btConnected = hasBluetoothAudioOutputDevice()
+            val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
+            engine.setParameters(
+                if (btConnected && !bluetoothMicEnabled) {
+                    "{\"che.audio.force_bluetooth_a2dp\":true}"
+                } else {
+                    "{\"che.audio.force_bluetooth_a2dp\":false}"
+                },
+            )
             engine.setDefaultAudioRoutetoSpeakerphone(useSpeaker)
             engine.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
             engine.muteLocalAudioStream(selfMuted || pausedForExternalCall)
@@ -570,6 +604,28 @@ class VoiceCallManager(
         try {
             agoraEngine?.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun armRemoteSpeechWatchdog() {
+        remoteSpeechWatchdogJob?.cancel()
+        remoteSpeechWatchdogJob = scope.launch {
+            delay(650L)
+            if (voiceEnabled && agoraActive && remoteSpeaking &&
+                SystemClock.elapsedRealtime() - lastRemoteSpeechAtMs > 550L
+            ) {
+                clearRemoteSpeaking()
+            }
+        }
+    }
+
+    private fun clearRemoteSpeaking() {
+        remoteSpeechWatchdogJob?.cancel()
+        remoteSpeechWatchdogJob = null
+        if (remoteSpeaking || remoteAudioLevel > 0f) {
+            remoteSpeaking = false
+            remoteAudioLevel = 0f
+            updateMusicDuckState()
         }
     }
 
@@ -711,6 +767,7 @@ class VoiceCallManager(
     }
 
     fun destroy() {
+        remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
         if (voiceEnabled) {
             stopVoiceMode()
         } else {

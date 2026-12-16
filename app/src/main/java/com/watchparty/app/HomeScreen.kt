@@ -117,7 +117,7 @@ fun HomeScreen(
             name = storedName
         }
     }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var nowMs by remember { mutableLongStateOf(ServerClock.nowMs()) }
     var showUpdateDialog by remember { mutableStateOf(false) }
 
     val googleAccount by vm.googleAccount.collectAsState()
@@ -168,7 +168,7 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000L)
-            nowMs = System.currentTimeMillis()
+            nowMs = ServerClock.nowMs()
         }
     }
 
@@ -1158,11 +1158,16 @@ private fun AppUpdateDialog(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                             )
+                            val capTag = if (totalDevices >= DeviceInstallTracker.MAX_ADMIN_LIST_LIMIT.toInt()) {
+                                " (latest 100)"
+                            } else {
+                                ""
+                            }
                             Text(
                                 text = if (devicesState.loading && devicesState.lastLoadedAtMs == 0L) {
                                     "Counting installed phones…"
                                 } else {
-                                    "Total: $totalDevices · Active 24h: $active24h"
+                                    "Total: $totalDevices$capTag · Active 24h: $active24h"
                                 },
                                 color = Wa.Green,
                                 fontSize = 11.sp,
@@ -1749,8 +1754,9 @@ private fun GoogleSignedInContent(
         Spacer(Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             friends.forEach { friend ->
+                val activeDelta = nowMs - friend.friendActiveAtMs
                 val isLiveInRoom = friend.friendActiveAtMs > 0L &&
-                    (nowMs - friend.friendActiveAtMs) < HOME_LIVE_TTL_MS
+                    activeDelta in -30_000L until HOME_LIVE_TTL_MS
                 FriendPairRow(
                     friend = friend,
                     isLiveInRoom = isLiveInRoom,

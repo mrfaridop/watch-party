@@ -155,8 +155,8 @@ jobs:
           else
             APK_SRC=""
             for candidate in \
-              "app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
               "app/build/outputs/apk/release/app-release.apk" \
+              "app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
               app/build/outputs/apk/release/*-release.apk
             do
               if [ -f "$candidate" ]; then
@@ -177,11 +177,6 @@ jobs:
           LATEST_APK="release-artifacts/WatchParty.apk"
           cp "$APK_SRC" "$VERSIONED_APK"
           cp "$APK_SRC" "$LATEST_APK"
-
-          V7A_SRC="app/build/outputs/apk/release/app-armeabi-v7a-release.apk"
-          if [ "$USE_PREBUILT" != "true" ] && [ -f "$V7A_SRC" ] && [ "$APK_SRC" != "$V7A_SRC" ]; then
-            cp "$V7A_SRC" "release-artifacts/WatchParty-32bit-v${VERSION_NAME}.apk"
-          fi
 
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(ls -1 "${SDK_DIR}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1 || true)

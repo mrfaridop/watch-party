@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -84,7 +85,6 @@ class AppUpdateManager(private val appContext: Context) {
     private var latestReleaseListener: ListenerRegistration? = null
     private var observingUid: String? = null
     private val downloadGen = AtomicLong(0L)
-    private var autoPublishedVersionCode: Int = 0
     @Volatile
     private var autoDownloadAttemptedVersionCode: Int = 0
     @Volatile
@@ -144,9 +144,9 @@ class AppUpdateManager(private val appContext: Context) {
         return File(updatesDir(), "WatchParty-v$safeVer-b${release.versionCode}.apk")
     }
 
-    private fun isValidApkFile(file: File): Boolean {
+    private fun isValidApkFile(file: File, expectedVersionCode: Int? = null): Boolean {
         if (!file.exists() || !file.isFile || file.length() < MIN_VALID_APK_BYTES) return false
-        return try {
+        val hasZipMagic = try {
             file.inputStream().use { ins ->
                 val magic = ByteArray(4)
                 val read = ins.read(magic)
@@ -159,6 +159,31 @@ class AppUpdateManager(private val appContext: Context) {
         } catch (_: Throwable) {
             false
         }
+        if (!hasZipMagic) return false
+        val pkgInfo = try {
+            val pm = appContext.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    file.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(file.absolutePath, 0)
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        if (pkgInfo.packageName != appContext.packageName) return false
+        val apkCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.longVersionCode.toInt()
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.versionCode
+        }
+        if (apkCode <= currentVersionCode) return false
+        if (expectedVersionCode != null && apkCode < expectedVersionCode) return false
+        return true
     }
 
     private fun cleanupOldApks(keepFile: File? = null) {
@@ -202,7 +227,6 @@ class AppUpdateManager(private val appContext: Context) {
         latestReleaseListener?.remove()
         latestReleaseListener = null
         observingUid = null
-        autoPublishedVersionCode = 0
         _state.update {
             it.copy(
                 isAdmin = false,
@@ -245,7 +269,7 @@ class AppUpdateManager(private val appContext: Context) {
                     val available = best.versionCode > currentVersionCode
                     val existingApk = if (available) {
                         val candidate = apkFileFor(best)
-                        if (isValidApkFile(candidate)) candidate.absolutePath else null
+                        if (isValidApkFile(candidate, expectedVersionCode = best.versionCode)) candidate.absolutePath else null
                     } else {
                         null
                     }
@@ -254,7 +278,8 @@ class AppUpdateManager(private val appContext: Context) {
                             latestRelease = best,
                             updateAvailable = available,
                             downloadedApkPath = existingApk ?: it.downloadedApkPath?.takeIf { path ->
-                                available && path == apkFileFor(best).absolutePath && isValidApkFile(File(path))
+                                available && path == apkFileFor(best).absolutePath &&
+                                    isValidApkFile(File(path), expectedVersionCode = best.versionCode)
                             },
                         )
                     }
@@ -305,44 +330,17 @@ class AppUpdateManager(private val appContext: Context) {
                     null
                 }
 
-                var firestoreReadOk = false
                 var firestoreRelease: AppReleaseInfo? = null
                 if (firestore != null && user != null) {
-                    val (ok, rel) = fetchReleaseFromFirestore(firestore)
-                    firestoreReadOk = ok
+                    val (_, rel) = fetchReleaseFromFirestore(firestore)
                     firestoreRelease = rel
-                }
-
-                // When an admin installs and opens a newer release build, automatically sync
-                // appConfig/latestRelease in Firestore (only when Firestore read succeeded).
-                if (admin && user != null && firestore != null && firestoreReadOk && defaultApkUrl.startsWith("https://")) {
-                    val remoteCode = firestoreRelease?.versionCode ?: 0
-                    val remoteApkUrl = firestoreRelease?.apkUrl.orEmpty()
-                    val needsAutoSync = currentVersionCode > remoteCode ||
-                        (currentVersionCode == remoteCode && remoteApkUrl != defaultApkUrl)
-                    if (needsAutoSync && autoPublishedVersionCode != currentVersionCode) {
-                        val published = publishReleaseInternal(
-                            firestore = firestore,
-                            uid = user.uid,
-                            versionCode = currentVersionCode,
-                            versionName = currentVersionName,
-                            apkUrl = defaultApkUrl,
-                            downloadPageUrl = defaultDownloadPageUrl,
-                            releaseNotes = builtInReleaseNotes,
-                            apkSizeBytes = 0L,
-                        )
-                        if (published != null) {
-                            autoPublishedVersionCode = currentVersionCode
-                            firestoreRelease = published
-                        }
-                    }
                 }
 
                 val best = pickBestRelease(httpRelease, firestoreRelease)
                 val available = best != null && best.versionCode > currentVersionCode
                 val existingApk = if (available && best != null) {
                     val candidate = apkFileFor(best)
-                    if (isValidApkFile(candidate)) candidate.absolutePath else null
+                    if (isValidApkFile(candidate, expectedVersionCode = best.versionCode)) candidate.absolutePath else null
                 } else {
                     null
                 }
@@ -354,7 +352,8 @@ class AppUpdateManager(private val appContext: Context) {
                         checking = false,
                         isAdmin = admin,
                         downloadedApkPath = existingApk ?: it.downloadedApkPath?.takeIf { path ->
-                            available && best != null && path == apkFileFor(best).absolutePath && isValidApkFile(File(path))
+                            available && best != null && path == apkFileFor(best).absolutePath &&
+                                isValidApkFile(File(path), expectedVersionCode = best.versionCode)
                         },
                         error = null,
                     )
@@ -626,7 +625,7 @@ class AppUpdateManager(private val appContext: Context) {
         if (release.versionCode <= currentVersionCode) return
         if (!release.apkUrl.startsWith("https://")) return
         val targetFile = apkFileFor(release)
-        if (isValidApkFile(targetFile)) {
+        if (isValidApkFile(targetFile, expectedVersionCode = release.versionCode)) {
             _state.update {
                 it.copy(
                     downloadedApkPath = targetFile.absolutePath,
@@ -650,7 +649,7 @@ class AppUpdateManager(private val appContext: Context) {
 
     fun startDownloadAndInstall(context: Context, release: AppReleaseInfo) {
         val targetFile = apkFileFor(release)
-        if (isValidApkFile(targetFile)) {
+        if (isValidApkFile(targetFile, expectedVersionCode = release.versionCode)) {
             _state.update {
                 it.copy(
                     downloadedApkPath = targetFile.absolutePath,
@@ -807,6 +806,9 @@ class AppUpdateManager(private val appContext: Context) {
 
                 if (!headerChecked || downloaded < MIN_VALID_APK_BYTES) {
                     throw HtmlFallbackException("Downloaded file too small for APK")
+                }
+                if (!isValidApkFile(partFile, expectedVersionCode = release.versionCode)) {
+                    throw IllegalStateException("Downloaded APK does not match Build ${release.versionCode} yet.")
                 }
 
                 if (targetFile.exists()) targetFile.delete()

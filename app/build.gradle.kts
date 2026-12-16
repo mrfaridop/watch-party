@@ -125,9 +125,12 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 107
-        versionName = "1.0.6"
+        versionCode = 109
+        versionName = "1.0.8"
         vectorDrawables { useSupportLibrary = true }
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
 
         resValue("string", "wp_firebase_project_id", fbStr("projectId"))
         resValue("string", "wp_firebase_app_id", androidFirebaseAppId)
@@ -136,10 +139,10 @@ android {
         resValue("string", "wp_firebase_storage_bucket", fbStr("storageBucket"))
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
-        resValue("string", "wp_update_base_url", "https://ais-pre-atvpwphc26widgg4hoqxw2-699899147517.asia-southeast1.run.app")
+        resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Slim Agora HD Voice Update: Pure Agora APAC/India voice engine (stereo Game Streaming mode), legacy WebRTC/TURN/signaling stack removed for a lighter & faster APK.")
+        resValue("string", "wp_release_notes", "Stability & Voice Fix Update: Bluetooth mic toggle, voice ducking watchdog, server-clock invite sync, safer OTA verification, and playback/PiP fixes.")
     }
 
     val unifiedKeystoreB64 = (
@@ -229,14 +232,6 @@ android {
         }
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
-        }
-    }
 }
 
 kotlin {

@@ -1984,8 +1984,8 @@ internal fun ReplayOverlay(
         }
         remainingSec = 0
         if (!canAutoplay) {
-            // Give room leader a short head-start to trigger synced autoplay first.
-            delay(1_500L)
+            // Give the room leader full time to resolve & sync autoplay before falling back.
+            delay(8_000L)
         }
         if (!autoplayCancelled) {
             onPlayRecommended(gridVideos.first(), true)

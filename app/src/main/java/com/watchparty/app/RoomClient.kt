@@ -810,7 +810,7 @@ class RoomClient(
 
                 // Update Home-screen live "In room now" badge every ~50s (on join and every 2nd tick)
                 if (tick % 2 == 0) {
-                    updatePairLivePresence(active = true, nowMs = now)
+                    updatePairLivePresence(active = true, nowMs = ServerClock.nowMs())
                 }
                 tick++
                 delay(PRESENCE_INTERVAL_MS)

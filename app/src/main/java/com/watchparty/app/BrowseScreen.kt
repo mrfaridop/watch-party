@@ -796,20 +796,16 @@ class BrowseWebHolder(private val context: Context) {
         if (destroyed) return
         if (ytStartedLoad) {
             pauseWebViewMedia(youtubeWebView)
-            if (ytFirstVisualReady) {
-                try {
-                    youtubeWebView.onPause()
-                } catch (_: Throwable) {
-                }
+            try {
+                youtubeWebView.onPause()
+            } catch (_: Throwable) {
             }
         }
         if (spStartedLoad) {
             pauseWebViewMedia(spotifyWebView)
-            if (spFirstVisualReady) {
-                try {
-                    spotifyWebView.onPause()
-                } catch (_: Throwable) {
-                }
+            try {
+                spotifyWebView.onPause()
+            } catch (_: Throwable) {
             }
         }
     }

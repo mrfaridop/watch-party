@@ -160,10 +160,10 @@ class VoiceForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val isStale = stopRequested || intentGen < serviceGen.get()
+        val isStale = stopRequested || intentGen != activeGen
         if (!hasMicPerm || isStale) {
             releaseKeepAliveLocks()
-            stopSelf(startId)
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
         acquireKeepAliveLocks()

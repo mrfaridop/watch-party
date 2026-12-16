@@ -147,11 +147,13 @@ internal fun AudioMixerBottomSheet(
     remoteAudioLevel: Float,
     remoteVoiceName: String,
     bluetoothHeadsetConnected: Boolean,
+    bluetoothMicEnabled: Boolean,
     onMusicVolumeChange: (Float) -> Unit,
     onMusicVolumeFinished: () -> Unit,
     onToggleMusicMute: () -> Unit,
     onVoiceGainChange: (Float) -> Unit,
     onToggleAutoDuck: (Boolean) -> Unit,
+    onToggleBluetoothMic: (Boolean) -> Unit,
     onToggleVolumeNormalization: (Boolean) -> Unit,
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
@@ -433,6 +435,38 @@ internal fun AudioMixerBottomSheet(
                             checkedTrackColor = accent,
                         ),
                     )
+                }
+                if (bluetoothHeadsetConnected) {
+                    HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleBluetoothMic(!bluetoothMicEnabled) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Bluetooth Mic",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Use headset mic · Off keeps phone mic + HD stereo music",
+                                color = Wa.DarkMuted,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                        Switch(
+                            checked = bluetoothMicEnabled,
+                            onCheckedChange = onToggleBluetoothMic,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Wa.Green,
+                            ),
+                        )
+                    }
                 }
                 HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
                 Row(

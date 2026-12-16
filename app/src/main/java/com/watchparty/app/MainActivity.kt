@@ -389,11 +389,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(pendingInviteJoin, googleAccount.signedIn, googleAccount.email, settingsLoaded) {
+            val policyReady = adminControlState.policyLoaded &&
+                adminControlState.policyLoadedUid == googleAccount.uid
+            LaunchedEffect(pendingInviteJoin, googleAccount.signedIn, googleAccount.email, settingsLoaded, policyReady, gateActive) {
                 val invite = pendingInviteJoin ?: return@LaunchedEffect
-                if (googleAccount.signedIn && googleAccount.email.isNotBlank() && settingsLoaded) {
+                if (googleAccount.signedIn && googleAccount.email.isNotBlank() && settingsLoaded && policyReady) {
                     pendingInviteJoinFlow.value = null
-                    vm.acceptIncomingInvite(invite)
+                    if (!gateActive) {
+                        vm.acceptIncomingInvite(invite)
+                    }
                 }
             }
 
@@ -414,20 +418,23 @@ class MainActivity : ComponentActivity() {
             val aspectW = controller?.videoAspectNum ?: 16
             val aspectH = controller?.videoAspectDen ?: 9
             val ctrlPaused = controller?.paused ?: true
+            val ctrlShowReplay = controller?.showReplay ?: false
             val ctrlVoiceActive = controller?.voiceManager?.voiceEnabled ?: false
             val ctrlVoiceMuted = controller?.voiceManager?.selfMuted ?: false
             val hasNextTrack = videoQueue.isNotEmpty()
             val onVideoScreen = !gateActive && screen is Screen.Room && currentVideoId.isNotBlank() && controller?.tab == 1
+            val autoPipEligible = onVideoScreen && !ctrlPaused && !ctrlShowReplay
             LaunchedEffect(controller) {
                 activeRoomController = controller
             }
             LaunchedEffect(
                 activeRoom,
-                onVideoScreen,
+                autoPipEligible,
                 currentVideoId,
                 aspectW,
                 aspectH,
                 ctrlPaused,
+                ctrlShowReplay,
                 hasNextTrack,
                 ctrlVoiceActive,
                 ctrlVoiceMuted,
@@ -435,7 +442,7 @@ class MainActivity : ComponentActivity() {
                 googleAccount.signedIn,
             ) {
                 updateAutoPipParam(
-                    eligible = onVideoScreen,
+                    eligible = autoPipEligible,
                     w = aspectW,
                     h = aspectH,
                     paused = ctrlPaused,

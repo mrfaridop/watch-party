@@ -69,6 +69,29 @@ enum class FirestoreOperationType(val wire: String) {
     WRITE("write"),
 }
 
+/**
+ * Calibrates local System.currentTimeMillis() against Firestore server UTC so invites
+ * and live friend badges stay accurate even when users' phone clocks differ by minutes or hours.
+ */
+object ServerClock {
+    @Volatile
+    var offsetMs: Long = 0L
+        private set
+
+    @Volatile
+    var calibrated: Boolean = false
+        private set
+
+    fun nowMs(): Long = System.currentTimeMillis() + offsetMs
+
+    fun updateFromServerTimestamp(serverMs: Long, rttMs: Long = 0L) {
+        if (serverMs <= 0L) return
+        val halfRtt = rttMs.coerceIn(0L, 4_000L) / 2L
+        offsetMs = (serverMs + halfRtt) - System.currentTimeMillis()
+        calibrated = true
+    }
+}
+
 class GoogleSyncManager(private val appContext: Context) {
 
     companion object {
@@ -79,6 +102,7 @@ class GoogleSyncManager(private val appContext: Context) {
         private const val MAX_LABEL_LEN = 48
         private const val MAX_FRIENDS_QUERY = 25L
         private const val INVITE_TTL_MS = 120_000L
+        private const val INVITE_FUTURE_SKEW_TOLERANCE_MS = 30_000L
 
         fun selfRoomCodeForEmail(email: String): String {
             val normalized = email.trim().lowercase()
@@ -175,7 +199,7 @@ class GoogleSyncManager(private val appContext: Context) {
             val cleanCode = roomCode.trim().uppercase()
             if (cleanCode.length != 12 || uid.isBlank() || myEmail.isBlank()) return
             val safeName = myName.trim().take(MAX_LABEL_LEN).ifBlank { "Friend" }
-            val now = System.currentTimeMillis()
+            val now = ServerClock.nowMs()
             val status = if (accepted) "joined" else "cancelled"
 
             // 1) Update pairInvites status so sender/receiver state stays in sync.
@@ -485,6 +509,7 @@ class GoogleSyncManager(private val appContext: Context) {
         val path = "users/$uid"
         val docRef = firestore.collection("users").document(uid)
         try {
+            val tStart = System.currentTimeMillis()
             val snap = docRef.get().await()
             val safeName = displayName.trim().take(MAX_LABEL_LEN).ifBlank { "User" }
             if (!snap.exists()) {
@@ -497,16 +522,17 @@ class GoogleSyncManager(private val appContext: Context) {
                 )
                 docRef.set(payload).await()
             } else {
-                val existingName = snap.getString("displayName").orEmpty().trim()
-                if (existingName.isBlank()) {
-                    docRef.update(
-                        mapOf(
-                            "displayName" to safeName,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    ).await()
-                }
+                docRef.update(
+                    mapOf(
+                        "displayName" to (snap.getString("displayName").orEmpty().trim().ifBlank { safeName }),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
             }
+            val serverSnap = docRef.get(Source.SERVER).await()
+            val serverMs = serverSnap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+            val rtt = (System.currentTimeMillis() - tStart).coerceAtLeast(0L)
+            ServerClock.updateFromServerTimestamp(serverMs, rtt)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -530,7 +556,7 @@ class GoogleSyncManager(private val appContext: Context) {
                     logFirestoreError(error, FirestoreOperationType.LIST, path)
                     return@addSnapshotListener
                 }
-                val nowMs = System.currentTimeMillis()
+                val nowMs = ServerClock.nowMs()
                 var freshestInvite: IncomingRoomInvite? = null
 
                 val list = snapshot?.documents?.mapNotNull { doc ->
@@ -540,18 +566,24 @@ class GoogleSyncManager(private val appContext: Context) {
                     val otherEmail = doc.getString("otherEmail")?.trim()?.lowercase().orEmpty()
                     val activeByEmail = doc.getString("activeByEmail")?.trim()?.lowercase().orEmpty()
                     val activeByName = doc.getString("activeByName")?.trim().orEmpty()
-                    val activeAtMs = doc.getLong("activeAtMs") ?: 0L
+                    val rawActiveAtMs = doc.getLong("activeAtMs") ?: 0L
+                    val docUpdatedAtMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
 
                     val inviteId = doc.getString("inviteId")?.trim().orEmpty()
                     val inviteByEmail = doc.getString("inviteByEmail")?.trim()?.lowercase().orEmpty()
                     val inviteByName = doc.getString("inviteByName")?.trim().orEmpty()
-                    val inviteAtMs = doc.getLong("inviteAtMs") ?: 0L
+                    val rawInviteAtMs = doc.getLong("inviteAtMs") ?: 0L
                     val inviteStatus = doc.getString("inviteStatus")?.trim().orEmpty()
 
                     val friendEmail = if (createdByEmail == myEmail) otherEmail else createdByEmail
                     if (friendEmail.isBlank()) return@mapNotNull null
 
-                    val friendIsActive = activeByEmail == friendEmail && activeAtMs > 0L
+                    val effectiveActiveAtMs = when {
+                        rawActiveAtMs <= 0L -> 0L
+                        ServerClock.calibrated && docUpdatedAtMs > 0L && (nowMs - docUpdatedAtMs) > 120_000L -> 0L
+                        else -> rawActiveAtMs
+                    }
+                    val friendIsActive = activeByEmail == friendEmail && effectiveActiveAtMs > 0L
                     val baseLabel = if (createdByEmail == myEmail) {
                         friendEmail.substringBefore("@")
                     } else {
@@ -559,12 +591,18 @@ class GoogleSyncManager(private val appContext: Context) {
                     }
                     val label = if (friendIsActive && activeByName.isNotBlank()) activeByName else baseLabel
 
+                    val inviteAgeMs = nowMs - rawInviteAtMs
+                    val inviteNotStaleByServerDoc = !ServerClock.calibrated || docUpdatedAtMs <= 0L ||
+                        (nowMs - docUpdatedAtMs) <= 180_000L
+                    val inviteTimeFresh = rawInviteAtMs > 0L &&
+                        inviteAgeMs in -INVITE_FUTURE_SKEW_TOLERANCE_MS..INVITE_TTL_MS &&
+                        inviteNotStaleByServerDoc
+
                     val isFreshRing = inviteNotificationsEnabled &&
                         inviteStatus == "ringing" &&
                         inviteId.isNotBlank() &&
                         inviteByEmail == friendEmail &&
-                        inviteAtMs > 0L &&
-                        (nowMs - inviteAtMs) <= INVITE_TTL_MS &&
+                        inviteTimeFresh &&
                         !handledInviteIds.contains(inviteId) &&
                         activeRoomCode != roomCode
                     if (isFreshRing) {
@@ -573,7 +611,7 @@ class GoogleSyncManager(private val appContext: Context) {
                             roomCode = roomCode,
                             fromEmail = friendEmail,
                             fromName = inviteByName.ifBlank { label },
-                            inviteAtMs = inviteAtMs,
+                            inviteAtMs = rawInviteAtMs,
                         )
                         if (freshestInvite == null || candidate.inviteAtMs > freshestInvite!!.inviteAtMs) {
                             freshestInvite = candidate
@@ -585,7 +623,7 @@ class GoogleSyncManager(private val appContext: Context) {
                         friendEmail = friendEmail,
                         friendLabel = label,
                         roomCode = roomCode,
-                        friendActiveAtMs = if (friendIsActive) activeAtMs else 0L,
+                        friendActiveAtMs = if (friendIsActive) effectiveActiveAtMs else 0L,
                     )
                 }?.sortedWith(
                     compareByDescending<SavedFriendPair> { it.friendActiveAtMs }
@@ -621,7 +659,7 @@ class GoogleSyncManager(private val appContext: Context) {
             .ifBlank { acc.email.substringBefore("@") }
             .take(MAX_LABEL_LEN)
             .ifBlank { "Friend" }
-        val now = System.currentTimeMillis()
+        val now = ServerClock.nowMs()
         val inviteId = "inv-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
         scope.launch {
             try {

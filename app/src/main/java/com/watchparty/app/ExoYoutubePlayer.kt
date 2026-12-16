@@ -714,6 +714,23 @@ class ExoYoutubePlayer(context: Context) {
                 if (exo !== player) return
                 if (state == Player.STATE_READY) {
                     errorRetries = 0
+                    if (!mediaReady) {
+                        mediaReady = true
+                        val queuedPlay = pendingPlayState
+                        val queuedSeek = pendingSeekMs
+                        pendingPlayState = null
+                        pendingSeekMs = null
+                        if (queuedSeek != null) {
+                            try {
+                                exo.seekTo(queuedSeek.coerceAtLeast(0L))
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        if (queuedPlay != null) {
+                            exo.playWhenReady = queuedPlay
+                            resumeAfterRetry = queuedPlay
+                        }
+                    }
                     if (pendingSurfaceSwap) {
                         swapSurfaceToMainPlayer()
                     }
@@ -1603,8 +1620,10 @@ class ExoYoutubePlayer(context: Context) {
         retrySeekMs = 0L
         failedSources.clear()
         microSyncMultiplier = 1.0f
-        mediaReady = true
+        val readyNow = promoted.isReady || sExo.playbackState == Player.STATE_READY
+        mediaReady = readyNow
 
+        releaseLoudnessEnhancer()
         trackSelector = promoted.trackSelector
         player = sExo
         attachMainPlayerListener(sExo)
@@ -2283,11 +2302,7 @@ class ExoYoutubePlayer(context: Context) {
             C.AUDIO_SESSION_ID_UNSET
         }
         if (targetGainMb <= 0 || sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) {
-            try {
-                loudnessEnhancer?.setTargetGain(0)
-                loudnessEnhancer?.enabled = false
-            } catch (_: Throwable) {
-            }
+            releaseLoudnessEnhancer()
             return
         }
         try {

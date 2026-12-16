@@ -847,6 +847,7 @@ fun RoomScreen(
             remoteAudioLevel = voiceManager.remoteAudioLevel,
             remoteVoiceName = voiceManager.remoteVoiceName,
             bluetoothHeadsetConnected = voiceManager.bluetoothHeadsetConnected,
+            bluetoothMicEnabled = voiceManager.bluetoothMicEnabled,
             onMusicVolumeChange = {
                 controller.userAdjustingVolume = true
                 controller.setLocalMusicVolume(it)
@@ -855,6 +856,7 @@ fun RoomScreen(
             onToggleMusicMute = { controller.toggleMute() },
             onVoiceGainChange = { voiceManager.setVoiceGainLevel(it) },
             onToggleAutoDuck = { voiceManager.setAutoDuck(it) },
+            onToggleBluetoothMic = { voiceManager.setBluetoothMic(it) },
             onToggleVolumeNormalization = { controller.setVolumeNormalization(it) },
             onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
             onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },

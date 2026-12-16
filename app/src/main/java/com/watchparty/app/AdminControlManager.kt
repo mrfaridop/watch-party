@@ -57,6 +57,8 @@ data class AdminControlState(
     val savingSettings: Boolean = false,
     val actionBusyUid: String? = null,
     val error: String? = null,
+    val policyLoaded: Boolean = false,
+    val policyLoadedUid: String = "",
 ) {
     val isAdmin: Boolean get() = isPrimaryAdmin || isCoAdmin
 }
@@ -175,6 +177,8 @@ class AdminControlManager {
                 myBlockInfo = blockInfo,
                 isPrimaryAdmin = primary,
                 isCoAdmin = coAdmin,
+                policyLoaded = true,
+                policyLoadedUid = user.uid,
             )
         }
     }
@@ -256,7 +260,7 @@ class AdminControlManager {
         val cleanQueue = draft.maxQueueSize.coerceIn(5, 50)
         val rawTurnUrl = draft.cloudflareTurnEndpoint.trim().take(256)
         if (rawTurnUrl.isNotEmpty() && !rawTurnUrl.startsWith("https://")) {
-            onDone("Cloudflare TURN URL must start with https://.")
+            onDone("Agora Worker URL must start with https://.")
             return
         }
         val nextBroadcastId = when {

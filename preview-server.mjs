@@ -4,15 +4,14 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 const PORT = 3000;
+const GRADLE_RELEASE_UNIVERSAL = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
-const GRADLE_RELEASE_V7A = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-armeabi-v7a-release.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
-const V7A_APK_PATH = path.join(ROOT, '.build-outputs', 'app-armeabi-v7a-release.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.6';
-const BUILD_NUM = 107;
+const VERSION = '1.0.8';
+const BUILD_NUM = 109;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Slim Agora HD Voice Update: Pure Agora APAC/India voice engine (stereo Game Streaming mode), legacy WebRTC/TURN/signaling stack removed for a lighter & faster APK.';
+const RELEASE_NOTES = 'Stability & Voice Fix Update: Bluetooth mic toggle, voice ducking watchdog, server-clock invite sync, safer OTA verification & playback fixes.';
 
 function pickExistingFile(...candidates) {
   for (const p of candidates) {
@@ -112,8 +111,7 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
-  const activeReleaseApk = pickExistingFile(GRADLE_RELEASE_ARM64, APK_PATH);
-  const activeV7aApk = pickExistingFile(GRADLE_RELEASE_V7A, V7A_APK_PATH);
+  const activeReleaseApk = pickExistingFile(GRADLE_RELEASE_UNIVERSAL, APK_PATH, GRADLE_RELEASE_ARM64);
 
   if (urlPath === '/version.json') {
     const payload = JSON.stringify({
@@ -151,9 +149,9 @@ const server = http.createServer((req, res) => {
     return sendFileWithRange(
       req,
       res,
-      activeV7aApk,
+      activeReleaseApk,
       'application/vnd.android.package-archive',
-      `WatchParty-32bit-v${VERSION}.apk`,
+      `WatchParty-v${VERSION}.apk`,
     );
   }
 
@@ -168,7 +166,6 @@ const server = http.createServer((req, res) => {
   }
 
   const apkSize = fileMb(activeReleaseApk);
-  const v7aApkSize = fileMb(activeV7aApk);
   const zipSize = fileMb(ZIP_PATH);
   const html = `<!doctype html>
 <html lang="en">
@@ -208,11 +205,10 @@ const server = http.createServer((req, res) => {
     <div class="badge">v${VERSION} (Build ${BUILD_NUM}) · Native Android APK</div>
     <h1>Watch Party</h1>
     <p>Agora HD Voice (APAC/India), synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
-    <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (64-bit · ${apkSize} MB)</a>
-    <a class="btn secondary" href="/WatchParty-v7a.apk" download="WatchParty-32bit-v${VERSION}.apk">Download 32-bit APK (Old Phones · ${v7aApkSize} MB)</a>
+    <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (${apkSize} MB)</a>
     <a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>
     <button class="btn copy" id="copyBtn" type="button">Copy Direct APK Link</button>
-    <div class="note" id="copyNote">Slim Agora-only build · works on Android Chrome.</div>
+    <div class="note" id="copyNote">Universal APK (works on all 64-bit &amp; 32-bit Android phones).</div>
   </div>
   <script>
     document.getElementById('copyBtn').addEventListener('click', async () => {
