@@ -153,11 +153,22 @@ jobs:
           if [ "$USE_PREBUILT" = "true" ]; then
             APK_SRC="WatchParty.apk"
           else
-            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            APK_SRC=""
+            for candidate in \
+              "app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
+              "app/build/outputs/apk/release/app-release.apk" \
+              app/build/outputs/apk/release/*-release.apk
+            do
+              if [ -f "$candidate" ]; then
+                APK_SRC="$candidate"
+                break
+              fi
+            done
           fi
 
-          if [ ! -f "$APK_SRC" ]; then
-            echo "Release APK not found at $APK_SRC" >&2
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "Release APK not found in app/build/outputs/apk/release/" >&2
+            ls -la app/build/outputs/apk/release/ 2>&1 || true
             exit 1
           fi
 
@@ -166,6 +177,11 @@ jobs:
           LATEST_APK="release-artifacts/WatchParty.apk"
           cp "$APK_SRC" "$VERSIONED_APK"
           cp "$APK_SRC" "$LATEST_APK"
+
+          V7A_SRC="app/build/outputs/apk/release/app-armeabi-v7a-release.apk"
+          if [ "$USE_PREBUILT" != "true" ] && [ -f "$V7A_SRC" ] && [ "$APK_SRC" != "$V7A_SRC" ]; then
+            cp "$V7A_SRC" "release-artifacts/WatchParty-32bit-v${VERSION_NAME}.apk"
+          fi
 
           APK_SIZE_MB=$(awk -v b="$(wc -c < "$VERSIONED_APK")" 'BEGIN { printf "%.2f", b / 1048576 }')
           APK_SHA256=$(sha256sum "$VERSIONED_APK" | awk '{print $1}')
@@ -198,5 +214,4 @@ jobs:
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
-            release-artifacts/WatchParty-v${{ steps.meta.outputs.version_name }}.apk
-            release-artifacts/WatchParty.apk
+            release-artifacts/*.apk
