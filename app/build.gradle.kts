@@ -117,19 +117,25 @@ android {
         resValue("string", "wp_release_notes", "Slim Agora HD Voice Update: Pure Agora APAC/India voice engine (stereo Game Streaming mode), legacy WebRTC/TURN/signaling stack removed for a lighter & faster APK.")
     }
 
+    val unifiedKeystoreB64 = (
+        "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"
+    )
     val debugKs = rootProject.file("debug.keystore")
     val debugKsB64 = rootProject.file("debug.keystore.base64")
-    if ((!debugKs.exists() || debugKs.length() == 0L) && debugKsB64.exists()) {
-        debugKs.writeBytes(Base64.getMimeDecoder().decode(debugKsB64.readText()))
+    if (!debugKs.exists() || debugKs.length() == 0L) {
+        val rawB64 = if (debugKsB64.exists() && debugKsB64.readText().isNotBlank()) {
+            debugKsB64.readText()
+        } else {
+            unifiedKeystoreB64
+        }
+        debugKs.writeBytes(Base64.getMimeDecoder().decode(rawB64))
     }
     signingConfigs {
-        if (debugKs.exists()) {
-            create("debugConfig") {
-                storeFile = debugKs
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
-            }
+        create("unified") {
+            storeFile = debugKs
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
         create("release") {
             if (keystoreProps.isNotEmpty()) {
@@ -137,24 +143,27 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+            } else {
+                storeFile = debugKs
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
             }
         }
     }
 
     buildTypes {
         debug {
-            if (debugKs.exists()) {
-                signingConfig = signingConfigs.getByName("debugConfig")
-            }
+            signingConfig = signingConfigs.getByName("unified")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = when {
-                keystoreProps.isNotEmpty() -> signingConfigs.getByName("release")
-                debugKs.exists() -> signingConfigs.getByName("debugConfig")
-                else -> signingConfigs.getByName("debug")
+            signingConfig = if (keystoreProps.isNotEmpty()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("unified")
             }
         }
     }
