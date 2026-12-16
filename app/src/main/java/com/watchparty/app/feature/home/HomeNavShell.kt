@@ -748,6 +748,7 @@ fun HomeWatchTab(
             Spacer(Modifier.height(8.dp))
             GradientButton(
                 text = "Open Personal Sync Room",
+                enabled = true,
                 onClick = onJoinSelfRoom,
                 modifier = Modifier.fillMaxWidth(),
                 height = 46.dp,
@@ -1310,6 +1311,7 @@ fun AppLockOverlayScreen(
             Spacer(Modifier.height(24.dp))
             GradientButton(
                 text = "Unlock",
+                enabled = true,
                 onClick = onUnlockClick,
                 modifier = Modifier.width(180.dp),
                 height = 48.dp,
