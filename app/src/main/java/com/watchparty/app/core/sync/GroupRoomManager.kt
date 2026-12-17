@@ -127,6 +127,7 @@ object GroupRoomManager {
                                         fromEmail = inviteByEmail,
                                         fromName = "$inviteByName ($title)".take(48),
                                         inviteAtMs = inviteAtMs,
+                                        isGroup = true,
                                     ),
                                 )
                             }

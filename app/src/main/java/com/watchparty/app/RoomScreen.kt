@@ -249,7 +249,16 @@ fun RoomScreen(
 
     val voiceNoteEngine = remember(context) { VoiceNoteEngine(context) }
     DisposableEffect(voiceNoteEngine) {
-        onDispose { voiceNoteEngine.release() }
+        voiceNoteEngine.onAutoStop = { rec ->
+            if (rec != null) {
+                vm.sendVoiceNote(rec.durationSec, rec.filePath)
+                Toast.makeText(context, "Max 3 min voice note sent", Toast.LENGTH_SHORT).show()
+            }
+        }
+        onDispose {
+            voiceNoteEngine.onAutoStop = null
+            voiceNoteEngine.release()
+        }
     }
     val vnRecording by voiceNoteEngine.recording.collectAsState()
     val vnElapsedSec by voiceNoteEngine.recordingElapsedSec.collectAsState()

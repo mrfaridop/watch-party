@@ -198,6 +198,12 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 RoomInviteNotifier.ensureChannel(appCtx)
             } catch (_: Throwable) {
             }
+            try {
+                com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appCtx)
+                com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(appCtx)
+                com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appCtx)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

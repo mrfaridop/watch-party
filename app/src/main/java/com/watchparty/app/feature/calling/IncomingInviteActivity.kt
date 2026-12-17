@@ -77,6 +77,7 @@ class IncomingInviteActivity : ComponentActivity() {
     private var fromName: String = "Friend"
     private var inviteId: String = ""
     private var notifId: Int = 0
+    private var isGroup: Boolean = false
     private var prevCancelListener: ((String, String) -> Unit)? = null
     private var myCancelListener: ((String, String) -> Unit)? = null
 
@@ -93,6 +94,7 @@ class IncomingInviteActivity : ComponentActivity() {
         fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
         fromName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().trim().ifBlank { "Friend" }
         inviteId = intent.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
+        isGroup = intent.getBooleanExtra(RoomInviteNotifier.EXTRA_IS_GROUP, false)
         notifId = intent.getIntExtra(
             RoomInviteNotifier.EXTRA_NOTIF_ID,
             if (roomCode.isNotBlank()) RoomInviteNotifier.notificationIdForRoom(roomCode) else 0,
@@ -217,6 +219,7 @@ class IncomingInviteActivity : ComponentActivity() {
             putExtra(RoomInviteNotifier.EXTRA_FROM_NAME, fromName)
             putExtra(RoomInviteNotifier.EXTRA_INVITE_ID, inviteId)
             putExtra(RoomInviteNotifier.EXTRA_NOTIF_ID, notifId)
+            putExtra(RoomInviteNotifier.EXTRA_IS_GROUP, isGroup)
         }
         startActivity(joinIntent)
         finishQuietly()
@@ -232,6 +235,7 @@ class IncomingInviteActivity : ComponentActivity() {
             putExtra(RoomInviteNotifier.EXTRA_FROM_NAME, fromName)
             putExtra(RoomInviteNotifier.EXTRA_INVITE_ID, inviteId)
             putExtra(RoomInviteNotifier.EXTRA_NOTIF_ID, notifId)
+            putExtra(RoomInviteNotifier.EXTRA_IS_GROUP, isGroup)
         }
         sendBroadcast(cancelIntent)
         finishQuietly()

@@ -14,11 +14,13 @@ import com.watchparty.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared accessor for Watch Party's FirebaseApp and named Firestore database.
@@ -77,29 +79,71 @@ object WatchPartyFirebase {
 object FcmTokenManager {
     private const val TAG = "FcmTokenManager"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = AtomicBoolean(false)
 
     private val _status = MutableStateFlow("Initializing")
     val statusFlow: StateFlow<String> = _status.asStateFlow()
 
-    fun refreshAndSync(context: Context) {
+    fun refreshAndSync(context: Context, manual: Boolean = false) {
         val appCtx = context.applicationContext
+        if (!inFlight.compareAndSet(false, true)) {
+            return
+        }
+        if (manual) {
+            _status.value = "Checking…"
+        }
         scope.launch {
             try {
-                WatchPartyFirebase.app(appCtx) ?: run {
+                AppSettingsStore.init(appCtx)
+                AppSettingsStore.awaitLoaded()
+                val fbApp = WatchPartyFirebase.app(appCtx) ?: run {
                     _status.value = "Firebase unavailable"
                     return@launch
                 }
-                val token = FirebaseMessaging.getInstance().token.await()?.trim().orEmpty()
+                val messaging = try {
+                    fbApp.get(FirebaseMessaging::class.java)
+                } catch (_: Throwable) {
+                    FirebaseMessaging.getInstance()
+                }
+                var lastErr: Throwable? = null
+                var token = ""
+                for (attempt in 0 until 2) {
+                    try {
+                        token = messaging.token.await()?.trim().orEmpty()
+                        if (token.length >= 20) break
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        if (attempt == 0) delay(1_500L)
+                    }
+                }
                 if (token.length < 20) {
-                    _status.value = "Token unavailable"
+                    val cached = AppSettingsStore.fcmTokenFlow.value.trim()
+                    if (cached.length >= 20) {
+                        syncTokenToFirestore(appCtx, cached)
+                    } else {
+                        val raw = (lastErr?.message ?: lastErr?.javaClass?.simpleName ?: "No token")
+                            .substringAfterLast(':')
+                            .trim()
+                            .take(24)
+                            .ifBlank { "Error" }
+                        _status.value = "Retry ($raw)"
+                    }
+                    lastErr?.let { Log.w(TAG, "FCM token fetch skipped: ${it.message}") }
                     return@launch
                 }
                 AppSettingsStore.setFcmToken(appCtx, token)
                 syncTokenToFirestore(appCtx, token)
             } catch (t: Throwable) {
                 Log.w(TAG, "FCM token fetch skipped: ${t.message}")
-                val cached = AppSettingsStore.fcmTokenFlow.value
-                _status.value = if (cached.length >= 20) "Cached (offline)" else "Unavailable"
+                val cached = AppSettingsStore.fcmTokenFlow.value.trim()
+                _status.value = if (cached.length >= 20) {
+                    "Cached (offline)"
+                } else {
+                    val raw = (t.message ?: t.javaClass.simpleName).trim().take(24).ifBlank { "Error" }
+                    "Retry ($raw)"
+                }
+            } finally {
+                inFlight.set(false)
             }
         }
     }

@@ -52,96 +52,100 @@ class DeviceInstallTracker(private val appContext: Context) {
         const val ONLINE_WINDOW_MS = 3 * 60_000L
         const val MAX_ADMIN_LIST_LIMIT = 100L
         private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
-    }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    private val _state = MutableStateFlow(InstalledDevicesState())
-    val state: StateFlow<InstalledDevicesState> = _state.asStateFlow()
-
-    private fun readAppVersion(): Pair<Int, String> {
-        return try {
-            val pm = appContext.packageManager
-            val pkg = appContext.packageName
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(pkg, 0)
+        private fun readAppVersionStatic(appContext: Context): Pair<Int, String> {
+            return try {
+                val pm = appContext.packageManager
+                val pkg = appContext.packageName
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, 0)
+                }
+                val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    info.longVersionCode.toInt()
+                } else {
+                    @Suppress("DEPRECATION")
+                    info.versionCode
+                }.coerceIn(1, 1_000_000)
+                val rawName = info.versionName?.trim().orEmpty()
+                val safeName = if (SEMVER_REGEX.matches(rawName)) rawName.take(32) else "0.0.1"
+                code to safeName
+            } catch (_: Throwable) {
+                1 to "0.0.1"
             }
-            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                info.longVersionCode.toInt()
-            } else {
-                @Suppress("DEPRECATION")
-                info.versionCode
-            }.coerceIn(1, 1_000_000)
-            val rawName = info.versionName?.trim().orEmpty()
-            val safeName = if (SEMVER_REGEX.matches(rawName)) rawName.take(32) else "0.0.1"
-            code to safeName
-        } catch (_: Throwable) {
-            1 to "0.0.1"
         }
-    }
 
-    private fun buildDeviceModelLabel(): String {
-        val mfg = Build.MANUFACTURER?.trim().orEmpty()
-        val model = Build.MODEL?.trim().orEmpty()
-        val combined = when {
-            mfg.isBlank() && model.isBlank() -> "Android Device"
-            mfg.isBlank() -> model
-            model.isBlank() -> mfg
-            model.startsWith(mfg, ignoreCase = true) -> model
-            else -> "$mfg $model"
+        private fun buildDeviceModelLabelStatic(): String {
+            val mfg = Build.MANUFACTURER?.trim().orEmpty()
+            val model = Build.MODEL?.trim().orEmpty()
+            val combined = when {
+                mfg.isBlank() && model.isBlank() -> "Android Device"
+                mfg.isBlank() -> model
+                model.isBlank() -> mfg
+                model.startsWith(mfg, ignoreCase = true) -> model
+                else -> "$mfg $model"
+            }
+            return combined
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                .take(80)
+                .ifBlank { "Android Device" }
         }
-        return combined
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-            .take(80)
-            .ifBlank { "Android Device" }
-    }
 
-    private fun buildAndroidVersionLabel(): String {
-        val rel = Build.VERSION.RELEASE?.trim().orEmpty().ifBlank { "?" }
-        return "Android $rel (SDK ${Build.VERSION.SDK_INT})".take(32)
-    }
+        private fun buildAndroidVersionLabelStatic(): String {
+            val rel = Build.VERSION.RELEASE?.trim().orEmpty().ifBlank { "?" }
+            return "Android $rel (SDK ${Build.VERSION.SDK_INT})".take(32)
+        }
 
-    /**
-     * Registers or refreshes this phone's install record in `/deviceInstalls/{installId}`.
-     * Throttled to at most once every 10 minutes unless version/name/account changed.
-     */
-    fun registerDeviceIfNeeded(
-        firestore: FirebaseFirestore?,
-        auth: FirebaseAuth?,
-        displayNameOverride: String = "",
-        force: Boolean = false,
-    ) {
-        if (firestore == null || auth == null) return
-        val user = auth.currentUser ?: return
-        val email = user.email?.trim()?.lowercase().orEmpty()
-        if (email.isBlank() || user.uid.isBlank()) return
+        @SuppressLint("HardwareIds")
+        private suspend fun resolveStableDeviceKeyStatic(appContext: Context): String {
+            val rawAndroidId = runCatching {
+                Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
+            }.getOrNull().orEmpty()
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+                .take(20)
+            if (rawAndroidId.length >= 8 && rawAndroidId != "9774d56d682e549c") {
+                return rawAndroidId
+            }
+            return AppSettingsStore.getOrCreateInstallId(appContext)
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+                .take(20)
+                .ifBlank { "device" }
+        }
 
-        scope.launch {
-            try {
+        suspend fun checkInNow(
+            appContext: Context,
+            firestore: FirebaseFirestore,
+            auth: FirebaseAuth,
+            displayNameOverride: String = "",
+            force: Boolean = false,
+        ): Boolean {
+            val user = auth.currentUser ?: return false
+            val email = user.email?.trim()?.lowercase().orEmpty()
+            if (email.isBlank() || user.uid.isBlank()) return false
+            return try {
                 AppSettingsStore.awaitLoaded()
-                val (verCode, verName) = readAppVersion()
+                val (verCode, verName) = readAppVersionStatic(appContext)
                 val safeName = displayNameOverride.trim()
                     .ifBlank { AppSettingsStore.getSavedName(appContext).trim() }
                     .ifBlank { user.displayName?.trim().orEmpty() }
                     .ifBlank { email.substringBefore("@") }
                     .take(48)
                     .ifBlank { "User" }
-                val deviceModel = buildDeviceModelLabel()
-                val androidVer = buildAndroidVersionLabel()
+                val deviceModel = buildDeviceModelLabelStatic()
+                val androidVer = buildAndroidVersionLabelStatic()
                 val now = System.currentTimeMillis()
                 val sig = "${user.uid}|$verCode|$verName|$safeName"
 
                 if (!force) {
                     val (lastMs, lastSig) = AppSettingsStore.getLastCheckin(appContext)
                     if (lastSig == sig && (now - lastMs) in 0 until CHECKIN_MIN_INTERVAL_MS) {
-                        return@launch
+                        return true
                     }
                 }
 
-                val deviceKey = resolveStableDeviceKey()
+                val deviceKey = resolveStableDeviceKeyStatic(appContext)
                 val uidClean = user.uid
                     .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
                     .take(40)
@@ -199,11 +203,40 @@ class DeviceInstallTracker(private val appContext: Context) {
                     }
                 }
                 AppSettingsStore.recordCheckin(appContext, now, sig)
+                true
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                logFirestoreError(auth, t, FirestoreOperationType.WRITE, COLLECTION)
+                Log.w(TAG, "checkInNow failed: ${t.message}")
+                false
             }
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(InstalledDevicesState())
+    val state: StateFlow<InstalledDevicesState> = _state.asStateFlow()
+
+    /**
+     * Registers or refreshes this phone's install record in `/deviceInstalls/{installId}`.
+     * Throttled to at most once every 2 minutes unless `force = true` or version/name/account changed.
+     */
+    fun registerDeviceIfNeeded(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        displayNameOverride: String = "",
+        force: Boolean = false,
+    ) {
+        if (firestore == null || auth == null || auth.currentUser == null) return
+        scope.launch {
+            checkInNow(
+                appContext = appContext,
+                firestore = firestore,
+                auth = auth,
+                displayNameOverride = displayNameOverride,
+                force = force,
+            )
         }
     }
 
@@ -262,22 +295,6 @@ class DeviceInstallTracker(private val appContext: Context) {
                 )
             }
         }
-    }
-
-    @SuppressLint("HardwareIds")
-    private suspend fun resolveStableDeviceKey(): String {
-        val rawAndroidId = runCatching {
-            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
-        }.getOrNull().orEmpty()
-            .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
-            .take(20)
-        if (rawAndroidId.length >= 8 && rawAndroidId != "9774d56d682e549c") {
-            return rawAndroidId
-        }
-        return AppSettingsStore.getOrCreateInstallId(appContext)
-            .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
-            .take(20)
-            .ifBlank { "device" }
     }
 
     /** Admin-only removal of an old/uninstalled device record. */

@@ -57,6 +57,7 @@ class WpFirebaseMessagingService : FirebaseMessagingService() {
                         fromEmail = fromEmail,
                         fromName = fromName,
                         inviteAtMs = inviteAtMs,
+                        isGroup = (type == "group_invite"),
                     ),
                 )
             }

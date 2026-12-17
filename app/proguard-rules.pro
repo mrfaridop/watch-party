@@ -46,6 +46,9 @@
 -keep class com.watchparty.app.core.sync.OutboxSyncWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+-keep class com.watchparty.app.core.sync.DeviceHeartbeatWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
 # Firebase ComponentRegistrars (keep no-arg constructors for reflective discovery under R8 full mode)
 -keep class * implements com.google.firebase.components.ComponentRegistrar {

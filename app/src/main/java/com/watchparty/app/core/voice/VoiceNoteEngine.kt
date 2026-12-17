@@ -30,6 +30,8 @@ class VoiceNoteEngine(private val context: Context) {
     private var currentFile: File? = null
     private var recordStartMs = 0L
 
+    var onAutoStop: ((RecordedVoiceNote?) -> Unit)? = null
+
     private var player: MediaPlayer? = null
 
     private val _recording = MutableStateFlow(false)
@@ -62,7 +64,8 @@ class VoiceNoteEngine(private val context: Context) {
             }
             _liveAmplitude.value = amp
             if (sec >= 180) {
-                // Auto-cap at 3 minutes.
+                val recorded = stopRecording(save = true)
+                onAutoStop?.invoke(recorded)
                 return
             }
             main.postDelayed(this, 100L)

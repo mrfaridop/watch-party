@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 116
-        versionName = "1.1.0"
+        versionCode = 119
+        versionName = "1.1.3"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Major upgrade (v1.1.0): Full-screen Telecom incoming invite screen + call tones, FCM push client + token registration, cloud-synced voice notes via Firebase Storage with local caching, WorkManager offline retry queue, Group Watch Parties (up to 12 friends), and Hindi/English language switcher.")
+        resValue("string", "wp_release_notes", "Fixes & reliability (v1.1.3): FCM single-flight guard, retry + real status label & tap-to-retry in Settings, immediate forced device check-in on open/resume, 15-min WorkManager background heartbeat, BootCompletedReceiver sync, and all v1.1.1 bug fixes.")
     }
 
     val unifiedKeystoreB64 = (

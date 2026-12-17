@@ -421,8 +421,15 @@ fun HomeScreen(
                         nowMs = nowMs,
                         onCallBack = { log ->
                             val match = savedFriends.firstOrNull { it.roomCode == log.roomCode }
+                            val groupMatch = if (match == null) {
+                                groupRooms.firstOrNull { it.roomCode == log.roomCode }
+                            } else {
+                                null
+                            }
                             if (match != null) {
                                 vm.joinGoogleFriendRoom(match, name)
+                            } else if (groupMatch != null) {
+                                vm.joinGroupRoom(groupMatch, name)
                             } else if (googleAccount.signedIn && log.peerEmail.isNotBlank()) {
                                 vm.joinRoom(
                                     code = log.roomCode,
@@ -479,6 +486,10 @@ fun HomeScreen(
                         onFlushOutbox = {
                             vm.flushOfflineQueue()
                             Toast.makeText(context, "Syncing offline queue…", Toast.LENGTH_SHORT).show()
+                        },
+                        onRetryFcm = {
+                            vm.refreshFcmToken()
+                            Toast.makeText(context, "Refreshing FCM status…", Toast.LENGTH_SHORT).show()
                         },
                         onOpenStarred = { showStarredSheet = true },
                         onEnableBatteryUnrestricted = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },

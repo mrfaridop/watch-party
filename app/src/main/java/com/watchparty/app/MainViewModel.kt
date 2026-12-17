@@ -491,6 +491,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         name: String,
         memberEmails: List<String>,
         title: String = "Watch Party",
+        isGroup: Boolean = false,
     ) {
         val firestore = googleSync.firestore
         val firebaseAuth = googleSync.firebaseAuth
@@ -547,6 +548,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _roomCrossfade.value = null
         _connection.value = "Connecting…"
 
+        val resolvedIsGroup = isGroup || groupRooms.value.any { it.roomCode.equals(cleanCode, ignoreCase = true) }
         val c = RoomClient(
             firestore = firestore,
             auth = firebaseAuth,
@@ -617,6 +619,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     refreshLocalDbSnapshots()
                 }
             },
+            isGroupRoom = resolvedIsGroup,
         )
         client = c
         c.start()
@@ -933,6 +936,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .ifBlank { savedName.trim() }
             .ifBlank { acc.displayName.ifBlank { acc.email.substringBefore("@").ifBlank { "Guest" } } }
         val matchedGroup = groupRooms.value.firstOrNull { it.roomCode.equals(invite.roomCode, ignoreCase = true) }
+        val isGroupInvite = invite.isGroup || matchedGroup != null
         val friendEmail = invite.fromEmail.trim().lowercase().ifBlank {
             savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendEmail.orEmpty()
         }
@@ -955,24 +959,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             name = effectiveName,
             memberEmails = members,
             title = title,
+            isGroup = isGroupInvite,
         )
         _openChatNonce.value = _openChatNonce.value + 1
         recordCallStart(
             invite.roomCode,
             title,
-            if (matchedGroup != null) "" else friendEmail,
+            if (isGroupInvite) "" else friendEmail,
             CallDirection.INCOMING,
-            if (matchedGroup != null) "GROUP" else "INVITE",
+            if (isGroupInvite) "GROUP" else "INVITE",
         )
-        if (matchedGroup == null) {
-            googleSync.respondToRoomInvite(
-                roomCode = invite.roomCode,
-                friendEmail = friendEmail,
-                inviteId = invite.inviteId,
-                myName = effectiveName,
-                accepted = true,
-            )
-        }
+        googleSync.respondToRoomInvite(
+            roomCode = invite.roomCode,
+            friendEmail = friendEmail,
+            inviteId = invite.inviteId,
+            myName = effectiveName,
+            accepted = true,
+            isGroup = isGroupInvite,
+        )
     }
 
     /** Declines an incoming room invite, dismisses alerts, and notifies the inviter inside room chat. */
@@ -981,18 +985,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val effectiveName = name.trim()
             .ifBlank { savedName.trim() }
             .ifBlank { acc.displayName.ifBlank { acc.email.substringBefore("@").ifBlank { "Friend" } } }
+        val matchedGroup = groupRooms.value.firstOrNull { it.roomCode.equals(invite.roomCode, ignoreCase = true) }
+        val isGroupInvite = invite.isGroup || matchedGroup != null
         val friendEmail = invite.fromEmail.trim().lowercase().ifBlank {
             savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendEmail.orEmpty()
         }
+        val title = matchedGroup?.title?.ifBlank { null } ?: invite.fromName.ifBlank { "Friend" }
         viewModelScope.launch(Dispatchers.IO) {
             localDb.insertCallLog(
                 roomCode = invite.roomCode,
-                peerName = invite.fromName.ifBlank { "Friend" },
-                peerEmail = friendEmail,
+                peerName = title,
+                peerEmail = if (isGroupInvite) "" else friendEmail,
                 direction = CallDirection.MISSED,
                 startedAtMs = invite.inviteAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 durationSec = 0,
-                kind = "INVITE",
+                kind = if (isGroupInvite) "GROUP" else "INVITE",
             )
             refreshLocalDbSnapshots()
         }
@@ -1002,6 +1009,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             inviteId = invite.inviteId,
             myName = effectiveName,
             accepted = false,
+            isGroup = isGroupInvite,
         )
     }
 
@@ -1220,6 +1228,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun flushOfflineQueue() {
         com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appContext)
         refreshLocalDbSnapshots()
+    }
+
+    fun refreshFcmToken() {
+        com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appContext, manual = true)
     }
 
     fun createGroupRoom(

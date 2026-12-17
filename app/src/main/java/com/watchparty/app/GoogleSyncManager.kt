@@ -129,6 +129,7 @@ class GoogleSyncManager(private val appContext: Context) {
             roomCode: String,
             friendEmail: String,
             accepted: Boolean,
+            isGroup: Boolean = false,
         ) {
             val appCtx = context.applicationContext
             val cleanCode = roomCode.trim().uppercase()
@@ -148,6 +149,13 @@ class GoogleSyncManager(private val appContext: Context) {
                     .trim()
                     .take(MAX_LABEL_LEN)
                     .ifBlank { "Friend" }
+                val resolvedIsGroup = isGroup || try {
+                    com.watchparty.app.core.db.WatchPartyDb.get(appCtx)
+                        .loadGroupRooms()
+                        .any { it.roomCode.equals(cleanCode, ignoreCase = true) }
+                } catch (_: Throwable) {
+                    false
+                }
 
                 writeInviteResponseAndChatMessage(
                     firestore = firestore,
@@ -157,6 +165,7 @@ class GoogleSyncManager(private val appContext: Context) {
                     roomCode = cleanCode,
                     friendEmail = friendEmail.trim().lowercase(),
                     accepted = accepted,
+                    isGroup = resolvedIsGroup,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -173,16 +182,18 @@ class GoogleSyncManager(private val appContext: Context) {
             roomCode: String,
             friendEmail: String,
             accepted: Boolean,
+            isGroup: Boolean = false,
         ) {
             val cleanCode = roomCode.trim().uppercase()
             if (cleanCode.length != 12 || uid.isBlank() || myEmail.isBlank()) return
             val safeName = myName.trim().take(MAX_LABEL_LEN).ifBlank { "Friend" }
             val now = ServerClock.nowMs()
             val status = if (accepted) "joined" else "cancelled"
+            val inviteCol = if (isGroup) "groupInvites" else "pairInvites"
 
-            // 1) Update pairInvites status so sender/receiver state stays in sync.
+            // 1) Update pairInvites/groupInvites status so sender/receiver state stays in sync.
             try {
-                firestore.collection("pairInvites")
+                firestore.collection(inviteCol)
                     .document(cleanCode)
                     .update(
                         mapOf(
@@ -195,7 +206,7 @@ class GoogleSyncManager(private val appContext: Context) {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                Log.w(TAG, "pairInvites response update failed: ${t.message}")
+                Log.w(TAG, "$inviteCol response update failed: ${t.message}")
             }
 
             // 2) Ensure the room document exists before posting the chat status message.
@@ -209,22 +220,38 @@ class GoogleSyncManager(private val appContext: Context) {
             }
             if (roomSnap == null || !roomSnap.exists()) {
                 try {
-                    var resolvedOther = friendEmail.trim().lowercase()
-                    if (resolvedOther.isBlank()) {
-                        val pairSnap = try {
-                            firestore.collection("pairInvites").document(cleanCode).get().await()
+                    val members: List<String> = if (isGroup) {
+                        val grpSnap = try {
+                            firestore.collection("groupInvites").document(cleanCode).get().await()
                         } catch (_: Throwable) {
                             null
                         }
-                        val members = (pairSnap?.get("memberEmails") as? List<*>)
-                            ?.mapNotNull { (it as? String)?.trim()?.lowercase() }
+                        val loaded = (grpSnap?.get("memberEmails") as? List<*>)
+                            ?.mapNotNull { (it as? String)?.trim()?.lowercase()?.takeIf { s -> s.isNotBlank() } }
                             .orEmpty()
-                        resolvedOther = members.firstOrNull { it != myEmail }.orEmpty()
-                    }
-                    val members = if (resolvedOther.isNotBlank() && resolvedOther != myEmail) {
-                        listOf(myEmail, resolvedOther).sorted()
+                        (loaded + listOf(myEmail, friendEmail.trim().lowercase()))
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .sorted()
+                            .take(12)
                     } else {
-                        listOf(myEmail)
+                        var resolvedOther = friendEmail.trim().lowercase()
+                        if (resolvedOther.isBlank()) {
+                            val pairSnap = try {
+                                firestore.collection("pairInvites").document(cleanCode).get().await()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            val pairMembers = (pairSnap?.get("memberEmails") as? List<*>)
+                                ?.mapNotNull { (it as? String)?.trim()?.lowercase() }
+                                .orEmpty()
+                            resolvedOther = pairMembers.firstOrNull { it != myEmail }.orEmpty()
+                        }
+                        if (resolvedOther.isNotBlank() && resolvedOther != myEmail) {
+                            listOf(myEmail, resolvedOther).sorted()
+                        } else {
+                            listOf(myEmail)
+                        }
                     }
                     val safeClient = "inv-${uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(20).ifBlank { "user" }}"
                     val initRoom = hashMapOf<String, Any>(
@@ -646,6 +673,7 @@ class GoogleSyncManager(private val appContext: Context) {
         inviteId: String,
         myName: String,
         accepted: Boolean,
+        isGroup: Boolean = false,
     ) {
         val cleanCode = roomCode.trim().uppercase()
         if (inviteId.isNotBlank()) handledInviteIds.add(inviteId)
@@ -673,6 +701,7 @@ class GoogleSyncManager(private val appContext: Context) {
                 roomCode = cleanCode,
                 friendEmail = friendEmail.trim().lowercase(),
                 accepted = accepted,
+                isGroup = isGroup,
             )
         }
     }

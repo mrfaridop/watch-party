@@ -63,6 +63,7 @@ data class IncomingRoomInvite(
     val fromEmail: String,
     val fromName: String,
     val inviteAtMs: Long,
+    val isGroup: Boolean = false,
 )
 
 object RoomInviteNotifier {
@@ -75,6 +76,7 @@ object RoomInviteNotifier {
     const val EXTRA_FROM_NAME = "invite_from_name"
     const val EXTRA_INVITE_ID = "invite_id"
     const val EXTRA_NOTIF_ID = "invite_notif_id"
+    const val EXTRA_IS_GROUP = "invite_is_group"
 
     /** Optional in-process listener so tapping Cancel on the notification also updates live UI immediately. */
     @Volatile
@@ -132,6 +134,7 @@ object RoomInviteNotifier {
             putExtra(EXTRA_FROM_NAME, sender)
             putExtra(EXTRA_INVITE_ID, invite.inviteId)
             putExtra(EXTRA_NOTIF_ID, notifId)
+            putExtra(EXTRA_IS_GROUP, invite.isGroup)
         }
         val joinPi = PendingIntent.getActivity(
             appCtx,
@@ -149,6 +152,7 @@ object RoomInviteNotifier {
             putExtra(EXTRA_FROM_NAME, sender)
             putExtra(EXTRA_INVITE_ID, invite.inviteId)
             putExtra(EXTRA_NOTIF_ID, notifId)
+            putExtra(EXTRA_IS_GROUP, invite.isGroup)
         }
         val fullScreenPi = PendingIntent.getActivity(
             appCtx,
@@ -164,6 +168,7 @@ object RoomInviteNotifier {
             putExtra(EXTRA_FROM_NAME, sender)
             putExtra(EXTRA_INVITE_ID, invite.inviteId)
             putExtra(EXTRA_NOTIF_ID, notifId)
+            putExtra(EXTRA_IS_GROUP, invite.isGroup)
         }
         val cancelPi = PendingIntent.getBroadcast(
             appCtx,
@@ -248,6 +253,7 @@ class InviteActionReceiver : BroadcastReceiver() {
         val roomCode = intent.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
         val fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
         val inviteId = intent.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
+        val isGroup = intent.getBooleanExtra(RoomInviteNotifier.EXTRA_IS_GROUP, false)
         val notifId = intent.getIntExtra(
             RoomInviteNotifier.EXTRA_NOTIF_ID,
             if (roomCode.isNotBlank()) RoomInviteNotifier.notificationIdForRoom(roomCode) else 0,
@@ -264,15 +270,20 @@ class InviteActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
+                val resolvedGroup = isGroup || try {
+                    WatchPartyDb.get(appCtx).loadGroupRooms().any { it.roomCode.equals(roomCode, ignoreCase = true) }
+                } catch (_: Throwable) {
+                    false
+                }
                 try {
                     WatchPartyDb.get(appCtx).insertCallLog(
                         roomCode = roomCode,
                         peerName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().ifBlank { "Friend" },
-                        peerEmail = fromEmail,
+                        peerEmail = if (resolvedGroup) "" else fromEmail,
                         direction = CallDirection.MISSED,
                         startedAtMs = System.currentTimeMillis(),
                         durationSec = 0,
-                        kind = "INVITE",
+                        kind = if (resolvedGroup) "GROUP" else "INVITE",
                     )
                 } catch (_: Throwable) {
                 }
@@ -282,6 +293,7 @@ class InviteActionReceiver : BroadcastReceiver() {
                         roomCode = roomCode,
                         friendEmail = fromEmail,
                         accepted = false,
+                        isGroup = resolvedGroup,
                     )
                 }
             } finally {

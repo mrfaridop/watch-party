@@ -128,6 +128,7 @@ class MainActivity : FragmentActivity() {
         val fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
         val fromName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().trim().ifBlank { "Friend" }
         val inviteId = intent.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
+        val isGroup = intent.getBooleanExtra(RoomInviteNotifier.EXTRA_IS_GROUP, false)
         val notifId = intent.getIntExtra(RoomInviteNotifier.EXTRA_NOTIF_ID, 0)
         if (notifId > 0) RoomInviteNotifier.cancelNotificationById(this, notifId)
         if (roomCode.length == 12) {
@@ -145,6 +146,7 @@ class MainActivity : FragmentActivity() {
                 fromEmail = fromEmail,
                 fromName = fromName,
                 inviteAtMs = System.currentTimeMillis(),
+                isGroup = isGroup,
             )
         }
         intent.action = Intent.ACTION_MAIN
@@ -500,11 +502,11 @@ class MainActivity : FragmentActivity() {
 
             LaunchedEffect(googleAccount.signedIn, googleAccount.uid, isForeground) {
                 if (googleAccount.signedIn && googleAccount.uid.isNotBlank() && isForeground) {
-                    vm.registerDeviceInstall()
+                    vm.registerDeviceInstall(force = true)
                     vm.refreshAppPolicy()
                     while (true) {
                         delay(130_000L)
-                        vm.registerDeviceInstall()
+                        vm.registerDeviceInstall(force = false)
                     }
                 }
             }

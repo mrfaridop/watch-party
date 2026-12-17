@@ -110,6 +110,7 @@ class RoomClient(
     private val onCrossfade: (Int, Int) -> Unit = { _, _ -> },
     private val onControl: (ChatControlEvent, senderUid: String, senderClientId: String, mine: Boolean) -> Unit = { _, _, _, _ -> },
     private val onMessageAcked: (msgId: String, status: MessageStatus) -> Unit = { _, _ -> },
+    private val isGroupRoom: Boolean = false,
 ) {
     companion object {
         private const val TAG = "WatchPartyRoomFS"
@@ -142,11 +143,14 @@ class RoomClient(
 
     private val cleanRoomCode = roomCode.trim().uppercase()
     private val safeDisplayName = displayName.trim().take(48).ifBlank { "Guest" }
-    private val isPairRoom = memberEmails.map { it.trim().lowercase() }.distinct().size == 2
+    private val distinctMemberCount = memberEmails.map { it.trim().lowercase() }.distinct().size
     private val roomRef: DocumentReference = firestore.collection("rooms").document(cleanRoomCode)
     private val peerRef: DocumentReference = roomRef.collection("peers").document(clientId)
-    private val pairInviteRef: DocumentReference? =
-        if (isPairRoom) firestore.collection("pairInvites").document(cleanRoomCode) else null
+    private val invitePresenceRef: DocumentReference? = when {
+        isGroupRoom -> firestore.collection("groupInvites").document(cleanRoomCode)
+        distinctMemberCount == 2 -> firestore.collection("pairInvites").document(cleanRoomCode)
+        else -> null
+    }
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -859,7 +863,7 @@ class RoomClient(
 
                 // Update Home-screen live "In room now" badge every ~50s (on join and every 2nd tick)
                 if (tick % 2 == 0) {
-                    updatePairLivePresence(active = true, nowMs = ServerClock.nowMs())
+                    updateInviteLivePresence(active = true, nowMs = ServerClock.nowMs())
                 }
                 tick++
                 delay(PRESENCE_INTERVAL_MS)
@@ -867,8 +871,8 @@ class RoomClient(
         }
     }
 
-    private suspend fun updatePairLivePresence(active: Boolean, nowMs: Long) {
-        val ref = pairInviteRef ?: return
+    private suspend fun updateInviteLivePresence(active: Boolean, nowMs: Long) {
+        val ref = invitePresenceRef ?: return
         val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
         if (myEmail.isBlank()) return
         try {
@@ -1443,7 +1447,7 @@ class RoomClient(
                     }
                 }
             }
-            updatePairLivePresence(active = true, nowMs = now)
+            updateInviteLivePresence(active = true, nowMs = now)
         }
     }
 
@@ -1464,7 +1468,7 @@ class RoomClient(
         main.removeCallbacksAndMessages(null)
 
         val ref = peerRef
-        val inviteRef = pairInviteRef
+        val inviteRef = invitePresenceRef
         val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
         cleanupScope.launch {
             withTimeoutOrNull(1_500L) {

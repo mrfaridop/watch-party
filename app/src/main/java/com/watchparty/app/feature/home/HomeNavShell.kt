@@ -304,12 +304,15 @@ fun HomeChatsTab(
     var showAddDialog by remember { mutableStateOf(false) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var managingFriend by remember { mutableStateOf<SavedFriendPair?>(null) }
+    var managingGroup by remember { mutableStateOf<GroupRoomRecord?>(null) }
 
     val filters = listOf("All", "Online", "Unread", "Pinned")
-    val filteredGroups = remember(groups, roomMetaMap, searchQuery, selectedFilter) {
+    val filteredGroups = remember(groups, roomMetaMap, searchQuery, selectedFilter, nowMs) {
         val q = searchQuery.trim().lowercase(Locale.US)
         groups.filter { g ->
             val meta = roomMetaMap[g.roomCode]
+            val delta = nowMs - g.lastActiveMs
+            val isGroupLive = g.lastActiveMs > 0L && delta in -30_000L until 90_000L
             val matchesQuery = q.isBlank() ||
                 g.title.lowercase(Locale.US).contains(q) ||
                 g.memberEmails.any { it.lowercase(Locale.US).contains(q) } ||
@@ -317,11 +320,18 @@ fun HomeChatsTab(
             val matchesFilter = when (selectedFilter) {
                 "Unread" -> (meta?.unreadCount ?: 0) > 0
                 "Pinned" -> meta?.pinned == true
-                "Online" -> false
+                "Online" -> isGroupLive
                 else -> true
             }
             matchesQuery && matchesFilter
-        }
+        }.sortedWith(
+            compareByDescending<GroupRoomRecord> { roomMetaMap[it.roomCode]?.pinned == true }
+                .thenByDescending { g ->
+                    val d = nowMs - g.lastActiveMs
+                    g.lastActiveMs > 0L && d in -30_000L until 90_000L
+                }
+                .thenByDescending { roomMetaMap[it.roomCode]?.lastMessageTs ?: it.lastActiveMs },
+        )
     }
     val filteredFriends = remember(friends, roomMetaMap, searchQuery, selectedFilter, nowMs) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -448,55 +458,120 @@ fun HomeChatsTab(
                     SectionLabel(stringResource(R.string.label_groups), dark = wp.isDark, modifier = Modifier.padding(horizontal = 4.dp))
                 }
                 items(filteredGroups, key = { "grp-${it.roomCode}" }) { group ->
+                    val meta = roomMetaMap[group.roomCode]
+                    val delta = nowMs - group.lastActiveMs
+                    val isGroupLive = group.lastActiveMs > 0L && delta in -30_000L until 90_000L
                     val gInitials = group.title.trim().split(" ").filter { it.isNotBlank() }.take(2)
                         .joinToString("") { it.first().uppercase() }.ifBlank { "GP" }
+                    val lastPreview = meta?.lastMessagePreview.orEmpty()
+                    val preview = when {
+                        isGroupLive -> "In group room now · Tap to join"
+                        lastPreview.isNotBlank() -> lastPreview
+                        else -> "${group.memberEmails.size} members · Tap to start group room"
+                    }
+                    val unread = meta?.unreadCount ?: 0
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .hyperClickable(pressedScale = 0.985f) { onJoinGroup(group) }
                             .clip(RoundedCornerShape(18.dp))
-                            .background(wp.card)
-                            .border(1.dp, wp.accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                            .background(if (isGroupLive) wp.navIndicator.copy(alpha = 0.65f) else wp.card)
+                            .border(1.dp, if (isGroupLive) wp.accent.copy(alpha = 0.5f) else wp.accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(HyperSquircleShape)
-                                .background(Brush.linearGradient(listOf(Color(0xFF3E4EB8), Color(0xFF202A6A)))),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(gInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(HyperSquircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            if (isGroupLive) listOf(Wa.Green, Wa.GreenDeep)
+                                            else listOf(Color(0xFF3E4EB8), Color(0xFF202A6A)),
+                                        ),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(gInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                            if (isGroupLive) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(13.dp)
+                                        .clip(CircleShape)
+                                        .background(wp.bg)
+                                        .padding(2.dp),
+                                ) {
+                                    StatusDot(online = true, size = 9.dp)
+                                }
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                text = group.title,
-                                color = wp.ink,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${group.memberEmails.size} members · Tap to start group room",
-                                color = wp.muted,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = group.title,
+                                    color = wp.ink,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = formatRowTime(meta?.lastMessageTs ?: 0L, nowMs),
+                                    color = if (unread > 0) wp.accent else wp.muted,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
+                                    style = TabularNumStyle,
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!isGroupLive && meta?.lastMessageMine == true && lastPreview.isNotBlank()) {
+                                    MessageTickIcon(status = meta.lastMessageStatus, size = 14.dp, defaultTint = wp.muted)
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = preview,
+                                    color = if (isGroupLive) wp.accent else wp.muted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (meta?.pinned == true) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("PIN", color = wp.muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (unread > 0) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = if (unread > 9) 24.dp else 20.dp, height = 20.dp)
+                                            .clip(CircleShape)
+                                            .background(Wa.Green),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (unread > 99) "99+" else unread.toString(),
+                                            color = Color(0xFF042217),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            style = TabularNumStyle,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { managingGroup = group },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.Filled.Settings, contentDescription = "Group options", tint = wp.hint, modifier = Modifier.size(15.dp))
+                                }
+                            }
                         }
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = "Remove group",
-                            tint = wp.muted.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable { onDeleteGroup(group.roomCode) }
-                                .padding(6.dp),
-                        )
                     }
                 }
             }
@@ -856,6 +931,47 @@ fun HomeChatsTab(
             },
         )
     }
+
+    val targetGroup = managingGroup
+    if (targetGroup != null) {
+        val gMeta = roomMetaMap[targetGroup.roomCode]
+        val pinned = gMeta?.pinned == true
+        val muted = gMeta?.muted == true
+        AlertDialog(
+            onDismissRequest = { managingGroup = null },
+            containerColor = wp.header,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
+            title = { Text(targetGroup.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        onTogglePinRoom(targetGroup.roomCode, !pinned, targetGroup.title, "")
+                        managingGroup = null
+                    }) {
+                        Text(if (pinned) "Unpin group" else "Pin group to top", color = wp.accent)
+                    }
+                    TextButton(onClick = {
+                        onToggleMuteRoom(targetGroup.roomCode, !muted, targetGroup.title, "")
+                        managingGroup = null
+                    }) {
+                        Text(if (muted) "Unmute notifications" else "Mute notifications", color = wp.ink)
+                    }
+                    TextButton(onClick = {
+                        onDeleteGroup(targetGroup.roomCode)
+                        managingGroup = null
+                    }) {
+                        Text("Remove group", color = Wa.Red)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { managingGroup = null }) {
+                    Text("Close", color = wp.muted)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1153,6 +1269,7 @@ fun HomeSettingsTab(
     onToggleTypingIndicators: (Boolean) -> Unit,
     onToggleInviteRingtone: (Boolean) -> Unit,
     onFlushOutbox: () -> Unit = {},
+    onRetryFcm: () -> Unit = {},
     onOpenStarred: () -> Unit,
     onEnableBatteryUnrestricted: () -> Unit,
     onEnableNotifications: () -> Unit,
@@ -1385,7 +1502,7 @@ fun HomeSettingsTab(
                 title = stringResource(R.string.label_push_sync),
                 badge = fcmStatus,
                 good = fcmStatus == "Synced",
-                onClick = {},
+                onClick = onRetryFcm,
             )
             SettingLinkRow(
                 title = stringResource(R.string.label_offline_queue),

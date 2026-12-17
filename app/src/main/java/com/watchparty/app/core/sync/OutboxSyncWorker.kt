@@ -61,13 +61,18 @@ class OutboxSyncWorker(
         val pending = db.loadPendingOutbox(limit = 30)
         if (pending.isEmpty()) return Result.success()
 
-        val uid = WatchPartyFirebase.auth(appCtx)?.currentUser?.uid
+        val fbUser = WatchPartyFirebase.auth(appCtx)?.currentUser
+        val uid = fbUser?.uid
         val firestore = WatchPartyFirebase.firestore(appCtx)
         if (uid.isNullOrBlank() || firestore == null) {
             return Result.retry()
         }
 
-        val senderName = AppSettingsStore.savedNameFlow.value.trim().ifBlank { "Member" }.take(48)
+        val senderName = AppSettingsStore.savedNameFlow.value.trim()
+            .ifBlank { fbUser.displayName?.trim().orEmpty() }
+            .ifBlank { fbUser.email?.substringBefore("@").orEmpty() }
+            .ifBlank { "Member" }
+            .take(48)
         var needsRetry = false
 
         for (item in pending) {
@@ -76,6 +81,10 @@ class OutboxSyncWorker(
                 db.deleteOutboxItem(item.id)
                 continue
             }
+            val msgRef = firestore.collection("rooms")
+                .document(item.roomCode)
+                .collection("messages")
+                .document(item.msgId)
             try {
                 val finalWireText = if (item.kind == KIND_VOICE_NOTE) {
                     val remoteUrl = if (!item.localFilePath.isNullOrBlank()) {
@@ -109,19 +118,24 @@ class OutboxSyncWorker(
                     "ts" to item.createdAtMs,
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
-                firestore.collection("rooms")
-                    .document(item.roomCode)
-                    .collection("messages")
-                    .document(item.msgId)
-                    .set(payload)
-                    .await()
+                msgRef.set(payload).await()
 
                 db.updateMessageStatus(item.roomCode, item.msgId, MessageStatus.SENT)
                 db.deleteOutboxItem(item.id)
             } catch (t: Throwable) {
-                Log.w(TAG, "Outbox item ${item.msgId} retry scheduled: ${t.message}")
-                db.incrementOutboxAttempt(item.id, t.message.orEmpty().take(160))
-                needsRetry = true
+                val alreadyDelivered = try {
+                    msgRef.get().await().exists()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (alreadyDelivered) {
+                    db.updateMessageStatus(item.roomCode, item.msgId, MessageStatus.SENT)
+                    db.deleteOutboxItem(item.id)
+                } else {
+                    Log.w(TAG, "Outbox item ${item.msgId} retry scheduled: ${t.message}")
+                    db.incrementOutboxAttempt(item.id, t.message.orEmpty().take(160))
+                    needsRetry = true
+                }
             }
         }
         return if (needsRetry) Result.retry() else Result.success()
