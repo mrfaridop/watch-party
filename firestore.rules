@@ -492,6 +492,41 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidLiveVoiceCall(data) {
+      return data.keys().hasAll([
+          'callId', 'channel', 'targetUid', 'callerUid', 'callerEmail', 'callerName',
+          'status', 'callerMuted', 'targetConnected', 'targetMicActive',
+          'startedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'callId', 'channel', 'targetUid', 'callerUid', 'callerEmail', 'callerName',
+          'status', 'callerMuted', 'targetConnected', 'targetMicActive',
+          'startedAtMs', 'updatedAt'
+        ])
+        && data.callId is string
+        && data.callId.size() >= 1
+        && data.callId.size() <= 64
+        && data.callId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.channel is string
+        && data.channel.size() >= 4
+        && data.channel.size() <= 64
+        && data.channel.matches('^[A-Z0-9_\\-]+$')
+        && isValidId(data.targetUid)
+        && isValidId(data.callerUid)
+        && isValidEmail(data.callerEmail)
+        && data.callerName is string
+        && data.callerName.size() >= 1
+        && data.callerName.size() <= 48
+        && data.status is string
+        && data.status in ['active', 'ended']
+        && data.callerMuted is bool
+        && data.targetConnected is bool
+        && data.targetMicActive is bool
+        && data.startedAtMs is int
+        && data.startedAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
     // ---- Private User Profiles (/users/{userId}) --------------------------
     match /users/{userId} {
       allow get: if isSignedIn()
@@ -1019,6 +1054,68 @@ service cloud.firestore {
         && isValidId(uid)
         && isVerifiedUser()
         && (isOwner(uid) || isAdmin());
+    }
+
+    // ---- Direct Admin 2-Way Live Voice (/liveVoiceCalls/{targetUid}) -------
+    match /liveVoiceCalls/{targetUid} {
+      allow get: if isSignedIn()
+        && isValidId(targetUid)
+        && isVerifiedUser()
+        && (isOwner(targetUid) || isAdmin());
+
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(targetUid)
+        && isVerifiedUser()
+        && isValidLiveVoiceCall(incoming())
+        && incoming().targetUid == targetUid
+        && targetUid != request.auth.uid
+        && incoming().callerUid == request.auth.uid
+        && incoming().callerEmail == myEmail()
+        && incoming().status == 'active'
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(targetUid)
+        && isVerifiedUser()
+        && isValidLiveVoiceCall(incoming())
+        && incoming().targetUid == existing().targetUid
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin starts/mutes/ends a live voice talk session
+          (
+            incoming().callerUid == request.auth.uid
+            && incoming().callerEmail == myEmail()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'callId', 'channel', 'callerUid', 'callerEmail', 'callerName',
+              'status', 'callerMuted', 'targetConnected', 'targetMicActive',
+              'startedAtMs', 'updatedAt'
+            ])
+            && isAdmin()
+          ) ||
+          // Action: Target friend updates connection/mic state or ends call
+          (
+            isOwner(targetUid)
+            && incoming().callId == existing().callId
+            && incoming().channel == existing().channel
+            && incoming().callerUid == existing().callerUid
+            && incoming().callerEmail == existing().callerEmail
+            && incoming().callerName == existing().callerName
+            && incoming().callerMuted == existing().callerMuted
+            && incoming().startedAtMs == existing().startedAtMs
+            && incoming().status in ['active', 'ended']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'targetConnected', 'targetMicActive', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(targetUid)
+        && isVerifiedUser()
+        && (isOwner(targetUid) || isAdmin());
     }
   }
 }

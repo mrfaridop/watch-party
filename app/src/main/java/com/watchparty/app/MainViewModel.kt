@@ -175,8 +175,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(appContext)
                     com.watchparty.app.core.keepalive.PresenceService.start(appContext)
                     com.watchparty.app.core.keepalive.PresenceService.syncAccountNow(appContext)
+                    if (acc.uid.isNotBlank()) {
+                        com.watchparty.app.core.voice.AdminLiveTalkManager.startListening(
+                            context = appContext,
+                            firestore = googleSync.firestore,
+                            myUid = acc.uid,
+                        )
+                    }
                 } else {
                     com.watchparty.app.core.sync.GroupRoomManager.stopListening()
+                    com.watchparty.app.core.voice.AdminLiveTalkManager.stopListening()
                     com.watchparty.app.core.keepalive.PresenceService.syncAccountNow(appContext)
                 }
             }
@@ -828,6 +836,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onDone(ok)
             }
         }
+    }
+
+    val adminLiveTalkState: StateFlow<com.watchparty.app.core.voice.AdminLiveTalkState> =
+        com.watchparty.app.core.voice.AdminLiveTalkManager.state
+
+    fun startAdminLiveTalk(dev: InstalledDeviceInfo) {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.startCall(
+            context = appContext,
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            targetUid = dev.uid,
+            targetName = dev.displayName,
+            targetEmail = dev.email,
+            callerName = savedName,
+        )
+    }
+
+    fun toggleAdminLiveTalkMute() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.toggleSelfMute(googleSync.firestore)
+    }
+
+    fun toggleAdminLiveTalkSpeaker() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.toggleSpeaker()
+    }
+
+    fun endAdminLiveTalk() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.endCall(
+            context = appContext,
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+        )
+    }
+
+    fun retryTargetLiveMic() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.retryTargetMicOnForeground(
+            context = appContext,
+            firestore = googleSync.firestore,
+        )
+    }
+
+    fun dismissAdminLiveTalkError() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.dismissError()
     }
 
     fun refreshAppPolicy(forceServer: Boolean = false) {

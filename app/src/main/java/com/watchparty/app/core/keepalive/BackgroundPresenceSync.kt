@@ -15,6 +15,7 @@ import com.watchparty.app.core.push.FcmTokenManager
 import com.watchparty.app.core.push.WatchPartyFirebase
 import com.watchparty.app.core.sync.GroupRoomManager
 import com.watchparty.app.core.sync.OutboxSyncWorker
+import com.watchparty.app.core.voice.AdminLiveTalkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.tasks.await
@@ -86,6 +87,10 @@ object BackgroundPresenceSync {
             if (checkInvites && email.isNotBlank()) {
                 pollServerInvites(appCtx, firestore, email)
                 GroupRoomManager.startListening(appCtx, email)
+            }
+            if (user.uid.isNotBlank()) {
+                AdminLiveTalkManager.startListening(appCtx, firestore, user.uid)
+                AdminLiveTalkManager.pollServerCall(appCtx, firestore, user.uid)
             }
 
             OutboxSyncWorker.enqueue(appCtx)

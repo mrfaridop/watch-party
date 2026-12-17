@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 122
-        versionName = "1.1.6"
+        versionCode = 123
+        versionName = "1.1.7"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.6 (Build 122): Always-Online reliability overhaul (WakeLock-backed KeepAliveAlarm every 90s/45s, non-canceling PresenceService screen-wake heartbeats, zero-pre-read DeviceInstallTracker check-ins), clock-skew-proof ServerClock online accuracy, live Admin Dashboard device streaming, Always-Online phone diagnostics with Ping Online Now, and draft-preserving Controls & Updates tabs.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.7 (Build 123): Added direct 2-way Agora Live Talk Mic button on Admin Dashboard Device cards (next to Block / Make Admin) so Admin and Friend can speak and hear each other live without the friend having to open the app, backed by hardened /liveVoiceCalls Firestore rules.")
     }
 
     val unifiedKeystoreB64 = (

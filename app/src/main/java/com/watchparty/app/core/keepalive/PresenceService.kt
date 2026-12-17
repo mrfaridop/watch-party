@@ -33,6 +33,7 @@ import com.watchparty.app.core.push.WatchPartyFirebase
 import com.watchparty.app.core.sync.DeviceHeartbeatWorker
 import com.watchparty.app.core.sync.GroupRoomManager
 import com.watchparty.app.core.sync.OutboxSyncWorker
+import com.watchparty.app.core.voice.AdminLiveTalkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,8 @@ class PresenceService : Service() {
         private const val TAG = "WatchPartyPresence"
         const val CHANNEL_ID = "watchparty_presence_v1"
         const val ACTION_SYNC_NOW = "com.watchparty.app.core.keepalive.SYNC_NOW"
+        const val ACTION_LIVE_TALK_MUTE = "com.watchparty.app.core.keepalive.LIVE_TALK_MUTE"
+        const val ACTION_LIVE_TALK_END = "com.watchparty.app.core.keepalive.LIVE_TALK_END"
         private const val NOTIF_ID = 4716
         private const val HEARTBEAT_INTERVAL_MS = 45_000L
         private const val TICK_WAKELOCK_MS = 10_000L
@@ -272,6 +275,18 @@ class PresenceService : Service() {
         _runningFlow.value = true
         KeepAliveJobService.schedule(this)
         KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
+        when (intent?.action) {
+            ACTION_LIVE_TALK_MUTE -> {
+                AdminLiveTalkManager.toggleSelfMute(WatchPartyFirebase.firestore(applicationContext))
+            }
+            ACTION_LIVE_TALK_END -> {
+                AdminLiveTalkManager.endCall(
+                    context = applicationContext,
+                    firestore = WatchPartyFirebase.firestore(applicationContext),
+                    auth = WatchPartyFirebase.auth(applicationContext),
+                )
+            }
+        }
         val syncNow = intent?.action == ACTION_SYNC_NOW
         if (heartbeatJob?.isActive != true) {
             startHeartbeatAndListeners(reattachOnFirst = syncNow)
@@ -361,6 +376,12 @@ class PresenceService : Service() {
                         BackgroundPresenceSync.pollServerInvites(appCtx, firestore, email)
                     }
                 }
+                if (user.uid.isNotBlank()) {
+                    AdminLiveTalkManager.startListening(appCtx, firestore, user.uid)
+                    if (pollServerNow) {
+                        AdminLiveTalkManager.pollServerCall(appCtx, firestore, user.uid)
+                    }
+                }
                 DeviceInstallTracker.checkInNow(
                     appContext = appCtx,
                     firestore = firestore,
@@ -369,6 +390,7 @@ class PresenceService : Service() {
                 )
             } else {
                 detachPairListener()
+                AdminLiveTalkManager.stopListening()
             }
             if (refreshExtras) {
                 OutboxSyncWorker.enqueue(appCtx)

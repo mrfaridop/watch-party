@@ -797,6 +797,95 @@
         }
       },
       "required": ["uid", "token", "platform", "appVersionCode", "updatedAt"]
+    },
+    "LiveVoiceCall": {
+      "title": "LiveVoiceCall",
+      "description": "Real-time 2-way Agora HD live voice talk session initiated from the Admin Dashboard to a target device user.",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "string",
+          "description": "Unique identifier for this live voice session.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channel": {
+          "type": "string",
+          "description": "Deterministic Agora RTC voice channel name.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the friend device user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who initiated the live call.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Normalized lowercase Google email of the admin caller.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "callerName": {
+          "type": "string",
+          "description": "Display name of the admin caller.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle state of the live voice talk session.",
+          "enum": ["active", "ended"]
+        },
+        "callerMuted": {
+          "type": "boolean",
+          "description": "Whether the admin caller is currently muted."
+        },
+        "targetConnected": {
+          "type": "boolean",
+          "description": "Whether the friend's device has joined the live Agora voice channel."
+        },
+        "targetMicActive": {
+          "type": "boolean",
+          "description": "Whether the friend's microphone is actively streaming 2-way voice."
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the live voice session started."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest call state update."
+        }
+      },
+      "required": [
+        "callId",
+        "channel",
+        "targetUid",
+        "callerUid",
+        "callerEmail",
+        "callerName",
+        "status",
+        "callerMuted",
+        "targetConnected",
+        "targetMicActive",
+        "startedAtMs",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -874,6 +963,12 @@
         "$ref": "#/entities/FcmToken"
       },
       "description": "Private FCM device push registration token keyed by Firebase Auth UID."
+    },
+    "/liveVoiceCalls/{targetUid}": {
+      "schema": {
+        "$ref": "#/entities/LiveVoiceCall"
+      },
+      "description": "Live 2-way Agora HD voice call signaling mailbox keyed by recipient Firebase Auth UID."
     }
   }
 }
