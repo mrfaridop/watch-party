@@ -166,8 +166,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appContext)
                     com.watchparty.app.core.sync.GroupRoomManager.startListening(appContext, acc.email)
                     com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appContext)
+                    com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(appContext)
+                    com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(appContext)
+                    com.watchparty.app.core.keepalive.PresenceService.start(appContext)
+                    com.watchparty.app.core.keepalive.PresenceService.syncAccountNow(appContext)
                 } else {
                     com.watchparty.app.core.sync.GroupRoomManager.stopListening()
+                    com.watchparty.app.core.keepalive.PresenceService.syncAccountNow(appContext)
                 }
             }
         }

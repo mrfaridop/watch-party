@@ -49,7 +49,7 @@ class DeviceInstallTracker(private val appContext: Context) {
         private const val TAG = "WatchPartyDeviceTrack"
         private const val COLLECTION = "deviceInstalls"
         private const val CHECKIN_MIN_INTERVAL_MS = 2 * 60_000L
-        const val ONLINE_WINDOW_MS = 3 * 60_000L
+        const val ONLINE_WINDOW_MS = 4 * 60_000L
         const val MAX_ADMIN_LIST_LIMIT = 100L
         private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
 

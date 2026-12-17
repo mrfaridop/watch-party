@@ -117,7 +117,9 @@ object GroupRoomManager {
                                 inviteByEmail.isNotBlank() &&
                                 inviteByEmail != cleanEmail &&
                                 isFresh &&
-                                lastRungInviteByGroup.put(code, inviteId) != inviteId
+                                com.watchparty.app.core.keepalive.PresenceService.activeRoomCode != code &&
+                                lastRungInviteByGroup.put(code, inviteId) != inviteId &&
+                                RoomInviteNotifier.claimInviteNotification(code, inviteId)
                             ) {
                                 RoomInviteNotifier.showIncomingInviteNotification(
                                     context = context.applicationContext,
@@ -130,6 +132,10 @@ object GroupRoomManager {
                                         isGroup = true,
                                     ),
                                 )
+                            } else if (inviteStatus != "ringing" &&
+                                RoomInviteNotifier.releaseInviteNotification(code, inviteId)
+                            ) {
+                                RoomInviteNotifier.cancelNotification(context.applicationContext, code)
                             }
                         }
                         _groups.value = localDb.loadGroupRooms()

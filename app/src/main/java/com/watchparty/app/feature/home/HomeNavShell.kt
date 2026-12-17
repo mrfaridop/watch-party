@@ -1256,6 +1256,7 @@ fun HomeSettingsTab(
     outboxPendingCount: Int = 0,
     starredCount: Int,
     keepAliveStatus: KeepAliveStatus,
+    presenceActive: Boolean = false,
     isAdmin: Boolean,
     versionLabel: String,
     onEditName: (String) -> Unit,
@@ -1273,6 +1274,8 @@ fun HomeSettingsTab(
     onOpenStarred: () -> Unit,
     onEnableBatteryUnrestricted: () -> Unit,
     onEnableNotifications: () -> Unit,
+    onOpenExactAlarms: () -> Unit = {},
+    onStartKeepAliveService: () -> Unit = {},
     onOpenAutostart: () -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenAdmin: () -> Unit,
@@ -1491,6 +1494,18 @@ fun HomeSettingsTab(
                 badge = if (keepAliveStatus.notificationsGranted) "Enabled" else "Off",
                 good = keepAliveStatus.notificationsGranted,
                 onClick = onEnableNotifications,
+            )
+            SettingLinkRow(
+                title = "Alarms & reminders",
+                badge = if (keepAliveStatus.exactAlarmsAllowed) "Allowed" else "Action needed",
+                good = keepAliveStatus.exactAlarmsAllowed,
+                onClick = onOpenExactAlarms,
+            )
+            SettingLinkRow(
+                title = "Keep-Alive Service",
+                badge = if (presenceActive) "Active" else "Tap to start",
+                good = presenceActive,
+                onClick = onStartKeepAliveService,
             )
             SettingLinkRow(
                 title = "OEM Autostart",

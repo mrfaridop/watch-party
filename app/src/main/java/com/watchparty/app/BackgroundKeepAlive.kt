@@ -1,6 +1,7 @@
 package com.watchparty.app
 
 import android.Manifest
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -17,6 +18,7 @@ data class KeepAliveStatus(
     val notificationsGranted: Boolean,
     val hasOemAutostartScreen: Boolean,
     val oemLabel: String,
+    val exactAlarmsAllowed: Boolean = true,
 )
 
 /**
@@ -98,13 +100,42 @@ object BackgroundKeepAlive {
         }
     }
 
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return try {
+            val am = context.applicationContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            am?.canScheduleExactAlarms() == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun readStatus(context: Context): KeepAliveStatus {
         return KeepAliveStatus(
             batteryUnrestricted = isBatteryOptimizationIgnored(context),
             notificationsGranted = isNotificationPermissionGranted(context),
             hasOemAutostartScreen = resolveOemAutostartIntent(context) != null,
             oemLabel = detectOemLabel(),
+            exactAlarmsAllowed = canScheduleExactAlarms(context),
         )
+    }
+
+    /** Opens Android 12+ Alarms & reminders screen so KeepAliveAlarm can fire on time in Doze. */
+    fun openExactAlarmSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:${context.packageName}"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                return true
+            } catch (_: Throwable) {
+            }
+        }
+        return openAppDetailsSettings(context)
     }
 
     /** Opens the direct Android system dialog to allow Watch Party unrestricted background battery. */
@@ -187,7 +218,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (
             action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
-            action == Intent.ACTION_MY_PACKAGE_REPLACED
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == "android.intent.action.QUICKBOOT_POWERON" ||
+            action == "com.htc.intent.action.QUICKBOOT_POWERON"
         ) {
             val appCtx = context.applicationContext
             try {
@@ -198,11 +231,19 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 RoomInviteNotifier.ensureChannel(appCtx)
             } catch (_: Throwable) {
             }
-            try {
-                com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appCtx)
-                com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(appCtx)
-                com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appCtx)
-            } catch (_: Throwable) {
+            if (action != Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+                try {
+                    com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(appCtx)
+                    com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(appCtx)
+                    com.watchparty.app.core.keepalive.PresenceService.start(appCtx)
+                } catch (_: Throwable) {
+                }
+                try {
+                    com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appCtx)
+                    com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(appCtx)
+                    com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appCtx)
+                } catch (_: Throwable) {
+                }
             }
         }
     }

@@ -181,6 +181,7 @@ fun HomeScreen(
     }
 
     var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
+    val presenceActive by com.watchparty.app.core.keepalive.PresenceService.runningFlow.collectAsState()
 
     // Check for app updates on launch and whenever Google Sign-In state resolves.
     LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
@@ -463,6 +464,7 @@ fun HomeScreen(
                         outboxPendingCount = outboxPendingCount,
                         starredCount = starredMessages.size,
                         keepAliveStatus = keepAliveStatus,
+                        presenceActive = presenceActive,
                         isAdmin = isAdminUser,
                         versionLabel = "v${updateState.currentVersionName} (${updateState.currentVersionCode})",
                         onEditName = { clean ->
@@ -494,6 +496,17 @@ fun HomeScreen(
                         onOpenStarred = { showStarredSheet = true },
                         onEnableBatteryUnrestricted = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },
                         onEnableNotifications = { BackgroundKeepAlive.openNotificationSettings(context) },
+                        onOpenExactAlarms = { BackgroundKeepAlive.openExactAlarmSettings(context) },
+                        onStartKeepAliveService = {
+                            com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(context)
+                            com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(context)
+                            com.watchparty.app.core.keepalive.PresenceService.start(context)
+                            Toast.makeText(
+                                context,
+                                if (presenceActive) "Keep-Alive Service active" else "Starting Keep-Alive Service…",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
                         onOpenAutostart = { BackgroundKeepAlive.openOemAutostartOrAppSettings(context) },
                         onCheckUpdates = {
                             vm.checkForUpdates(manual = true) { available, msg ->

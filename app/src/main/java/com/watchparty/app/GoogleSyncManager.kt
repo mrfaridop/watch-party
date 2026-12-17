@@ -355,6 +355,7 @@ class GoogleSyncManager(private val appContext: Context) {
     fun setActiveRoomCode(roomCode: String?) {
         val clean = roomCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         activeRoomCode = clean
+        com.watchparty.app.core.keepalive.PresenceService.activeRoomCode = clean
         if (clean != null) {
             RoomInviteNotifier.cancelNotification(appContext, clean)
             val cur = _incomingInvite.value
@@ -617,15 +618,19 @@ class GoogleSyncManager(private val appContext: Context) {
 
                 val prevInvite = _incomingInvite.value
                 _incomingInvite.value = freshestInvite
-                if (freshestInvite != null) {
-                    if (notifiedInviteIds.add(freshestInvite!!.inviteId)) {
+                val activeInvite = freshestInvite
+                if (activeInvite != null) {
+                    if (notifiedInviteIds.add(activeInvite.inviteId)) {
                         if (notifiedInviteIds.size > 100) {
                             notifiedInviteIds.clear()
-                            notifiedInviteIds.add(freshestInvite!!.inviteId)
+                            notifiedInviteIds.add(activeInvite.inviteId)
                         }
-                        RoomInviteNotifier.showIncomingInviteNotification(appContext, freshestInvite!!)
+                        if (RoomInviteNotifier.claimInviteNotification(activeInvite.roomCode, activeInvite.inviteId)) {
+                            RoomInviteNotifier.showIncomingInviteNotification(appContext, activeInvite)
+                        }
                     }
                 } else if (prevInvite != null) {
+                    RoomInviteNotifier.releaseInviteNotification(prevInvite.roomCode, prevInvite.inviteId)
                     RoomInviteNotifier.cancelNotification(appContext, prevInvite.roomCode)
                 }
             }

@@ -78,6 +78,32 @@ object RoomInviteNotifier {
     const val EXTRA_NOTIF_ID = "invite_notif_id"
     const val EXTRA_IS_GROUP = "invite_is_group"
 
+    private val notifiedByRoom = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Returns true only once per (roomCode, inviteId) so foreground + background listeners never double-ring. */
+    fun claimInviteNotification(roomCode: String, inviteId: String): Boolean {
+        val code = roomCode.trim().uppercase()
+        val id = inviteId.trim()
+        if (code.isBlank() || id.isBlank()) return false
+        if (notifiedByRoom.size > 120) {
+            notifiedByRoom.clear()
+        }
+        val prev = notifiedByRoom.put(code, id)
+        return prev != id
+    }
+
+    /** Clears claim when an invite ends (cancelled/declined/accepted) so stale notifications get dismissed cleanly. */
+    fun releaseInviteNotification(roomCode: String, inviteId: String): Boolean {
+        val code = roomCode.trim().uppercase()
+        val id = inviteId.trim()
+        if (code.isBlank()) return false
+        return if (id.isNotBlank()) {
+            notifiedByRoom.remove(code, id)
+        } else {
+            notifiedByRoom.remove(code) != null
+        }
+    }
+
     /** Optional in-process listener so tapping Cancel on the notification also updates live UI immediately. */
     @Volatile
     var onRemoteInviteCancelled: ((roomCode: String, inviteId: String) -> Unit)? = null

@@ -161,6 +161,9 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         isForegroundFlow.value = true
+        com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(this)
+        com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(this)
+        com.watchparty.app.core.keepalive.PresenceService.start(this)
         AppLockManager.onAppResumed(
             context = this,
             enabled = AppSettingsStore.appLockEnabledFlow.value,

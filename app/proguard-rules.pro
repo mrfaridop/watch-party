@@ -50,6 +50,17 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
+# Keep-Alive 4-layer components (DuoCall-style survival architecture)
+-keep class com.watchparty.app.core.keepalive.PresenceService {
+    public <init>();
+}
+-keep class com.watchparty.app.core.keepalive.KeepAliveJobService {
+    public <init>();
+}
+-keep class com.watchparty.app.core.keepalive.KeepAliveAlarmReceiver {
+    public <init>();
+}
+
 # Firebase ComponentRegistrars (keep no-arg constructors for reflective discovery under R8 full mode)
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
