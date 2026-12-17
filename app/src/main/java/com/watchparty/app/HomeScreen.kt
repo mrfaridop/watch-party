@@ -1449,9 +1449,12 @@ private fun AppUpdateDialog(
 
                     // ---- Admin Installed Devices Tracker ----
                     val nowTs = remember(devicesState.lastLoadedAtMs, devicesState.devices) {
-                        System.currentTimeMillis()
+                        ServerClock.nowMs()
                     }
                     val totalDevices = devicesState.devices.size
+                    val onlineCount = devicesState.devices.count {
+                        it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+                    }
                     val active24h = devicesState.devices.count {
                         it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 86_400_000L
                     }
@@ -1485,7 +1488,7 @@ private fun AppUpdateDialog(
                                 text = if (devicesState.loading && devicesState.lastLoadedAtMs == 0L) {
                                     "Counting installed phones…"
                                 } else {
-                                    "Total: $totalDevices$capTag · Active 24h: $active24h"
+                                    "Online: $onlineCount · Active 24h: $active24h · Total: $totalDevices$capTag"
                                 },
                                 color = Wa.Green,
                                 fontSize = 11.sp,
@@ -1562,6 +1565,7 @@ private fun AppUpdateDialog(
                                 )
                             } else {
                                 devicesState.devices.forEach { dev ->
+                                    val isOnline = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
                                     val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
                                     Row(
                                         modifier = Modifier
@@ -1575,7 +1579,13 @@ private fun AppUpdateDialog(
                                             modifier = Modifier
                                                 .size(8.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isRecent) Wa.Green else Wa.DarkMuted.copy(alpha = 0.5f)),
+                                                .background(
+                                                    when {
+                                                        isOnline -> Color(0xFF25D366)
+                                                        isRecent -> Color(0xFFFFB74D)
+                                                        else -> Wa.DarkMuted.copy(alpha = 0.5f)
+                                                    },
+                                                ),
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {

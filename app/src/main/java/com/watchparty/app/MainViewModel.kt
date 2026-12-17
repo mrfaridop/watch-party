@@ -773,6 +773,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun startAdminLiveDevices() {
+        deviceTracker.startAdminListening(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+        )
+    }
+
+    fun stopAdminLiveDevices() {
+        deviceTracker.stopAdminListening()
+    }
+
     fun removeInstalledDevice(installId: String) {
         deviceTracker.removeDeviceRecord(
             firestore = googleSync.firestore,
@@ -781,10 +792,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun cleanDuplicateInstalledDevices() {
+    fun cleanDuplicateInstalledDevices(onDone: (Int, String?) -> Unit = { _, _ -> }) {
         deviceTracker.removeDuplicateDeviceRecords(
             firestore = googleSync.firestore,
             auth = googleSync.firebaseAuth,
+            onDone = onDone,
         )
     }
 
@@ -795,21 +807,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeAdminDashboard() {
+        deviceTracker.stopAdminListening()
         if (_screen.value is Screen.Admin) {
             _screen.value = Screen.Home
         }
     }
 
-    fun refreshAppPolicy() {
+    fun forcePresenceHeartbeatNow(onDone: (Boolean) -> Unit = {}) {
+        com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(appContext)
+        com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(appContext)
+        com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(appContext)
+        com.watchparty.app.core.keepalive.PresenceService.start(appContext)
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.watchparty.app.core.keepalive.BackgroundPresenceSync.syncAndCheckInvites(
+                context = appContext,
+                forceCheckin = true,
+                checkInvites = true,
+            )
+            withContext(Dispatchers.Main) {
+                onDone(ok)
+            }
+        }
+    }
+
+    fun refreshAppPolicy(forceServer: Boolean = false) {
         adminControls.refreshAppPolicy(
             firestore = googleSync.firestore,
             auth = googleSync.firebaseAuth,
+            forceServer = forceServer,
             onInviteFlag = { enabled -> googleSync.inviteNotificationsEnabled = enabled },
         )
     }
 
     fun refreshAllAdminData() {
-        refreshAppPolicy()
+        registerDeviceInstall(force = true)
+        refreshAppPolicy(forceServer = true)
         checkForUpdates(manual = false)
         loadInstalledDevices()
         adminControls.loadAdminLists(

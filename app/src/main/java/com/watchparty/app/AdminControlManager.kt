@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,7 @@ class AdminControlManager {
     fun refreshAppPolicy(
         firestore: FirebaseFirestore?,
         auth: FirebaseAuth?,
+        forceServer: Boolean = false,
         onInviteFlag: (Boolean) -> Unit = {},
     ) {
         val user = auth?.currentUser
@@ -116,7 +118,18 @@ class AdminControlManager {
 
             // 1) Load global adminSettings
             try {
-                val snap = firestore.collection(CONFIG_COL).document(SETTINGS_DOC).get().await()
+                val docRef = firestore.collection(CONFIG_COL).document(SETTINGS_DOC)
+                val snap = if (forceServer) {
+                    try {
+                        docRef.get(Source.SERVER).await()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        docRef.get().await()
+                    }
+                } else {
+                    docRef.get().await()
+                }
                 if (snap.exists()) {
                     loadedSettings = AdminRemoteSettings(
                         broadcastEnabled = snap.getBoolean("broadcastEnabled") ?: false,
@@ -143,7 +156,18 @@ class AdminControlManager {
             // 2) Check whether this user is blocked (primary owner is never blocked)
             if (!primary && user.uid.isNotBlank()) {
                 try {
-                    val bSnap = firestore.collection(BLOCKED_COL).document(user.uid).get().await()
+                    val bRef = firestore.collection(BLOCKED_COL).document(user.uid)
+                    val bSnap = if (forceServer) {
+                        try {
+                            bRef.get(Source.SERVER).await()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            bRef.get().await()
+                        }
+                    } else {
+                        bRef.get().await()
+                    }
                     if (bSnap.exists()) {
                         blockInfo = BlockedUserInfo(
                             uid = bSnap.getString("uid").orEmpty().ifBlank { user.uid },
@@ -162,7 +186,18 @@ class AdminControlManager {
             // 3) Check Co-Admin role marker when verified, non-primary, and not blocked
             if (!primary && blockInfo == null && user.isEmailVerified && user.uid.isNotBlank()) {
                 try {
-                    val aSnap = firestore.collection(ADMINS_COL).document(user.uid).get().await()
+                    val aRef = firestore.collection(ADMINS_COL).document(user.uid)
+                    val aSnap = if (forceServer) {
+                        try {
+                            aRef.get(Source.SERVER).await()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            aRef.get().await()
+                        }
+                    } else {
+                        aRef.get().await()
+                    }
                     coAdmin = aSnap.exists()
                 } catch (ce: CancellationException) {
                     throw ce
@@ -199,7 +234,14 @@ class AdminControlManager {
             var firstErr: String? = null
 
             try {
-                val bSnap = firestore.collection(BLOCKED_COL).limit(100).get().await()
+                val bQuery = firestore.collection(BLOCKED_COL).limit(100)
+                val bSnap = try {
+                    bQuery.get(Source.SERVER).await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    bQuery.get().await()
+                }
                 blocked = bSnap.documents.mapNotNull { doc ->
                     val uid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
                     val email = doc.getString("email").orEmpty()
@@ -216,7 +258,14 @@ class AdminControlManager {
 
             if (primary) {
                 try {
-                    val aSnap = firestore.collection(ADMINS_COL).limit(50).get().await()
+                    val aQuery = firestore.collection(ADMINS_COL).limit(50)
+                    val aSnap = try {
+                        aQuery.get(Source.SERVER).await()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        aQuery.get().await()
+                    }
                     admins = aSnap.documents.mapNotNull { doc ->
                         val uid = doc.getString("uid")?.takeIf { it.isNotBlank() } ?: doc.id
                         val email = doc.getString("email").orEmpty()
@@ -255,6 +304,10 @@ class AdminControlManager {
         }
         val cleanTitle = draft.broadcastTitle.trim().take(80)
         val cleanMsg = draft.broadcastMessage.trim().take(400)
+        if (draft.broadcastEnabled && cleanTitle.isBlank() && cleanMsg.isBlank()) {
+            onDone("Enter a broadcast title or message before enabling.")
+            return
+        }
         val cleanMaint = draft.maintenanceMessage.trim().take(300)
         val cleanMinBuild = draft.minSupportedVersionCode.coerceIn(0, 1_000_000)
         val cleanQueue = draft.maxQueueSize.coerceIn(5, 50)

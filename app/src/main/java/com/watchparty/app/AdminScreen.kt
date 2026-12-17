@@ -51,6 +51,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -72,6 +73,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import com.watchparty.app.core.keepalive.PresenceService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -106,12 +111,16 @@ fun AdminScreen(
     val devicesState by vm.installedDevicesState.collectAsState()
     val adminState by vm.adminControlState.collectAsState()
     val googleAccount by vm.googleAccount.collectAsState()
+    val presenceActive by PresenceService.runningFlow.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(DeviceFilter.ALL) }
     var blockTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
     var blockReasonDraft by remember { mutableStateOf("Policy violation") }
+    var deleteTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
+    var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
+    var pingingOnline by remember { mutableStateOf(false) }
 
     BackHandler { onBack() }
 
@@ -119,17 +128,38 @@ fun AdminScreen(
         vm.refreshAllAdminData()
     }
 
+    DisposableEffect(Unit) {
+        vm.startAdminLiveDevices()
+        onDispose { vm.stopAdminLiveDevices() }
+    }
+
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner, context) {
+        val lifecycle = lifecycleOwner?.lifecycle
+        if (lifecycle == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    keepAliveStatus = BackgroundKeepAlive.readStatus(context)
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
+
     SystemBars(light = false, color = Wa.DarkBg)
 
-    var nowTs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var nowTs by remember { mutableLongStateOf(ServerClock.nowMs()) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(30_000L)
-            nowTs = System.currentTimeMillis()
+            delay(10_000L)
+            nowTs = ServerClock.nowMs()
         }
     }
     LaunchedEffect(devicesState.lastLoadedAtMs) {
-        nowTs = System.currentTimeMillis()
+        nowTs = ServerClock.nowMs()
     }
     val blockedUids = remember(adminState.blockedUsers) { adminState.blockedUsers.map { it.uid }.toSet() }
     val coAdminUids = remember(adminState.coAdmins) { adminState.coAdmins.map { it.uid }.toSet() }
@@ -262,9 +292,31 @@ fun AdminScreen(
                         devices = devicesState.devices,
                         nowTs = nowTs,
                         latestBuildCode = latestBuildCode,
+                        blockedUids = blockedUids,
                         blockedCount = adminState.blockedUsers.size,
                         coAdminCount = adminState.coAdmins.size,
                         settings = adminState.remoteSettings,
+                        keepAliveStatus = keepAliveStatus,
+                        presenceActive = presenceActive,
+                        pingingOnline = pingingOnline,
+                        onPingOnlineNow = {
+                            if (!pingingOnline) {
+                                pingingOnline = true
+                                vm.forcePresenceHeartbeatNow { ok ->
+                                    pingingOnline = false
+                                    keepAliveStatus = BackgroundKeepAlive.readStatus(context)
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "Device online & synced!" else "Check-in attempted — check network.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
+                        onOpenBattery = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },
+                        onOpenExactAlarms = { BackgroundKeepAlive.openExactAlarmSettings(context) },
+                        onOpenOemBattery = { BackgroundKeepAlive.openOemBatterySaver(context) },
+                        onOpenAutostart = { BackgroundKeepAlive.openOemAutostartOrAppSettings(context) },
                     )
 
                     1 -> AdminDevicesTab(
@@ -298,12 +350,18 @@ fun AdminScreen(
                                 Toast.makeText(context, err ?: "Co-Admin removed.", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        onDeleteDevice = { installId ->
-                            vm.removeInstalledDevice(installId)
+                        onDeleteDevice = { dev ->
+                            deleteTarget = dev
                         },
                         onCleanDuplicates = {
-                            vm.cleanDuplicateInstalledDevices()
-                            Toast.makeText(context, "Cleaning duplicate device entries…", Toast.LENGTH_SHORT).show()
+                            vm.cleanDuplicateInstalledDevices { removedCount, err ->
+                                val msg = when {
+                                    err != null -> "Cleanup error: $err"
+                                    removedCount > 0 -> "Removed $removedCount duplicate device(s)."
+                                    else -> "No duplicates found."
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                         },
                     )
 
@@ -392,6 +450,48 @@ fun AdminScreen(
             },
         )
     }
+    // ---- Confirm Delete Device Dialog ----
+    val delDev = deleteTarget
+    if (delDev != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = Wa.DarkHeader,
+            titleContentColor = Color.White,
+            textContentColor = Wa.DarkText,
+            title = {
+                Text(
+                    text = "Remove ${delDev.displayName}'s device?",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "${delDev.deviceModel} (${delDev.email})\nThis only clears this device telemetry entry. It will re-register if that phone opens Watch Party again.",
+                    color = Wa.DarkMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val chosen = delDev
+                        deleteTarget = null
+                        vm.removeInstalledDevice(chosen.installId)
+                        Toast.makeText(context, "Device entry removed.", Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text("Remove", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancel", color = Wa.DarkMuted)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -399,26 +499,93 @@ private fun AdminOverviewTab(
     devices: List<InstalledDeviceInfo>,
     nowTs: Long,
     latestBuildCode: Int,
+    blockedUids: Set<String>,
     blockedCount: Int,
     coAdminCount: Int,
     settings: AdminRemoteSettings,
+    keepAliveStatus: KeepAliveStatus,
+    presenceActive: Boolean,
+    pingingOnline: Boolean,
+    onPingOnlineNow: () -> Unit,
+    onOpenBattery: () -> Unit,
+    onOpenExactAlarms: () -> Unit,
+    onOpenOemBattery: () -> Unit,
+    onOpenAutostart: () -> Unit,
 ) {
     val total = devices.size
+    val onlineNow = devices.count {
+        it.uid !in blockedUids &&
+            it.lastSeenMs > 0L &&
+            (nowTs - it.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+    }
     val active24h = devices.count { it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 86_400_000L }
     val active7d = devices.count { it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 7L * 86_400_000L }
     val outdated = devices.count { it.appVersionCode < latestBuildCode }
 
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        AdminStatCard("Online Now", "$onlineNow", if (onlineNow > 0) Color(0xFF25D366) else Color(0xFFFFB74D), Modifier.weight(1f))
         AdminStatCard("Total Devices", "$total", Wa.Green, Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         AdminStatCard("Active 24h", "$active24h", Color(0xFF4FC3F7), Modifier.weight(1f))
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         AdminStatCard("Active 7 Days", "$active7d", Color(0xFF81C784), Modifier.weight(1f))
-        AdminStatCard("Outdated Builds", "$outdated", if (outdated > 0) Color(0xFFFFB74D) else Wa.DarkMuted, Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        AdminStatCard("Blocked Users", "$blockedCount", if (blockedCount > 0) Color(0xFFFF6B6B) else Wa.DarkMuted, Modifier.weight(1f))
-        AdminStatCard("Co-Admins", "$coAdminCount", Color(0xFFBA68C8), Modifier.weight(1f))
+        AdminStatCard("Outdated Builds", "$outdated", if (outdated > 0) Color(0xFFFFB74D) else Wa.DarkMuted, Modifier.weight(1f))
+        AdminStatCard("Blocked / Admins", "$blockedCount / $coAdminCount", if (blockedCount > 0) Color(0xFFFF6B6B) else Color(0xFFBA68C8), Modifier.weight(1f))
+    }
+
+    // ---- This Phone · Always-Online Keep-Alive Diagnostics ----
+    AdminPanelCard(title = "This Phone · Always-Online") {
+        StatusPillRow("Presence Service", if (presenceActive) "RUNNING" else "STOPPED", presenceActive, warn = !presenceActive)
+        StatusPillRow("Battery Unrestricted", if (keepAliveStatus.batteryUnrestricted) "ALLOWED" else "ACTION NEEDED", keepAliveStatus.batteryUnrestricted, warn = !keepAliveStatus.batteryUnrestricted)
+        StatusPillRow("Exact Alarms", if (keepAliveStatus.exactAlarmsAllowed) "ALLOWED" else "ACTION NEEDED", keepAliveStatus.exactAlarmsAllowed, warn = !keepAliveStatus.exactAlarmsAllowed)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MiniActionButton(
+                text = if (pingingOnline) "Pinging…" else "Ping Online Now",
+                tint = Color(0xFF25D366),
+                enabled = !pingingOnline,
+                onClick = onPingOnlineNow,
+            )
+            if (!keepAliveStatus.batteryUnrestricted) {
+                MiniActionButton(
+                    text = "Allow Battery",
+                    tint = Color(0xFFFFB74D),
+                    enabled = true,
+                    onClick = onOpenBattery,
+                )
+            }
+            if (!keepAliveStatus.exactAlarmsAllowed) {
+                MiniActionButton(
+                    text = "Allow Alarms",
+                    tint = Color(0xFFFFB74D),
+                    enabled = true,
+                    onClick = onOpenExactAlarms,
+                )
+            }
+        }
+        if (keepAliveStatus.isXiaomiHyperOs || keepAliveStatus.hasOemBatteryScreen) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MiniActionButton(
+                    text = "${keepAliveStatus.oemLabel} Battery",
+                    tint = Wa.Green,
+                    enabled = true,
+                    onClick = onOpenOemBattery,
+                )
+                MiniActionButton(
+                    text = "Autostart",
+                    tint = Color(0xFF4FC3F7),
+                    enabled = true,
+                    onClick = onOpenAutostart,
+                )
+            }
+        }
     }
 
     // ---- Version Breakdown ----
@@ -493,6 +660,12 @@ private fun AdminOverviewTab(
         )
         StatusPillRow("Audio Priority", if (settings.opusPriorityEnabled) "Opus 251 (48 kHz)" else "AAC 140", settings.opusPriorityEnabled)
         StatusPillRow("Invite Alerts", if (settings.inviteNotificationsEnabled) "ON" else "OFF", settings.inviteNotificationsEnabled)
+        StatusPillRow(
+            "Agora Voice",
+            if (settings.cloudflareTurnEndpoint.isNotBlank() || AgoraTokenProvider.isConfigured()) "Configured" else "Needed",
+            settings.cloudflareTurnEndpoint.isNotBlank() || AgoraTokenProvider.isConfigured(),
+            warn = settings.cloudflareTurnEndpoint.isBlank() && !AgoraTokenProvider.isConfigured(),
+        )
         StatusPillRow("Max Queue Size", "${settings.maxQueueSize} videos", true)
     }
 }
@@ -514,7 +687,7 @@ private fun AdminDevicesTab(
     onUnblockClick: (String) -> Unit,
     onMakeCoAdmin: (InstalledDeviceInfo) -> Unit,
     onRemoveCoAdmin: (String) -> Unit,
-    onDeleteDevice: (String) -> Unit,
+    onDeleteDevice: (InstalledDeviceInfo) -> Unit,
     onCleanDuplicates: () -> Unit,
 ) {
     WaTextField(
@@ -526,6 +699,19 @@ private fun AdminDevicesTab(
         height = 44.dp,
     )
 
+    val filterCounts = remember(devicesState.devices, blockedUids, coAdminUids, latestBuildCode, nowTs) {
+        mapOf(
+            DeviceFilter.ALL to devicesState.devices.size,
+            DeviceFilter.ONLINE to devicesState.devices.count {
+                it.uid !in blockedUids && it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+            },
+            DeviceFilter.ACTIVE_24H to devicesState.devices.count { it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 86_400_000L },
+            DeviceFilter.OUTDATED to devicesState.devices.count { it.appVersionCode < latestBuildCode },
+            DeviceFilter.BLOCKED to devicesState.devices.count { it.uid in blockedUids },
+            DeviceFilter.ADMINS to devicesState.devices.count { it.email.lowercase() == "mrfaridop@gmail.com" || it.uid in coAdminUids },
+        )
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -534,6 +720,7 @@ private fun AdminDevicesTab(
     ) {
         DeviceFilter.entries.forEach { f ->
             val selected = activeFilter == f
+            val cnt = filterCounts[f] ?: 0
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -543,7 +730,7 @@ private fun AdminDevicesTab(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
-                    text = f.label,
+                    text = "${f.label} ($cnt)",
                     color = if (selected) Color.White else Wa.DarkMuted,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -566,7 +753,7 @@ private fun AdminDevicesTab(
                 dev.appVersionName.lowercase().contains(query)
             val matchesFilter = when (activeFilter) {
                 DeviceFilter.ALL -> true
-                DeviceFilter.ONLINE -> dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+                DeviceFilter.ONLINE -> dev.uid !in blockedUids && dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
                 DeviceFilter.ACTIVE_24H -> dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
                 DeviceFilter.OUTDATED -> dev.appVersionCode < latestBuildCode
                 DeviceFilter.BLOCKED -> dev.uid in blockedUids
@@ -628,7 +815,7 @@ private fun AdminDevicesTab(
         }
     } else {
         filtered.forEach { dev ->
-            val isOnline = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+            val isOnline = dev.uid !in blockedUids && dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
             val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
             val isBlocked = dev.uid in blockedUids
             val isOwnerEmail = dev.email.lowercase() == "mrfaridop@gmail.com"
@@ -666,7 +853,7 @@ private fun AdminDevicesTab(
                                 when {
                                     isBlocked -> Color(0xFFFF6B6B)
                                     isOnline -> Color(0xFF25D366)
-                                    isRecent -> Wa.Green.copy(alpha = 0.65f)
+                                    isRecent -> Color(0xFFFFB74D)
                                     else -> Wa.DarkMuted.copy(alpha = 0.45f)
                                 },
                             ),
@@ -681,7 +868,7 @@ private fun AdminDevicesTab(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (isOnline && !isBlocked) {
+                    if (isOnline) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
@@ -699,7 +886,7 @@ private fun AdminDevicesTab(
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
-                        text = "v${dev.appVersionName}",
+                        text = "v${dev.appVersionName} · #${dev.appVersionCode}",
                         color = if (isLatest) Wa.Green else Color(0xFFFFB74D),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -712,7 +899,7 @@ private fun AdminDevicesTab(
                         modifier = Modifier
                             .size(22.dp)
                             .clip(CircleShape)
-                            .clickable { onDeleteDevice(dev.installId) }
+                            .clickable { onDeleteDevice(dev) }
                             .padding(3.dp),
                     )
                 }
@@ -810,15 +997,17 @@ private fun AdminControlsTab(
     currentBuildCode: Int,
     onSave: (AdminRemoteSettings, Boolean) -> Unit,
 ) {
-    var broadcastOn by remember(currentSettings) { mutableStateOf(currentSettings.broadcastEnabled) }
-    var broadcastTitle by remember(currentSettings) { mutableStateOf(currentSettings.broadcastTitle) }
-    var broadcastMsg by remember(currentSettings) { mutableStateOf(currentSettings.broadcastMessage) }
-    var maintenanceOn by remember(currentSettings) { mutableStateOf(currentSettings.maintenanceEnabled) }
-    var maintenanceMsg by remember(currentSettings) {
+    var controlsDirty by remember { mutableStateOf(false) }
+    var syncedSettingsSnapshot by remember { mutableStateOf(currentSettings) }
+    var broadcastOn by remember { mutableStateOf(currentSettings.broadcastEnabled) }
+    var broadcastTitle by remember { mutableStateOf(currentSettings.broadcastTitle) }
+    var broadcastMsg by remember { mutableStateOf(currentSettings.broadcastMessage) }
+    var maintenanceOn by remember { mutableStateOf(currentSettings.maintenanceEnabled) }
+    var maintenanceMsg by remember {
         mutableStateOf(currentSettings.maintenanceMessage.ifBlank { "Watch Party is currently under maintenance. Please check back shortly." })
     }
-    var forceUpdateOn by remember(currentSettings) { mutableStateOf(currentSettings.minSupportedVersionCode > 0) }
-    var minBuildText by remember(currentSettings, currentBuildCode) {
+    var forceUpdateOn by remember { mutableStateOf(currentSettings.minSupportedVersionCode > 0) }
+    var minBuildText by remember {
         mutableStateOf(
             if (currentSettings.minSupportedVersionCode > 0) {
                 currentSettings.minSupportedVersionCode.toString()
@@ -827,14 +1016,35 @@ private fun AdminControlsTab(
             },
         )
     }
-    var opusOn by remember(currentSettings) { mutableStateOf(currentSettings.opusPriorityEnabled) }
-    var invitesOn by remember(currentSettings) { mutableStateOf(currentSettings.inviteNotificationsEnabled) }
-    var maxQueue by remember(currentSettings) { mutableIntStateOf(currentSettings.maxQueueSize.coerceIn(5, 50)) }
-    var turnEndpoint by remember(currentSettings) { mutableStateOf(currentSettings.cloudflareTurnEndpoint) }
+    var opusOn by remember { mutableStateOf(currentSettings.opusPriorityEnabled) }
+    var invitesOn by remember { mutableStateOf(currentSettings.inviteNotificationsEnabled) }
+    var maxQueue by remember { mutableIntStateOf(currentSettings.maxQueueSize.coerceIn(5, 50)) }
+    var turnEndpoint by remember { mutableStateOf(currentSettings.cloudflareTurnEndpoint) }
     var testingAgora by remember { mutableStateOf(false) }
     var agoraTestResult by remember { mutableStateOf<AgoraTokenProvider.AgoraTestResult?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(currentSettings) {
+        if (!controlsDirty && currentSettings != syncedSettingsSnapshot) {
+            syncedSettingsSnapshot = currentSettings
+            broadcastOn = currentSettings.broadcastEnabled
+            broadcastTitle = currentSettings.broadcastTitle
+            broadcastMsg = currentSettings.broadcastMessage
+            maintenanceOn = currentSettings.maintenanceEnabled
+            maintenanceMsg = currentSettings.maintenanceMessage.ifBlank { "Watch Party is currently under maintenance. Please check back shortly." }
+            forceUpdateOn = currentSettings.minSupportedVersionCode > 0
+            minBuildText = if (currentSettings.minSupportedVersionCode > 0) {
+                currentSettings.minSupportedVersionCode.toString()
+            } else {
+                currentBuildCode.toString()
+            }
+            opusOn = currentSettings.opusPriorityEnabled
+            invitesOn = currentSettings.inviteNotificationsEnabled
+            maxQueue = currentSettings.maxQueueSize.coerceIn(5, 50)
+            turnEndpoint = currentSettings.cloudflareTurnEndpoint
+        }
+    }
 
     // ---- 1) Broadcast Banner ----
     AdminPanelCard(title = "Global Broadcast Banner") {
@@ -842,11 +1052,11 @@ private fun AdminControlsTab(
             title = "Show banner on Home screen",
             subtitle = "Displays an announcement banner to all users on the Home screen",
             checked = broadcastOn,
-            onCheckedChange = { broadcastOn = it },
+            onCheckedChange = { broadcastOn = it; controlsDirty = true },
         )
         WaTextField(
             value = broadcastTitle,
-            onValueChange = { broadcastTitle = it.take(80) },
+            onValueChange = { broadcastTitle = it.take(80); controlsDirty = true },
             placeholder = "Title (e.g. New Update Live)",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
@@ -854,7 +1064,7 @@ private fun AdminControlsTab(
         )
         WaTextField(
             value = broadcastMsg,
-            onValueChange = { broadcastMsg = it.take(400) },
+            onValueChange = { broadcastMsg = it.take(400); controlsDirty = true },
             placeholder = "Write your announcement message…",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
@@ -870,11 +1080,11 @@ private fun AdminControlsTab(
             title = "Pause app for regular users",
             subtitle = "Admins can bypass; regular users will see the maintenance notice",
             checked = maintenanceOn,
-            onCheckedChange = { maintenanceOn = it },
+            onCheckedChange = { maintenanceOn = it; controlsDirty = true },
         )
         WaTextField(
             value = maintenanceMsg,
-            onValueChange = { maintenanceMsg = it.take(300) },
+            onValueChange = { maintenanceMsg = it.take(300); controlsDirty = true },
             placeholder = "Maintenance message…",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
@@ -892,6 +1102,7 @@ private fun AdminControlsTab(
             checked = forceUpdateOn,
             onCheckedChange = {
                 forceUpdateOn = it
+                controlsDirty = true
                 if (it && (minBuildText.toIntOrNull() ?: 0) <= 0) {
                     minBuildText = currentBuildCode.toString()
                 }
@@ -900,13 +1111,22 @@ private fun AdminControlsTab(
         if (forceUpdateOn) {
             WaTextField(
                 value = minBuildText,
-                onValueChange = { minBuildText = it.filter { c -> c.isDigit() }.take(7) },
+                onValueChange = { minBuildText = it.filter { c -> c.isDigit() }.take(7); controlsDirty = true },
                 placeholder = "Min Build # (e.g. $currentBuildCode)",
                 dark = true,
                 modifier = Modifier.fillMaxWidth(),
                 height = 44.dp,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
+            val parsedPreview = minBuildText.toIntOrNull() ?: 0
+            if (parsedPreview > currentBuildCode) {
+                Text(
+                    text = "Note: Build $parsedPreview is newer than your current Build $currentBuildCode — publish the APK first so regular users aren't stuck.",
+                    color = Color(0xFFFFB74D),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
         }
     }
 
@@ -916,14 +1136,14 @@ private fun AdminControlsTab(
             title = "Opus High (48 kHz) Audio Priority",
             subtitle = "ON: Opus 251 first · OFF: AAC 140 first",
             checked = opusOn,
-            onCheckedChange = { opusOn = it },
+            onCheckedChange = { opusOn = it; controlsDirty = true },
         )
         HorizontalDivider(color = Wa.DarkLine)
         AdminToggleRow(
             title = "Room Join Invite Notifications",
             subtitle = "Send a live alert when a friend taps Join on a room",
             checked = invitesOn,
-            onCheckedChange = { invitesOn = it },
+            onCheckedChange = { invitesOn = it; controlsDirty = true },
         )
         HorizontalDivider(color = Wa.DarkLine)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -943,11 +1163,11 @@ private fun AdminControlsTab(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (chosen) Wa.Green else Wa.DarkHeader)
                             .border(1.dp, if (chosen) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
-                            .hyperClickable(onClick = { maxQueue = cap }),
+                            .hyperClickable(onClick = { maxQueue = cap; controlsDirty = true }),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "$cap songs",
+                            text = "$cap videos",
                             color = if (chosen) Color.White else Wa.DarkMuted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -988,6 +1208,7 @@ private fun AdminControlsTab(
             onValueChange = {
                 turnEndpoint = it.take(256)
                 agoraTestResult = null
+                controlsDirty = true
             },
             placeholder = "https://watchparty-agora.yourname.workers.dev",
             dark = true,
@@ -1099,6 +1320,7 @@ private fun AdminControlsTab(
                 maxQueueSize = maxQueue,
                 cloudflareTurnEndpoint = turnEndpoint.trim(),
             )
+            controlsDirty = false
             onSave(draft, broadcastChanged)
         },
         modifier = Modifier.fillMaxWidth(),
@@ -1123,20 +1345,30 @@ private fun AdminUpdatesTab(
     } else {
         release?.versionName?.ifBlank { state.currentVersionName } ?: state.currentVersionName
     }
-    var draftBuild by remember(release, state.currentVersionCode) {
-        mutableStateOf(prefillBuild.toString())
+    val prefillApkUrl = release?.apkUrl?.ifBlank { state.defaultApkUrl } ?: state.defaultApkUrl
+    val prefillPageUrl = release?.downloadPageUrl?.ifBlank { state.defaultDownloadPageUrl } ?: state.defaultDownloadPageUrl
+    val prefillNotes = release?.releaseNotes?.ifBlank { state.defaultReleaseNotes } ?: state.defaultReleaseNotes
+
+    var updatesDirty by remember { mutableStateOf(false) }
+    var syncedReleaseKey by remember {
+        mutableStateOf("$prefillBuild|$prefillVer|$prefillApkUrl|$prefillPageUrl|$prefillNotes")
     }
-    var draftVer by remember(release, state.currentVersionName, state.currentVersionCode) {
-        mutableStateOf(prefillVer)
-    }
-    var draftApkUrl by remember(release, state.defaultApkUrl) {
-        mutableStateOf(release?.apkUrl?.ifBlank { state.defaultApkUrl } ?: state.defaultApkUrl)
-    }
-    var draftPageUrl by remember(release, state.defaultDownloadPageUrl) {
-        mutableStateOf(release?.downloadPageUrl?.ifBlank { state.defaultDownloadPageUrl } ?: state.defaultDownloadPageUrl)
-    }
-    var draftNotes by remember(release, state.defaultReleaseNotes) {
-        mutableStateOf(release?.releaseNotes?.ifBlank { state.defaultReleaseNotes } ?: state.defaultReleaseNotes)
+    var draftBuild by remember { mutableStateOf(prefillBuild.toString()) }
+    var draftVer by remember { mutableStateOf(prefillVer) }
+    var draftApkUrl by remember { mutableStateOf(prefillApkUrl) }
+    var draftPageUrl by remember { mutableStateOf(prefillPageUrl) }
+    var draftNotes by remember { mutableStateOf(prefillNotes) }
+
+    val incomingKey = "$prefillBuild|$prefillVer|$prefillApkUrl|$prefillPageUrl|$prefillNotes"
+    LaunchedEffect(incomingKey) {
+        if (!updatesDirty && incomingKey != syncedReleaseKey) {
+            syncedReleaseKey = incomingKey
+            draftBuild = prefillBuild.toString()
+            draftVer = prefillVer
+            draftApkUrl = prefillApkUrl
+            draftPageUrl = prefillPageUrl
+            draftNotes = prefillNotes
+        }
     }
 
     AdminPanelCard(title = "Publish APK Update to All Users") {
@@ -1160,7 +1392,7 @@ private fun AdminUpdatesTab(
                 AdminFieldLabel("Version Name")
                 WaTextField(
                     value = draftVer,
-                    onValueChange = { draftVer = it.take(32) },
+                    onValueChange = { draftVer = it.take(32); updatesDirty = true },
                     placeholder = "1.0.0",
                     dark = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1171,7 +1403,7 @@ private fun AdminUpdatesTab(
                 AdminFieldLabel("Build #")
                 WaTextField(
                     value = draftBuild,
-                    onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
+                    onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7); updatesDirty = true },
                     placeholder = "Build #",
                     dark = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1184,7 +1416,7 @@ private fun AdminUpdatesTab(
             AdminFieldLabel("Direct APK URL")
             WaTextField(
                 value = draftApkUrl,
-                onValueChange = { draftApkUrl = it.take(512) },
+                onValueChange = { draftApkUrl = it.take(512); updatesDirty = true },
                 placeholder = "https://.../WatchParty.apk",
                 dark = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -1198,7 +1430,7 @@ private fun AdminUpdatesTab(
             AdminFieldLabel("Download Page URL (optional)")
             WaTextField(
                 value = draftPageUrl,
-                onValueChange = { draftPageUrl = it.take(512) },
+                onValueChange = { draftPageUrl = it.take(512); updatesDirty = true },
                 placeholder = "Download page URL (optional)",
                 dark = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -1212,7 +1444,7 @@ private fun AdminUpdatesTab(
             AdminFieldLabel("Release Notes")
             WaTextField(
                 value = draftNotes,
-                onValueChange = { draftNotes = it.take(600) },
+                onValueChange = { draftNotes = it.take(600); updatesDirty = true },
                 placeholder = "Release notes…",
                 dark = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -1221,10 +1453,29 @@ private fun AdminUpdatesTab(
                 minHeight = 84.dp,
             )
         }
+        state.error?.takeIf { it.isNotBlank() }?.let { err ->
+            Text(
+                text = err,
+                color = Color(0xFFFF6B6B),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 16.sp,
+            )
+        }
+        state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+            Text(
+                text = msg,
+                color = Wa.Green,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 16.sp,
+            )
+        }
         GradientButton(
             text = if (state.publishing) "Publishing…" else "Publish Update Now",
             enabled = !state.publishing,
             onClick = {
+                updatesDirty = false
                 onPublish(
                     draftBuild.toIntOrNull() ?: 0,
                     draftVer,

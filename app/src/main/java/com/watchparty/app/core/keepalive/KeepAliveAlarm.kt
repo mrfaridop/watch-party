@@ -12,8 +12,8 @@ import android.os.Build
  * and cycling every 2 minutes instead of leaving the app offline for 15 minutes.
  */
 object KeepAliveAlarm {
-    const val PERIOD_MS = 120_000L
-    const val RECOVERY_MS = 60_000L
+    const val PERIOD_MS = 90_000L
+    const val RECOVERY_MS = 45_000L
     const val QUICK_MS = 1_500L
     private const val REQ = 4715
 

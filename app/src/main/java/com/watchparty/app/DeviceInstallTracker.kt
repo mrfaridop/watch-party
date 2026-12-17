@@ -10,7 +10,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -49,8 +52,8 @@ class DeviceInstallTracker(private val appContext: Context) {
     companion object {
         private const val TAG = "WatchPartyDeviceTrack"
         private const val COLLECTION = "deviceInstalls"
-        private const val CHECKIN_MIN_INTERVAL_MS = 2 * 60_000L
-        const val ONLINE_WINDOW_MS = 4 * 60_000L
+        private const val CHECKIN_MIN_INTERVAL_MS = 75_000L
+        const val ONLINE_WINDOW_MS = 5 * 60_000L
         const val MAX_ADMIN_LIST_LIMIT = 100L
         private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
 
@@ -136,12 +139,13 @@ class DeviceInstallTracker(private val appContext: Context) {
                     .ifBlank { "User" }
                 val deviceModel = buildDeviceModelLabelStatic()
                 val androidVer = buildAndroidVersionLabelStatic()
-                val now = System.currentTimeMillis()
+                val now = ServerClock.nowMs()
+                val localNow = System.currentTimeMillis()
                 val sig = "${user.uid}|$verCode|$verName|$safeName"
 
                 if (!force) {
                     val (lastMs, lastSig) = AppSettingsStore.getLastCheckin(appContext)
-                    if (lastSig == sig && (now - lastMs) in 0 until CHECKIN_MIN_INTERVAL_MS) {
+                    if (lastSig == sig && (localNow - lastMs) in 0 until CHECKIN_MIN_INTERVAL_MS) {
                         return true
                     }
                 }
@@ -153,14 +157,6 @@ class DeviceInstallTracker(private val appContext: Context) {
                     .ifBlank { "u" }
                 val docId = "${uidClean}_${deviceKey}".take(64)
                 val docRef = firestore.collection(COLLECTION).document(docId)
-
-                val (snap, getFailed) = try {
-                    docRef.get().await() to false
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null to true
-                }
 
                 val createPayload = hashMapOf<String, Any>(
                     "installId" to docId,
@@ -185,25 +181,22 @@ class DeviceInstallTracker(private val appContext: Context) {
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
 
-                when {
-                    snap != null && !snap.exists() -> docRef.set(createPayload).await()
-                    snap != null && snap.exists() -> docRef.update(updatePayload).await()
-                    getFailed -> {
-                        try {
-                            docRef.update(updatePayload).await()
-                        } catch (fe: FirebaseFirestoreException) {
-                            if (
-                                fe.code == FirebaseFirestoreException.Code.NOT_FOUND ||
-                                fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                            ) {
-                                docRef.set(createPayload).await()
-                            } else {
-                                throw fe
-                            }
-                        }
+                // Always try update() first: avoids an unnecessary pre-read and prevents
+                // stale offline cache from misreporting an existing document as missing
+                // (which would violate firstSeenAt immutability on set()).
+                try {
+                    docRef.update(updatePayload).await()
+                } catch (fe: FirebaseFirestoreException) {
+                    if (
+                        fe.code == FirebaseFirestoreException.Code.NOT_FOUND ||
+                        fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        docRef.set(createPayload).await()
+                    } else {
+                        throw fe
                     }
                 }
-                AppSettingsStore.recordCheckin(appContext, now, sig)
+                AppSettingsStore.recordCheckin(appContext, localNow, sig)
                 true
             } catch (ce: CancellationException) {
                 throw ce
@@ -215,9 +208,38 @@ class DeviceInstallTracker(private val appContext: Context) {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var adminListener: ListenerRegistration? = null
+    private var listeningUid: String? = null
 
     private val _state = MutableStateFlow(InstalledDevicesState())
     val state: StateFlow<InstalledDevicesState> = _state.asStateFlow()
+
+    private fun parseDevices(snap: QuerySnapshot): List<InstalledDeviceInfo> {
+        return snap.documents.mapNotNull { doc ->
+            val id = doc.getString("installId")?.takeIf { it.isNotBlank() } ?: doc.id
+            val uid = doc.getString("uid").orEmpty()
+            val email = doc.getString("email").orEmpty()
+            val name = doc.getString("displayName")?.takeIf { it.isNotBlank() } ?: "User"
+            val model = doc.getString("deviceModel")?.takeIf { it.isNotBlank() } ?: "Android Device"
+            val os = doc.getString("androidVersion")?.takeIf { it.isNotBlank() } ?: "Android"
+            val verName = doc.getString("appVersionName")?.takeIf { it.isNotBlank() } ?: "?"
+            val verCode = (doc.getLong("appVersionCode") ?: 0L).toInt()
+            val serverUpdatedMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+            val rawLastSeen = doc.getLong("lastSeenMs") ?: 0L
+            val lastSeen = if (serverUpdatedMs > 0L) serverUpdatedMs else rawLastSeen
+            InstalledDeviceInfo(
+                installId = id,
+                uid = uid,
+                email = email,
+                displayName = name,
+                deviceModel = model,
+                androidVersion = os,
+                appVersionName = verName,
+                appVersionCode = verCode,
+                lastSeenMs = lastSeen,
+            )
+        }
+    }
 
     /**
      * Registers or refreshes this phone's install record in `/deviceInstalls/{installId}`.
@@ -239,6 +261,47 @@ class DeviceInstallTracker(private val appContext: Context) {
                 force = force,
             )
         }
+    }
+
+    fun startAdminListening(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+    ) {
+        val user = auth?.currentUser
+        if (firestore == null || auth == null || user == null) return
+        if (adminListener != null && listeningUid == user.uid) return
+        stopAdminListening()
+        listeningUid = user.uid
+        try {
+            adminListener = firestore.collection(COLLECTION)
+                .orderBy("lastSeenMs", Query.Direction.DESCENDING)
+                .limit(MAX_ADMIN_LIST_LIMIT)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        logFirestoreError(auth, err, FirestoreOperationType.LIST, COLLECTION)
+                        return@addSnapshotListener
+                    }
+                    if (snap == null) return@addSnapshotListener
+                    val list = parseDevices(snap)
+                    _state.value = InstalledDevicesState(
+                        loading = false,
+                        devices = list,
+                        error = null,
+                        lastLoadedAtMs = ServerClock.nowMs(),
+                    )
+                }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Admin device live listener skipped: ${t.message}")
+        }
+    }
+
+    fun stopAdminListening() {
+        try {
+            adminListener?.remove()
+        } catch (_: Throwable) {
+        }
+        adminListener = null
+        listeningUid = null
     }
 
     /** Admin-only bounded one-time query to inspect all installed devices. */
@@ -263,33 +326,12 @@ class DeviceInstallTracker(private val appContext: Context) {
                 } catch (_: Throwable) {
                     query.get().await()
                 }
-                val list = snap.documents.mapNotNull { doc ->
-                    val id = doc.getString("installId")?.takeIf { it.isNotBlank() } ?: doc.id
-                    val uid = doc.getString("uid").orEmpty()
-                    val email = doc.getString("email").orEmpty()
-                    val name = doc.getString("displayName")?.takeIf { it.isNotBlank() } ?: "User"
-                    val model = doc.getString("deviceModel")?.takeIf { it.isNotBlank() } ?: "Android Device"
-                    val os = doc.getString("androidVersion")?.takeIf { it.isNotBlank() } ?: "Android"
-                    val verName = doc.getString("appVersionName")?.takeIf { it.isNotBlank() } ?: "?"
-                    val verCode = (doc.getLong("appVersionCode") ?: 0L).toInt()
-                    val lastSeen = doc.getLong("lastSeenMs") ?: 0L
-                    InstalledDeviceInfo(
-                        installId = id,
-                        uid = uid,
-                        email = email,
-                        displayName = name,
-                        deviceModel = model,
-                        androidVersion = os,
-                        appVersionName = verName,
-                        appVersionCode = verCode,
-                        lastSeenMs = lastSeen,
-                    )
-                }
+                val list = parseDevices(snap)
                 _state.value = InstalledDevicesState(
                     loading = false,
                     devices = list,
                     error = null,
-                    lastLoadedAtMs = System.currentTimeMillis(),
+                    lastLoadedAtMs = ServerClock.nowMs(),
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -328,19 +370,30 @@ class DeviceInstallTracker(private val appContext: Context) {
     fun removeDuplicateDeviceRecords(
         firestore: FirebaseFirestore?,
         auth: FirebaseAuth?,
+        onDone: (Int, String?) -> Unit = { _, _ -> },
     ) {
-        if (firestore == null || auth == null) return
+        if (firestore == null || auth == null) {
+            onDone(0, "Sign in required.")
+            return
+        }
         val current = _state.value.devices
-        if (current.size <= 1) return
+        if (current.size <= 1) {
+            onDone(0, null)
+            return
+        }
         val keepIds = current
             .groupBy { "${it.uid.lowercase()}|${it.deviceModel.lowercase()}" }
             .values
             .mapNotNull { group -> group.maxByOrNull { it.lastSeenMs }?.installId }
             .toSet()
         val staleIds = current.map { it.installId }.filterNot { it in keepIds }
-        if (staleIds.isEmpty()) return
+        if (staleIds.isEmpty()) {
+            onDone(0, null)
+            return
+        }
         scope.launch {
             val removed = mutableSetOf<String>()
+            var lastErr: String? = null
             for (id in staleIds) {
                 try {
                     firestore.collection(COLLECTION).document(id).delete().await()
@@ -348,6 +401,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
+                    lastErr = t.message?.take(80)
                     logFirestoreError(auth, t, FirestoreOperationType.DELETE, "$COLLECTION/$id")
                 }
             }
@@ -355,6 +409,9 @@ class DeviceInstallTracker(private val appContext: Context) {
                 _state.value = _state.value.copy(
                     devices = _state.value.devices.filterNot { it.installId in removed },
                 )
+            }
+            withContext(Dispatchers.Main) {
+                onDone(removed.size, if (removed.isEmpty()) lastErr else null)
             }
         }
     }
@@ -394,6 +451,7 @@ class DeviceInstallTracker(private val appContext: Context) {
     }
 
     fun close() {
+        stopAdminListening()
         scope.cancel()
     }
 }

@@ -15,6 +15,7 @@ import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -44,6 +45,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -67,8 +70,9 @@ class PresenceService : Service() {
         const val CHANNEL_ID = "watchparty_presence_v1"
         const val ACTION_SYNC_NOW = "com.watchparty.app.core.keepalive.SYNC_NOW"
         private const val NOTIF_ID = 4716
-        private const val HEARTBEAT_INTERVAL_MS = 60_000L
+        private const val HEARTBEAT_INTERVAL_MS = 45_000L
         private const val TICK_WAKELOCK_MS = 10_000L
+        private const val WAKE_EVENT_DEBOUNCE_MS = 4_000L
         private const val INVITE_TTL_MS = 150_000L
         private const val INVITE_FUTURE_SKEW_MS = 45_000L
 
@@ -122,6 +126,7 @@ class PresenceService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tickMutex = Mutex()
     private var heartbeatJob: Job? = null
     private var pairListener: ListenerRegistration? = null
     private var listeningEmail: String = ""
@@ -130,16 +135,25 @@ class PresenceService : Service() {
     private var userPresentReceiverRegistered = false
 
     @Volatile
+    private var lastTickElapsedMs: Long = 0L
+
+    @Volatile
     private var startRejected = false
 
     private val userPresentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_USER_PRESENT) {
+            val action = intent?.action ?: return
+            if (
+                action == Intent.ACTION_USER_PRESENT ||
+                action == Intent.ACTION_SCREEN_ON ||
+                action == Intent.ACTION_SCREEN_OFF
+            ) {
                 scope.launch {
                     runHeartbeatTick(
                         refreshExtras = false,
-                        reattachListeners = true,
-                        pollServerNow = true,
+                        reattachListeners = (action != Intent.ACTION_SCREEN_OFF),
+                        pollServerNow = (action != Intent.ACTION_SCREEN_OFF),
+                        minSpacingMs = WAKE_EVENT_DEBOUNCE_MS,
                     )
                 }
             }
@@ -162,10 +176,15 @@ class PresenceService : Service() {
     private fun registerWakeCallbacks() {
         if (!userPresentReceiverRegistered) {
             try {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_USER_PRESENT)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }
                 ContextCompat.registerReceiver(
                     this,
                     userPresentReceiver,
-                    IntentFilter(Intent.ACTION_USER_PRESENT),
+                    filter,
                     ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
                 userPresentReceiverRegistered = true
@@ -254,8 +273,17 @@ class PresenceService : Service() {
         KeepAliveJobService.schedule(this)
         KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
         val syncNow = intent?.action == ACTION_SYNC_NOW
-        if (syncNow || heartbeatJob?.isActive != true) {
+        if (heartbeatJob?.isActive != true) {
             startHeartbeatAndListeners(reattachOnFirst = syncNow)
+        } else if (syncNow) {
+            scope.launch {
+                runHeartbeatTick(
+                    refreshExtras = false,
+                    reattachListeners = true,
+                    pollServerNow = true,
+                    minSpacingMs = 3_000L,
+                )
+            }
         }
         return START_STICKY
     }
@@ -278,6 +306,26 @@ class PresenceService : Service() {
     }
 
     private suspend fun runHeartbeatTick(
+        refreshExtras: Boolean,
+        reattachListeners: Boolean = false,
+        pollServerNow: Boolean = false,
+        minSpacingMs: Long = 0L,
+    ) {
+        tickMutex.withLock {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (minSpacingMs > 0L && lastTickElapsedMs > 0L && (nowElapsed - lastTickElapsedMs) < minSpacingMs) {
+                return@withLock
+            }
+            lastTickElapsedMs = nowElapsed
+            runHeartbeatTickLocked(
+                refreshExtras = refreshExtras,
+                reattachListeners = reattachListeners,
+                pollServerNow = pollServerNow,
+            )
+        }
+    }
+
+    private suspend fun runHeartbeatTickLocked(
         refreshExtras: Boolean,
         reattachListeners: Boolean = false,
         pollServerNow: Boolean = false,

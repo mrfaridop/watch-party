@@ -517,7 +517,7 @@ class MainActivity : FragmentActivity() {
                     vm.registerDeviceInstall(force = true)
                     vm.refreshAppPolicy()
                     while (true) {
-                        delay(130_000L)
+                        delay(75_000L)
                         vm.registerDeviceInstall(force = false)
                     }
                 }
@@ -584,7 +584,7 @@ class MainActivity : FragmentActivity() {
                     isMaintenanceLocked -> {
                         MaintenanceGateScreen(
                             message = remoteSettings.maintenanceMessage,
-                            onRetry = { vm.refreshAppPolicy() },
+                            onRetry = { vm.refreshAppPolicy(forceServer = true) },
                         )
                     }
 
@@ -597,7 +597,7 @@ class MainActivity : FragmentActivity() {
                             onOpenBrowser = { rel -> vm.openUpdateInBrowser(this@MainActivity, rel) },
                             onRefresh = {
                                 vm.checkForUpdates(manual = true)
-                                vm.refreshAppPolicy()
+                                vm.refreshAppPolicy(forceServer = true)
                             },
                         )
                     }

@@ -8,10 +8,10 @@ const GRADLE_RELEASE_UNIVERSAL = path.join(ROOT, 'app', 'build', 'outputs', 'apk
 const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.0.11';
-const BUILD_NUM = 112;
+const VERSION = '1.1.5';
+const BUILD_NUM = 121;
 const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'HD YouTube Audio Fix: Preserves stereo A2DP Bluetooth music, Live Broadcasting Agora profile, high-bitrate Opus/AAC priority, and cleaner default audio levels.';
+const RELEASE_NOTES = 'Watch Party v1.1.5 (Build 121): Restored ai-studio-watchparty Firestore database binding, integrated Google Drive browsing and video streaming, enhanced Xiaomi HyperOS keep-alive recovery and BackgroundPresenceSync, Cronet custom headers, and kept the full WhatsApp-style 4-tab UI and 4-layer PresenceService.';
 
 function pickExistingFile(...candidates) {
   for (const p of candidates) {
@@ -166,7 +166,11 @@ const server = http.createServer((req, res) => {
   }
 
   const apkSize = fileMb(activeReleaseApk);
-  const zipSize = fileMb(ZIP_PATH);
+  const hasZip = fs.existsSync(ZIP_PATH);
+  const zipSize = hasZip ? fileMb(ZIP_PATH) : '0.0';
+  const zipButton = hasZip
+    ? `<a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>`
+    : '';
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -204,9 +208,9 @@ const server = http.createServer((req, res) => {
   <div class="card">
     <div class="badge">v${VERSION} (Build ${BUILD_NUM}) · Native Android APK</div>
     <h1>Watch Party</h1>
-    <p>Agora HD Voice (India), synced YouTube ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
+    <p>Agora HD Voice (India), synced YouTube &amp; Google Drive ExoPlayer, live music volume balance, PiP &amp; background playback.</p>
     <a class="btn primary" href="/WatchParty.apk" download="WatchParty-v${VERSION}.apk">Download Release APK (${apkSize} MB)</a>
-    <a class="btn secondary" href="/WatchParty-Android.zip" download="WatchParty-Android-v${VERSION}.zip">Download Source ZIP (${zipSize} MB)</a>
+    ${zipButton}
     <button class="btn copy" id="copyBtn" type="button">Copy Direct APK Link</button>
     <div class="note" id="copyNote">Universal APK (works on all 64-bit &amp; 32-bit Android phones).</div>
   </div>
