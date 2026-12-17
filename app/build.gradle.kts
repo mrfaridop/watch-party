@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 113
-        versionName = "1.0.12"
+        versionCode = 114
+        versionName = "1.0.13"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "WhatsApp-grade upgrade (Phases 1-4): 4-tab Bottom Nav (Chats, Watch, Calls, Settings), offline SQLite chat history, read receipts (blue ticks), emoji reactions, edit/delete for everyone, starred messages, typing indicators, 6 chat wallpapers, local voice notes with waveform & speed toggle, CallStyle full-screen invites, call history, light/dark theme parity, biometric App Lock, plus mic permission fixes.")
+        resValue("string", "wp_release_notes", "UI & UX polish (v1.0.13): Tab-specific headers, clearer voice-call vs voice-note dock icons, WhatsApp-style chat date pills, collapsible Reactions bar, cleaner Room header & top fade, mini-player mic indicator & dynamic play button contrast, Call tab avatars + emails, high-contrast OFF switches, multiline Admin inputs, labeled Updates fields & fixed version prefill, and exact 100% version breakdown.")
     }
 
     val unifiedKeystoreB64 = (

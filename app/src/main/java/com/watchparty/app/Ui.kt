@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -241,6 +242,9 @@ fun WaTextField(
     modifier: Modifier = Modifier,
     dark: Boolean = true,
     height: Dp = 52.dp,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else 4,
+    minHeight: Dp? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
@@ -254,23 +258,36 @@ fun WaTextField(
     val line = if (dark) Wa.DarkLine else Wa.LightLine
     val ink = if (dark) Wa.DarkText else Wa.Ink
     val hint = if (dark) Wa.DarkMuted else Wa.Hint
+    val isMultiline = !singleLine || minHeight != null
+    val sizeModifier = if (isMultiline) {
+        modifier.heightIn(min = minHeight ?: height)
+    } else {
+        modifier.height(height)
+    }
 
     Row(
-        modifier = modifier
-            .height(height)
+        modifier = sizeModifier
             .clip(shape)
             .background(background)
             .border(BorderStroke(1.dp, line), shape)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 14.dp, vertical = if (isMultiline) 10.dp else 0.dp),
+        verticalAlignment = if (isMultiline) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
             Spacer(Modifier.width(10.dp))
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        Box(
+            Modifier.weight(1f),
+            contentAlignment = if (isMultiline) Alignment.TopStart else Alignment.CenterStart,
+        ) {
             if (value.isEmpty()) {
-                Text(placeholder, color = hint, fontSize = 14.sp, maxLines = 1)
+                Text(
+                    placeholder,
+                    color = hint,
+                    fontSize = 14.sp,
+                    maxLines = if (isMultiline) maxLines else 1,
+                )
             }
             BasicTextField(
                 value = value,
@@ -280,8 +297,10 @@ fun WaTextField(
                     color = ink,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
+                    lineHeight = if (isMultiline) 20.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                 ),
-                singleLine = true,
+                singleLine = singleLine,
+                maxLines = if (singleLine) 1 else maxLines,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 visualTransformation = visualTransformation,

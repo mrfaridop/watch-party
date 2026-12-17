@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private enum class DeviceFilter(val label: String) {
     ALL("All"),
@@ -429,13 +430,24 @@ private fun AdminOverviewTab(
                 fontSize = 12.sp,
             )
         } else {
+            val denom = total.coerceAtLeast(1)
             val groups = devices
                 .groupBy { "v${it.appVersionName} (Build ${it.appVersionCode})" to it.appVersionCode }
                 .entries
                 .sortedByDescending { it.key.second }
+            val rawPercents = groups.map { it.value.size * 100.0 / denom }
+            val floorPercents = rawPercents.map { it.toInt() }.toMutableList()
+            val remainder = (100 - floorPercents.sum()).coerceAtLeast(0)
+            if (remainder > 0 && groups.isNotEmpty()) {
+                val order = rawPercents.indices.sortedByDescending { rawPercents[it] - floorPercents[it] }
+                for (i in 0 until remainder.coerceAtMost(order.size)) {
+                    floorPercents[order[i]] += 1
+                }
+            }
 
-            groups.forEach { (key, list) ->
-                val ratio = (list.size.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f)
+            groups.forEachIndexed { idx, (key, list) ->
+                val ratio = (list.size.toFloat() / denom).coerceIn(0f, 1f)
+                val pct = floorPercents.getOrElse(idx) { (ratio * 100f).roundToInt() }
                 val isLatest = key.second >= latestBuildCode
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
@@ -449,7 +461,7 @@ private fun AdminOverviewTab(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "${list.size} (${(ratio * 100).toInt()}%)",
+                            text = "${list.size} ($pct%)",
                             color = Wa.DarkMuted,
                             fontSize = 12.sp,
                             style = TextStyle(fontFeatureSettings = "tnum"),
@@ -846,7 +858,9 @@ private fun AdminControlsTab(
             placeholder = "Write your announcement message…",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
-            height = 48.dp,
+            singleLine = false,
+            maxLines = 4,
+            minHeight = 76.dp,
         )
     }
 
@@ -864,7 +878,9 @@ private fun AdminControlsTab(
             placeholder = "Maintenance message…",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
-            height = 44.dp,
+            singleLine = false,
+            maxLines = 4,
+            minHeight = 68.dp,
         )
     }
 
@@ -976,7 +992,9 @@ private fun AdminControlsTab(
             placeholder = "https://watchparty-agora.yourname.workers.dev",
             dark = true,
             modifier = Modifier.fillMaxWidth(),
-            height = 44.dp,
+            singleLine = false,
+            maxLines = 3,
+            minHeight = 52.dp,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         Row(
@@ -1094,11 +1112,22 @@ private fun AdminUpdatesTab(
     onPublish: (Int, String, String, String, String) -> Unit,
 ) {
     val release = state.latestRelease
-    var draftBuild by remember(release, state.currentVersionCode) {
-        mutableStateOf((maxOf(release?.versionCode ?: 0, state.currentVersionCode)).toString())
+    val useCurrentBuild = (release?.versionCode ?: 0) < state.currentVersionCode
+    val prefillBuild = if (useCurrentBuild) {
+        state.currentVersionCode
+    } else {
+        release?.versionCode ?: state.currentVersionCode
     }
-    var draftVer by remember(release, state.currentVersionName) {
-        mutableStateOf(release?.versionName?.ifBlank { state.currentVersionName } ?: state.currentVersionName)
+    val prefillVer = if (useCurrentBuild) {
+        state.currentVersionName
+    } else {
+        release?.versionName?.ifBlank { state.currentVersionName } ?: state.currentVersionName
+    }
+    var draftBuild by remember(release, state.currentVersionCode) {
+        mutableStateOf(prefillBuild.toString())
+    }
+    var draftVer by remember(release, state.currentVersionName, state.currentVersionCode) {
+        mutableStateOf(prefillVer)
     }
     var draftApkUrl by remember(release, state.defaultApkUrl) {
         mutableStateOf(release?.apkUrl?.ifBlank { state.defaultApkUrl } ?: state.defaultApkUrl)
@@ -1111,57 +1140,87 @@ private fun AdminUpdatesTab(
     }
 
     AdminPanelCard(title = "Publish APK Update to All Users") {
-        Text(
-            text = "Current phone build: v${state.currentVersionName} (Build ${state.currentVersionCode})",
-            color = Wa.Green,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WaTextField(
-                value = draftVer,
-                onValueChange = { draftVer = it.take(32) },
-                placeholder = "1.0.0",
-                dark = true,
-                modifier = Modifier.weight(1f),
-                height = 44.dp,
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Current phone build: v${state.currentVersionName} (Build ${state.currentVersionCode})",
+                color = Wa.Green,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
             )
+            if (release != null) {
+                Text(
+                    text = "Live published: v${release.versionName} (Build ${release.versionCode})",
+                    color = Wa.DarkMuted,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AdminFieldLabel("Version Name")
+                WaTextField(
+                    value = draftVer,
+                    onValueChange = { draftVer = it.take(32) },
+                    placeholder = "1.0.0",
+                    dark = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 44.dp,
+                )
+            }
+            Column(modifier = Modifier.width(104.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AdminFieldLabel("Build #")
+                WaTextField(
+                    value = draftBuild,
+                    onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
+                    placeholder = "Build #",
+                    dark = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 44.dp,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AdminFieldLabel("Direct APK URL")
             WaTextField(
-                value = draftBuild,
-                onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
-                placeholder = "Build #",
+                value = draftApkUrl,
+                onValueChange = { draftApkUrl = it.take(512) },
+                placeholder = "https://.../WatchParty.apk",
                 dark = true,
-                modifier = Modifier.width(104.dp),
-                height = 44.dp,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 3,
+                minHeight = 52.dp,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
         }
-        WaTextField(
-            value = draftApkUrl,
-            onValueChange = { draftApkUrl = it.take(512) },
-            placeholder = "https://.../WatchParty.apk",
-            dark = true,
-            modifier = Modifier.fillMaxWidth(),
-            height = 44.dp,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        )
-        WaTextField(
-            value = draftPageUrl,
-            onValueChange = { draftPageUrl = it.take(512) },
-            placeholder = "Download page URL (optional)",
-            dark = true,
-            modifier = Modifier.fillMaxWidth(),
-            height = 44.dp,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        )
-        WaTextField(
-            value = draftNotes,
-            onValueChange = { draftNotes = it.take(600) },
-            placeholder = "Release notes…",
-            dark = true,
-            modifier = Modifier.fillMaxWidth(),
-            height = 48.dp,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AdminFieldLabel("Download Page URL (optional)")
+            WaTextField(
+                value = draftPageUrl,
+                onValueChange = { draftPageUrl = it.take(512) },
+                placeholder = "Download page URL (optional)",
+                dark = true,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 3,
+                minHeight = 52.dp,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AdminFieldLabel("Release Notes")
+            WaTextField(
+                value = draftNotes,
+                onValueChange = { draftNotes = it.take(600) },
+                placeholder = "Release notes…",
+                dark = true,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 5,
+                minHeight = 84.dp,
+            )
+        }
         GradientButton(
             text = if (state.publishing) "Publishing…" else "Publish Update Now",
             enabled = !state.publishing,
@@ -1378,6 +1437,16 @@ private fun StatusPillRow(
 }
 
 @Composable
+private fun AdminFieldLabel(text: String) {
+    Text(
+        text = text,
+        color = Wa.DarkMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+@Composable
 private fun AdminToggleRow(
     title: String,
     subtitle: String,
@@ -1399,8 +1468,10 @@ private fun AdminToggleRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = Wa.Green,
-                uncheckedThumbColor = Wa.DarkMuted,
-                uncheckedTrackColor = Wa.DarkHeader,
+                checkedBorderColor = Wa.Green,
+                uncheckedThumbColor = Color(0xFFC5D1DC),
+                uncheckedTrackColor = Color(0xFF1F2B36),
+                uncheckedBorderColor = Color(0xFF5A6D7E),
             ),
         )
     }

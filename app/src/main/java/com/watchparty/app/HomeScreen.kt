@@ -83,6 +83,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
@@ -215,6 +216,7 @@ fun HomeScreen(
     ) {
         val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
         HomeHeader(
+            selectedTab = selectedTab,
             updateAvailable = updateState.updateAvailable,
             checkingUpdate = updateState.checking,
             onUpdateIconClick = {
@@ -540,18 +542,19 @@ private fun HomeMiniPlayerBar(
         currentVideoId.isNotBlank() -> "Playing in $roomTitle"
         else -> "$roomTitle · Room active"
     }
+    val voiceEnabled = controller.voiceManager.voiceEnabled
+    val voiceDotColor = if (voiceEnabled) {
+        val vmVoice = controller.voiceManager
+        when {
+            vmVoice.selfMuted -> Wa.Red
+            vmVoice.voiceStatus == VoiceStatus.CONNECTED -> Wa.Green
+            else -> Wa.Amber
+        }
+    } else {
+        null
+    }
     val subline = buildString {
         append(roomTitle)
-        if (controller.voiceManager.voiceEnabled) {
-            val vmVoice = controller.voiceManager
-            append(
-                when {
-                    vmVoice.selfMuted -> " · Mic Muted"
-                    vmVoice.voiceStatus == VoiceStatus.CONNECTED -> " · Mic Live"
-                    else -> " · Mic ON"
-                },
-            )
-        }
         if (dur > 0.0) {
             append(" · ")
             append(fmtDuration(pos))
@@ -559,12 +562,13 @@ private fun HomeMiniPlayerBar(
             append(fmtDuration(dur))
         }
         if (unread > 0) {
-            append(" · $unread new msg")
+            append(" · $unread new")
         }
     }
 
     val palette = controller.ambientPalette
     val miniAccent = palette.accent
+    val playIconTint = if (miniAccent.luminance() > 0.45f) Wa.DarkBg else Color.White
     val rawProgress = if (dur > 0.0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
     val progressFraction by animateFloatAsState(
         targetValue = rawProgress,
@@ -623,14 +627,27 @@ private fun HomeMiniPlayerBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = subline,
-                    color = if (unread > 0) miniAccent else Wa.DarkMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (voiceDotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(voiceDotColor),
+                        )
+                    }
+                    Text(
+                        text = subline,
+                        color = if (unread > 0) miniAccent else Wa.DarkMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                }
             }
             if (currentVideoId.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
@@ -644,7 +661,7 @@ private fun HomeMiniPlayerBar(
                 ) {
                     AnimatedPlayPauseIcon(
                         paused = paused,
-                        tint = Wa.DarkBg,
+                        tint = playIconTint,
                         playIconSize = 22.dp,
                         pauseBarWidth = 3.5.dp,
                         pauseBarHeight = 14.dp,
@@ -728,11 +745,18 @@ private fun SkipNextVectorIcon(
 
 @Composable
 private fun HomeHeader(
+    selectedTab: HomeTab,
     updateAvailable: Boolean,
     checkingUpdate: Boolean,
     onUpdateIconClick: () -> Unit,
 ) {
     val wp = LocalWpColors.current
+    val (headerTitle, headerSubtitle) = when (selectedTab) {
+        HomeTab.CHATS -> "Chats" to "Watch Party · Sync & chat"
+        HomeTab.WATCH -> "Watch" to "Paste & sync YouTube or Spotify"
+        HomeTab.CALLS -> "Calls" to "Recent invites & voice calls"
+        HomeTab.SETTINGS -> "Settings" to "Appearance, privacy & updates"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -741,7 +765,7 @@ private fun HomeHeader(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                text = "Watch Party",
+                text = headerTitle,
                 style = MaterialTheme.typography.headlineLarge,
                 color = wp.ink,
                 fontWeight = FontWeight.Bold,
@@ -753,7 +777,7 @@ private fun HomeHeader(
             ) {
                 StatusDot(online = true, size = 7.dp)
                 Text(
-                    text = "Watch & listen together",
+                    text = headerSubtitle,
                     color = wp.muted,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,

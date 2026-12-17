@@ -71,9 +71,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -111,6 +113,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -140,6 +143,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -235,6 +239,7 @@ fun RoomScreen(
     var showRoomInfoSheet by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var reactionsExpanded by remember { mutableStateOf(true) }
     var selectedActionMsg by remember { mutableStateOf<ChatMsg?>(null) }
     var editingMsg by remember { mutableStateOf<ChatMsg?>(null) }
     var replyingTo by remember { mutableStateOf<ChatMsg?>(null) }
@@ -458,12 +463,23 @@ fun RoomScreen(
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
+    val filteredChatMessages = remember(messages, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        if (q.isBlank()) messages
+        else messages.filter {
+            !it.deleted && (
+                it.text.lowercase(Locale.US).contains(q) ||
+                    it.name.lowercase(Locale.US).contains(q)
+                )
+        }
+    }
+    val chatEntries = remember(filteredChatMessages) { buildChatEntries(filteredChatMessages) }
     val lastMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(lastMessageId, controller.tab, controller.isFullscreen, inPipMode, imeVisible) {
+    LaunchedEffect(lastMessageId, chatEntries.size, controller.tab, controller.isFullscreen, inPipMode, imeVisible) {
         if (!inPipMode && !controller.isFullscreen && controller.tab == 1) {
             vm.markRoomChatRead()
-            if (messages.isNotEmpty() && searchQuery.isBlank()) {
-                listState.animateScrollToItem(messages.size - 1)
+            if (chatEntries.isNotEmpty() && searchQuery.isBlank()) {
+                listState.animateScrollToItem(chatEntries.lastIndex)
             }
         }
     }
@@ -627,7 +643,6 @@ fun RoomScreen(
             palette = livePalette,
             showRetry = showRetryConnect,
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
-            canClearChat = messages.isNotEmpty(),
             onBack = { handleMinimizeOrLeave() },
             onHeaderClick = { showRoomInfoSheet = true },
             onToggleSearch = {
@@ -637,19 +652,8 @@ fun RoomScreen(
             onRetryConnect = { vm.retryConnection() },
             onOpenMixer = { showAudioMixerSheet = true },
             onEnterPip = { onEnterPip() },
-            onClearChat = { showClearChatDialog = true },
         )
 
-        val filteredChatMessages = remember(messages, searchQuery) {
-            val q = searchQuery.trim().lowercase(Locale.US)
-            if (q.isBlank()) messages
-            else messages.filter {
-                !it.deleted && (
-                    it.text.lowercase(Locale.US).contains(q) ||
-                        it.name.lowercase(Locale.US).contains(q)
-                    )
-            }
-        }
         RoomSearchBar(
             visible = showSearchBar && controller.tab == 1,
             query = searchQuery,
@@ -871,14 +875,17 @@ fun RoomScreen(
                             },
                         )
 
-                        ReactionsBar(palette = livePalette, onReact = { vm.sendReaction(it) })
-
-                        Spacer(Modifier.height(2.dp))
+                        ReactionsBar(
+                            palette = livePalette,
+                            expanded = reactionsExpanded,
+                            onToggleExpanded = { reactionsExpanded = !reactionsExpanded },
+                            onReact = { vm.sendReaction(it) },
+                        )
                     }
                 }
 
                 RoomChatSection(
-                    messages = filteredChatMessages,
+                    chatEntries = chatEntries,
                     listState = listState,
                     chatInput = chatInput,
                     replyingTo = replyingTo,
@@ -1193,14 +1200,12 @@ private fun RoomHeader(
     palette: AmbientPalette,
     showRetry: Boolean,
     canPip: Boolean,
-    canClearChat: Boolean,
     onBack: () -> Unit,
     onHeaderClick: () -> Unit = {},
     onToggleSearch: () -> Unit = {},
     onRetryConnect: () -> Unit,
     onOpenMixer: () -> Unit,
     onEnterPip: () -> Unit,
-    onClearChat: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1267,7 +1272,7 @@ private fun RoomHeader(
                     voiceStatus == VoiceStatus.CONNECTED && remoteSpeaking -> " · Speaking"
                     voiceStatus == VoiceStatus.CONNECTED -> " · Voice Live"
                     voiceStatus == VoiceStatus.CONNECTING -> " · Connecting…"
-                    voiceStatus == VoiceStatus.WAITING_FRIEND -> " · Mic ON"
+                    voiceStatus == VoiceStatus.WAITING_FRIEND -> " · Voice ready"
                     else -> ""
                 }
                 val syncTag = if (microSyncActive && connected) " · Syncing" else ""
@@ -1356,24 +1361,6 @@ private fun RoomHeader(
                 PipVectorIcon(
                     color = Wa.DarkText,
                     modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        if (canClearChat) {
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .hyperClickable(pressedScale = 0.92f, onClick = onClearChat)
-                    .clip(CircleShape)
-                    .background(Color.Transparent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = "Clear chat",
-                    tint = Wa.DarkMuted,
-                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -1862,33 +1849,153 @@ private fun PlayerStatusBanner(
     }
 }
 
+private sealed interface ChatListEntry {
+    val key: String
+    data class DateHeader(override val key: String, val label: String) : ChatListEntry
+    data class MessageItem(val msg: ChatMsg) : ChatListEntry {
+        override val key: String get() = msg.id
+    }
+}
+
+private val CHAT_DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM yyyy", Locale.getDefault())
+}
+
+private fun formatChatDateLabel(tsMs: Long, todayCal: Calendar): String {
+    val msgCal = Calendar.getInstance().apply { timeInMillis = tsMs }
+    val sameDay = msgCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
+        msgCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR)
+    if (sameDay) return "Today"
+    val yesterdayCal = (todayCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val isYesterday = msgCal.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
+        msgCal.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR)
+    if (isYesterday) return "Yesterday"
+    return CHAT_DATE_FMT.get()?.format(Date(tsMs)).orEmpty()
+}
+
+private fun buildChatEntries(messages: List<ChatMsg>): List<ChatListEntry> {
+    if (messages.isEmpty()) return emptyList()
+    val todayCal = Calendar.getInstance()
+    val out = ArrayList<ChatListEntry>(messages.size + 4)
+    var lastDayKey = ""
+    for (msg in messages) {
+        if (msg.ts > 0L) {
+            val c = Calendar.getInstance().apply { timeInMillis = msg.ts }
+            val dayKey = "${c.get(Calendar.YEAR)}-${c.get(Calendar.DAY_OF_YEAR)}"
+            if (dayKey != lastDayKey) {
+                lastDayKey = dayKey
+                out.add(
+                    ChatListEntry.DateHeader(
+                        key = "day-$dayKey",
+                        label = formatChatDateLabel(msg.ts, todayCal),
+                    ),
+                )
+            }
+        }
+        out.add(ChatListEntry.MessageItem(msg))
+    }
+    return out
+}
+
+@Composable
+private fun ChatDatePill(label: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xD9151F28))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = label,
+                color = Wa.DarkMuted,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.SansSerif,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ReactionsBar(
     palette: AmbientPalette = AmbientPalette.Default,
+    expanded: Boolean = true,
+    onToggleExpanded: () -> Unit = {},
     onReact: (String) -> Unit,
 ) {
+    if (!expanded) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceMid.copy(alpha = 0.65f))
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text("Reactions", color = Wa.DarkMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "Expand reactions",
+                    tint = Wa.DarkMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         REACTION_EMOJIS.forEach { emoji ->
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
+                    .height(32.dp)
                     .hyperClickable(pressedScale = 0.90f, haptic = true) {
                         onReact(emoji)
                     }
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(palette.surfaceMid.copy(alpha = 0.75f))
-                    .border(1.dp, palette.border, RoundedCornerShape(18.dp)),
+                    .border(1.dp, palette.border, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = emoji, fontSize = 17.sp)
+                Text(text = emoji, fontSize = 15.5.sp)
             }
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(palette.surfaceMid.copy(alpha = 0.65f))
+                .border(1.dp, palette.border, CircleShape)
+                .clickable(onClick = onToggleExpanded),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowUp,
+                contentDescription = "Collapse reactions",
+                tint = Wa.DarkMuted,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -1896,7 +2003,7 @@ private fun ReactionsBar(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RoomChatSection(
-    messages: List<ChatMsg>,
+    chatEntries: List<ChatListEntry>,
     listState: LazyListState,
     chatInput: String,
     replyingTo: ChatMsg?,
@@ -1939,7 +2046,7 @@ private fun RoomChatSection(
 ) {
     val haptic = LocalHapticFeedback.current
     val chatScope = rememberCoroutineScope()
-    val showScrollToBottom by remember(messages.size) {
+    val showScrollToBottom by remember(chatEntries.size) {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -1951,7 +2058,8 @@ private fun RoomChatSection(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .clipToBounds(),
         ) {
             ChatWallpaperBackdrop(
                 wallpaper = wallpaper,
@@ -1961,10 +2069,10 @@ private fun RoomChatSection(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (messages.isEmpty()) {
+                if (chatEntries.isEmpty()) {
                     item(key = "empty-chat", contentType = "empty") {
                         Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                             Text(
@@ -1978,30 +2086,54 @@ private fun RoomChatSection(
                     }
                 }
                 items(
-                    items = messages,
-                    key = { it.id },
-                    contentType = { if (it.name == "System") "system" else "chat" },
-                ) { msg ->
-                    ChatMessageRow(
-                        msg = msg,
-                        accentColor = palette.accent,
-                        vnPlayingPath = vnPlayingPath,
-                        vnPlayProgress = vnPlayProgress,
-                        vnPlaySpeed = vnPlaySpeed,
-                        onSwipeReply = { onReplyToMessage(msg) },
-                        onLongPress = { onLongPressMessage(msg) },
-                        onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
-                        onToggleVoiceNotePlay = onToggleVoiceNotePlay,
-                        onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
-                        modifier = Modifier.animateItem(
-                            placementSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                        ),
-                    )
+                    items = chatEntries,
+                    key = { it.key },
+                    contentType = { entry ->
+                        when (entry) {
+                            is ChatListEntry.DateHeader -> "date"
+                            is ChatListEntry.MessageItem -> if (entry.msg.name == "System") "system" else "chat"
+                        }
+                    },
+                ) { entry ->
+                    when (entry) {
+                        is ChatListEntry.DateHeader -> ChatDatePill(label = entry.label)
+                        is ChatListEntry.MessageItem -> {
+                            val msg = entry.msg
+                            ChatMessageRow(
+                                msg = msg,
+                                accentColor = palette.accent,
+                                vnPlayingPath = vnPlayingPath,
+                                vnPlayProgress = vnPlayProgress,
+                                vnPlaySpeed = vnPlaySpeed,
+                                onSwipeReply = { onReplyToMessage(msg) },
+                                onLongPress = { onLongPressMessage(msg) },
+                                onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
+                                onToggleVoiceNotePlay = onToggleVoiceNotePlay,
+                                onCycleVoiceNoteSpeed = onCycleVoiceNoteSpeed,
+                                modifier = Modifier.animateItem(
+                                    placementSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
                 }
             }
+
+            // Subtle top fade so scrolled bubbles tuck cleanly beneath the reactions bar
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent),
+                        ),
+                    ),
+            )
 
             // WhatsApp/Telegram-style floating scroll-to-latest pill
             androidx.compose.animation.AnimatedVisibility(
@@ -2021,9 +2153,9 @@ private fun RoomChatSection(
                         .border(1.dp, palette.border, CircleShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (messages.isNotEmpty()) {
+                            if (chatEntries.isNotEmpty()) {
                                 chatScope.launch {
-                                    listState.animateScrollToItem(messages.lastIndex)
+                                    listState.animateScrollToItem(chatEntries.lastIndex)
                                 }
                             }
                         },
@@ -2299,11 +2431,28 @@ private fun VoiceMicButton(
                 .border(if (isLive && remoteSpeaking) 2.dp else 1.5.dp, borderColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            MicVectorIcon(
-                color = iconColor,
-                muted = voiceEnabled && voiceMuted,
-                modifier = Modifier.size(20.dp),
-            )
+            Box(
+                modifier = Modifier.size(21.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Call,
+                    contentDescription = if (voiceEnabled) "Live voice call" else "Start voice call",
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (voiceEnabled && voiceMuted) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawLine(
+                            color = iconColor,
+                            start = Offset(size.width * 0.14f, size.height * 0.14f),
+                            end = Offset(size.width * 0.86f, size.height * 0.86f),
+                            strokeWidth = (size.width * 0.12f).coerceAtLeast(2f),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
         }
     }
 }

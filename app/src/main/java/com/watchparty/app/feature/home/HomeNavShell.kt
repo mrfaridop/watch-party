@@ -811,6 +811,8 @@ fun HomeCallsTab(
         } else {
             items(callLogs, key = { it.id }) { log ->
                 val durStr = formatCallDuration(log.durationSec)
+                val logInitials = log.peerName.trim().split(" ").filter { it.isNotBlank() }.take(2)
+                    .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -825,14 +827,22 @@ fun HomeCallsTab(
                         modifier = Modifier
                             .size(42.dp)
                             .clip(HyperSquircleShape)
-                            .background(if (log.direction == CallDirection.MISSED) Wa.Red.copy(alpha = 0.16f) else wp.accentSoft),
+                            .background(
+                                Brush.linearGradient(
+                                    if (log.direction == CallDirection.MISSED) {
+                                        listOf(Color(0xFF8C2438), Color(0xFF4D1420))
+                                    } else {
+                                        listOf(Color(0xFF1D4E5F), Color(0xFF102A36))
+                                    },
+                                ),
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Call,
-                            contentDescription = null,
-                            tint = if (log.direction == CallDirection.MISSED) Wa.Red else wp.accent,
-                            modifier = Modifier.size(19.dp),
+                        Text(
+                            text = logInitials,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -872,6 +882,8 @@ fun HomeCallsTab(
                 Spacer(Modifier.height(4.dp))
             }
             items(friends, key = { "qc-${it.id}" }) { f ->
+                val qcInitials = f.friendLabel.trim().split(" ").filter { it.isNotBlank() }.take(2)
+                    .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -882,12 +894,41 @@ fun HomeCallsTab(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(f.friendLabel, color = wp.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(HyperSquircleShape)
+                            .background(Brush.linearGradient(listOf(Color(0xFF1D4E5F), Color(0xFF102A36)))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(qcInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = f.friendLabel,
+                            color = wp.ink,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (f.friendEmail.isNotBlank()) {
+                            Text(
+                                text = f.friendEmail,
+                                color = wp.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text("Ring", color = wp.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                 }
             }
         }
-        item { Spacer(Modifier.height(24.dp)) }
+        item { Spacer(Modifier.height(32.dp)) }
     }
 }
 
@@ -1010,7 +1051,14 @@ fun HomeSettingsTab(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            Text("Default Chat Wallpaper", color = wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Default Chat Wallpaper", color = wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Swipe →", color = wp.muted.copy(alpha = 0.72f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+            }
             Spacer(Modifier.height(8.dp))
             WallpaperPickerRow(selectedId = wallpaperId, onSelect = onSelectWallpaper)
         }
@@ -1118,7 +1166,7 @@ fun HomeSettingsTab(
                 SettingLinkRow("Admin Dashboard", badge = "Open", good = true, onClick = onOpenAdmin)
             }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(36.dp))
     }
 
     if (showEditName) {
@@ -1176,6 +1224,13 @@ private fun SettingToggleRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = Wa.Green,
+                checkedBorderColor = Wa.Green,
+                uncheckedThumbColor = if (wp.isDark) Color(0xFFC5D1DC) else Color(0xFF6B7785),
+                uncheckedTrackColor = if (wp.isDark) Color(0xFF1F2B36) else Color(0xFFE4E9EE),
+                uncheckedBorderColor = if (wp.isDark) Color(0xFF5A6D7E) else Color(0xFF9AA6B2),
+                disabledUncheckedThumbColor = wp.muted.copy(alpha = 0.5f),
+                disabledUncheckedTrackColor = wp.field,
+                disabledUncheckedBorderColor = wp.line,
             ),
         )
     }

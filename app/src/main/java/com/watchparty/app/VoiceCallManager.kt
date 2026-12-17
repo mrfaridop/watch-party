@@ -267,9 +267,9 @@ class VoiceCallManager(
         } else {
             voiceStatus = VoiceStatus.WAITING_FRIEND
             statusMessage = if (remotePeer == null) {
-                "Agora HD · Waiting for friend…"
+                "Voice ready · Waiting for friend…"
             } else {
-                "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
+                "Voice ready · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}'s mic…"
             }
         }
     }
@@ -389,9 +389,9 @@ class VoiceCallManager(
                             voiceStatus = VoiceStatus.WAITING_FRIEND
                             val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
                             statusMessage = if (remotePeer == null) {
-                                "Agora HD · Waiting for friend…"
+                                "Voice ready · Waiting for friend…"
                             } else {
-                                "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
+                                "Voice ready · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}'s mic…"
                             }
                         }
                         refreshAudioRouting()
@@ -419,9 +419,9 @@ class VoiceCallManager(
                             voiceStatus = VoiceStatus.WAITING_FRIEND
                             val remotePeer = latestPeers.firstOrNull { it.id != myClientId }
                             statusMessage = if (remotePeer == null) {
-                                "Agora HD · Waiting for friend…"
+                                "Voice ready · Waiting for friend…"
                             } else {
-                                "Agora HD · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}…"
+                                "Voice ready · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}'s mic…"
                             }
                             updateMusicDuckState()
                         }
