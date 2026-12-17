@@ -135,8 +135,25 @@ object RoomInviteNotifier {
         }
         val joinPi = PendingIntent.getActivity(
             appCtx,
-            notifId * 2,
+            notifId * 4,
             joinIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val fullScreenIntent = Intent(appCtx, com.watchparty.app.feature.calling.IncomingInviteActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ROOM_CODE, invite.roomCode)
+            putExtra(EXTRA_FROM_EMAIL, invite.fromEmail)
+            putExtra(EXTRA_FROM_NAME, sender)
+            putExtra(EXTRA_INVITE_ID, invite.inviteId)
+            putExtra(EXTRA_NOTIF_ID, notifId)
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            appCtx,
+            notifId * 4 + 2,
+            fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -150,7 +167,7 @@ object RoomInviteNotifier {
         }
         val cancelPi = PendingIntent.getBroadcast(
             appCtx,
-            notifId * 2 + 1,
+            notifId * 4 + 1,
             cancelIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -181,7 +198,7 @@ object RoomInviteNotifier {
             true
         }
         if (canFullScreen) {
-            builder.setFullScreenIntent(joinPi, true)
+            builder.setFullScreenIntent(fullScreenPi, true)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

@@ -1,0 +1,27 @@
+rules_version = '2';
+
+// Cloud Storage rules for Watch Party cloud-synced voice notes.
+// Note: Firebase Storage Rules cannot query a named Firestore database directly,
+// so access requires Firebase Auth plus strict roomCode, file name, MIME type, and size checks.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /voice_notes/{roomCode}/{fileName} {
+      allow read: if request.auth != null
+        && roomCode.matches('^[A-Z0-9]{8,16}$')
+        && fileName.matches('^v-[a-zA-Z0-9_-]+\\.m4a$');
+
+      allow create, update: if request.auth != null
+        && roomCode.matches('^[A-Z0-9]{8,16}$')
+        && fileName.matches('^v-[a-zA-Z0-9_-]+\\.m4a$')
+        && request.resource.size > 512
+        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType == 'audio/mp4';
+
+      allow delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -126,9 +126,76 @@ service cloud.firestore {
     function isValidRoomMemberEmails(listVal) {
       return listVal is list
         && listVal.size() >= 1
-        && listVal.size() <= 2
+        && listVal.size() <= 12
         && isValidEmail(listVal[0])
-        && (listVal.size() == 1 || (isValidEmail(listVal[1]) && listVal[0] != listVal[1]));
+        && (listVal.size() <= 1 || isValidEmail(listVal[1]))
+        && (listVal.size() <= 2 || isValidEmail(listVal[2]))
+        && (listVal.size() <= 3 || isValidEmail(listVal[3]))
+        && (listVal.size() <= 4 || isValidEmail(listVal[4]))
+        && (listVal.size() <= 5 || isValidEmail(listVal[5]))
+        && (listVal.size() <= 6 || isValidEmail(listVal[6]))
+        && (listVal.size() <= 7 || isValidEmail(listVal[7]))
+        && (listVal.size() <= 8 || isValidEmail(listVal[8]))
+        && (listVal.size() <= 9 || isValidEmail(listVal[9]))
+        && (listVal.size() <= 10 || isValidEmail(listVal[10]))
+        && (listVal.size() <= 11 || isValidEmail(listVal[11]))
+        && listVal.toSet().size() == listVal.size();
+    }
+
+    function isValidGroupInvite(data) {
+      return data.keys().hasAll([
+          'roomCode', 'title', 'memberEmails', 'createdByUid',
+          'createdByEmail', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'title', 'memberEmails', 'createdByUid',
+          'createdByEmail', 'createdByName', 'activeByEmail', 'activeByName',
+          'activeAtMs', 'inviteId', 'inviteByEmail', 'inviteByName',
+          'inviteAtMs', 'inviteStatus', 'inviteResponseByName',
+          'inviteResponseAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.roomCode is string
+        && data.roomCode.size() == 12
+        && data.roomCode.matches('^[A-Z2-9]{12}$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 64
+        && isValidRoomMemberEmails(data.memberEmails)
+        && data.memberEmails.size() >= 2
+        && isValidId(data.createdByUid)
+        && isValidEmail(data.createdByEmail)
+        && data.createdByEmail in data.memberEmails
+        && data.createdByName is string
+        && data.createdByName.size() >= 1
+        && data.createdByName.size() <= 48
+        && (!('activeByEmail' in data) || (data.activeByEmail is string && data.activeByEmail.size() <= 160 && (data.activeByEmail.size() == 0 || isValidEmail(data.activeByEmail))))
+        && (!('activeByName' in data) || (data.activeByName is string && data.activeByName.size() <= 48))
+        && (!('activeAtMs' in data) || (data.activeAtMs is int && data.activeAtMs >= 0))
+        && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 64 && (data.inviteId.size() == 0 || data.inviteId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('inviteByEmail' in data) || (data.inviteByEmail is string && data.inviteByEmail.size() <= 160 && (data.inviteByEmail.size() == 0 || isValidEmail(data.inviteByEmail))))
+        && (!('inviteByName' in data) || (data.inviteByName is string && data.inviteByName.size() <= 48))
+        && (!('inviteAtMs' in data) || (data.inviteAtMs is int && data.inviteAtMs >= 0))
+        && (!('inviteStatus' in data) || (data.inviteStatus is string && data.inviteStatus in ['', 'ringing', 'joined', 'cancelled']))
+        && (!('inviteResponseByName' in data) || (data.inviteResponseByName is string && data.inviteResponseByName.size() <= 48))
+        && (!('inviteResponseAtMs' in data) || (data.inviteResponseAtMs is int && data.inviteResponseAtMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFcmToken(data) {
+      return data.keys().hasAll(['uid', 'token', 'platform', 'appVersionCode', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'token', 'platform', 'appVersionCode', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.token is string
+        && data.token.size() >= 20
+        && data.token.size() <= 4096
+        && data.platform is string
+        && data.platform == 'android'
+        && data.appVersionCode is int
+        && data.appVersionCode >= 1
+        && data.appVersionCode <= 1000000
+        && data.updatedAt is timestamp;
     }
 
     function isValidQueueId(val) {
@@ -528,6 +595,90 @@ service cloud.firestore {
         && myEmail() in resource.data.memberEmails;
     }
 
+    // ---- Shared Group Watch Party Invites (/groupInvites/{groupId}) -------
+    match /groupInvites/{groupId} {
+      allow get: if isSignedIn()
+        && isValidId(groupId)
+        && groupId.matches('^[A-Z2-9]{12}$')
+        && isVerifiedUser()
+        && myEmail() in resource.data.memberEmails;
+
+      allow list: if isSignedIn()
+        && isVerifiedUser()
+        && myEmail() in resource.data.memberEmails;
+
+      allow create: if isSignedIn()
+        && isValidId(groupId)
+        && groupId.matches('^[A-Z2-9]{12}$')
+        && isVerifiedUser()
+        && isNotBlocked()
+        && isValidGroupInvite(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdByEmail == myEmail()
+        && incoming().roomCode == groupId
+        && (!('activeByEmail' in incoming()) || incoming().activeByEmail == '' || incoming().activeByEmail == myEmail())
+        && (!('inviteByEmail' in incoming()) || incoming().inviteByEmail == '' || incoming().inviteByEmail == myEmail())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(groupId)
+        && groupId.matches('^[A-Z2-9]{12}$')
+        && isVerifiedUser()
+        && isNotBlocked()
+        && isValidGroupInvite(incoming())
+        && myEmail() in existing().memberEmails
+        && incoming().roomCode == existing().roomCode
+        && incoming().memberEmails == existing().memberEmails
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByEmail == existing().createdByEmail
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Rename group
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+          // Action: Update live group presence badge
+          (
+            ('activeByEmail' in incoming())
+            && (incoming().activeByEmail == '' || incoming().activeByEmail == myEmail())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'activeByEmail', 'activeByName', 'activeAtMs', 'updatedAt'
+            ])
+          ) ||
+          // Action: Ring group with room join invite notification
+          (
+            ('inviteByEmail' in incoming())
+            && incoming().inviteByEmail == myEmail()
+            && ('inviteStatus' in incoming())
+            && incoming().inviteStatus == 'ringing'
+            && ('inviteId' in incoming())
+            && incoming().inviteId is string
+            && incoming().inviteId.size() >= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'inviteId', 'inviteByEmail', 'inviteByName', 'inviteAtMs', 'inviteStatus', 'updatedAt'
+            ])
+          ) ||
+          // Action: Member joins or cancels the group invite
+          (
+            ('inviteStatus' in incoming())
+            && incoming().inviteStatus in ['joined', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'inviteStatus', 'inviteResponseByName', 'inviteResponseAtMs', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(groupId)
+        && groupId.matches('^[A-Z2-9]{12}$')
+        && isVerifiedUser()
+        && (
+          (isNotBlocked() && existing().createdByUid == request.auth.uid)
+          || isAdmin()
+        );
+    }
+
     // ---- Private Real-Time Watch Party Rooms (/rooms/{roomId}) ------------
     match /rooms/{roomId} {
       allow get: if isSignedIn()
@@ -831,6 +982,43 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(installId)
         && isAdmin();
+    }
+
+    // ---- Device Push Registration Tokens (/fcmTokens/{uid}) ---------------
+    match /fcmTokens/{uid} {
+      allow get: if isSignedIn()
+        && isValidId(uid)
+        && isVerifiedUser()
+        && (isOwner(uid) || isAdmin());
+
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isVerifiedUser()
+        && isNotBlocked()
+        && isOwner(uid)
+        && isValidFcmToken(incoming())
+        && incoming().uid == uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isVerifiedUser()
+        && isNotBlocked()
+        && isOwner(uid)
+        && isValidFcmToken(incoming())
+        && incoming().uid == existing().uid
+        && incoming().uid == uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'token', 'platform', 'appVersionCode', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && isValidId(uid)
+        && isVerifiedUser()
+        && (isOwner(uid) || isAdmin());
     }
   }
 }

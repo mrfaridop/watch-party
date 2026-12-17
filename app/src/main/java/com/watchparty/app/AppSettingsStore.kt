@@ -149,6 +149,8 @@ object AppSettingsStore {
     private val KEY_READ_RECEIPTS_ENABLED = booleanPreferencesKey("read_receipts_enabled")
     private val KEY_TYPING_INDICATORS_ENABLED = booleanPreferencesKey("typing_indicators_enabled")
     private val KEY_INVITE_RINGTONE_ENABLED = booleanPreferencesKey("invite_ringtone_enabled")
+    private val KEY_FCM_TOKEN = stringPreferencesKey("fcm_token")
+    private val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -212,6 +214,12 @@ object AppSettingsStore {
     private val _inviteRingtoneEnabled = MutableStateFlow(true)
     val inviteRingtoneEnabledFlow: StateFlow<Boolean> = _inviteRingtoneEnabled.asStateFlow()
 
+    private val _fcmToken = MutableStateFlow("")
+    val fcmTokenFlow: StateFlow<String> = _fcmToken.asStateFlow()
+
+    private val _appLanguage = MutableStateFlow("")
+    val appLanguageFlow: StateFlow<String> = _appLanguage.asStateFlow()
+
     private val _loaded = MutableStateFlow(false)
     val loadedFlow: StateFlow<Boolean> = _loaded.asStateFlow()
 
@@ -257,6 +265,8 @@ object AppSettingsStore {
                             _readReceiptsEnabled.value = prefs[KEY_READ_RECEIPTS_ENABLED] ?: true
                             _typingIndicatorsEnabled.value = prefs[KEY_TYPING_INDICATORS_ENABLED] ?: true
                             _inviteRingtoneEnabled.value = prefs[KEY_INVITE_RINGTONE_ENABLED] ?: true
+                            _fcmToken.value = prefs[KEY_FCM_TOKEN].orEmpty()
+                            _appLanguage.value = prefs[KEY_APP_LANGUAGE].orEmpty()
                             if (!initialLoaded.isCompleted) initialLoaded.complete(Unit)
                             _loaded.value = true
                         }
@@ -614,6 +624,31 @@ object AppSettingsStore {
         scope.launch {
             try {
                 app.watchPartyDataStore.edit { prefs -> prefs[KEY_INVITE_RINGTONE_ENABLED] = enabled }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setFcmToken(context: Context, token: String) {
+        init(context)
+        _fcmToken.value = token
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_FCM_TOKEN] = token }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setAppLanguage(context: Context, tag: String) {
+        init(context)
+        val clean = tag.trim().lowercase()
+        _appLanguage.value = clean
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_APP_LANGUAGE] = clean }
             } catch (_: Throwable) {
             }
         }

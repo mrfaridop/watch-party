@@ -62,6 +62,7 @@ class MainActivity : FragmentActivity() {
     private val pipModeFlow = MutableStateFlow(false)
     private val isForegroundFlow = MutableStateFlow(false)
     private val pendingInviteJoinFlow = MutableStateFlow<IncomingRoomInvite?>(null)
+    private val pendingOpenRoomCodeFlow = MutableStateFlow<String?>(null)
     private val appLockErrorFlow = MutableStateFlow<String?>(null)
     private var coldLockChecked = false
 
@@ -108,8 +109,21 @@ class MainActivity : FragmentActivity() {
     private val notifPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
+    override fun attachBaseContext(newBase: Context) {
+        val tag = com.watchparty.app.core.i18n.LocaleHelper.readMirror(newBase)
+        super.attachBaseContext(com.watchparty.app.core.i18n.LocaleHelper.wrapContext(newBase, tag))
+    }
+
     private fun handleInviteIntent(intent: Intent?) {
-        if (intent?.action != RoomInviteNotifier.ACTION_JOIN_INVITE) return
+        if (intent == null) return
+        if (intent.action != RoomInviteNotifier.ACTION_JOIN_INVITE) {
+            val chatRoomCode = intent.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
+            if (chatRoomCode.length == 12) {
+                intent.removeExtra(RoomInviteNotifier.EXTRA_ROOM_CODE)
+                pendingOpenRoomCodeFlow.value = chatRoomCode
+            }
+            return
+        }
         val roomCode = intent.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
         val fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
         val fromName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().trim().ifBlank { "Friend" }
@@ -378,6 +392,9 @@ class MainActivity : FragmentActivity() {
             val incomingInvite by vm.incomingInvite.collectAsState()
             val openChatNonce by vm.openChatNonce.collectAsState()
             val pendingInviteJoin by pendingInviteJoinFlow.collectAsState()
+            val pendingOpenRoomCode by pendingOpenRoomCodeFlow.collectAsState()
+            val savedFriends by vm.savedFriends.collectAsState()
+            val groupRooms by vm.groupRooms.collectAsState()
             val inPipMode by pipModeFlow.collectAsState()
             val settingsLoaded by vm.settingsLoadedFlow.collectAsState()
             val themeMode by vm.themeModeFlow.collectAsState()
@@ -464,6 +481,17 @@ class MainActivity : FragmentActivity() {
                     pendingInviteJoinFlow.value = null
                     if (!gateActive) {
                         vm.acceptIncomingInvite(invite)
+                    }
+                }
+            }
+
+            LaunchedEffect(pendingOpenRoomCode, googleAccount.signedIn, googleAccount.email, settingsLoaded, policyReady, gateActive, savedFriends, groupRooms) {
+                val code = pendingOpenRoomCode ?: return@LaunchedEffect
+                if (googleAccount.signedIn && googleAccount.email.isNotBlank() && settingsLoaded && policyReady) {
+                    if (gateActive) {
+                        pendingOpenRoomCodeFlow.value = null
+                    } else if (vm.openRoomByCodeIfKnown(code)) {
+                        pendingOpenRoomCodeFlow.value = null
                     }
                 }
             }

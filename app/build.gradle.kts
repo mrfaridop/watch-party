@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 115
-        versionName = "1.0.14"
+        versionCode = 116
+        versionName = "1.1.0"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Mic and header polish (v1.0.14): Restored clear Mic/Mic-Muted icon for live voice mute toggle, added distinct Waveform icon for Voice Notes, shortened Room header status tags (Waiting... / Muted / Ready) so text never truncates, and released Agora AudioRecord on mute via enableLocalAudio(false) so the Android green mic dot turns off while muted.")
+        resValue("string", "wp_release_notes", "Major upgrade (v1.1.0): Full-screen Telecom incoming invite screen + call tones, FCM push client + token registration, cloud-synced voice notes via Firebase Storage with local caching, WorkManager offline retry queue, Group Watch Parties (up to 12 friends), and Hindi/English language switcher.")
     }
 
     val unifiedKeystoreB64 = (
@@ -204,6 +204,10 @@ android {
     buildFeatures {
         compose = true
         resValues = true
+    }
+
+    androidResources {
+        localeFilters += listOf("en", "hi")
     }
 
     packaging {
@@ -271,15 +275,18 @@ dependencies {
     implementation("androidx.graphics:graphics-shapes:1.0.1")
     // Biometric / device-credential App Lock
     implementation("androidx.biometric:biometric:1.1.0")
-    // Firebase Auth, Firestore, and Crashlytics
+    // WorkManager for reliable offline chat & voice-note retry queue
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    // Firebase Auth, Firestore, Crashlytics, Cloud Messaging (FCM), and Storage (voice notes)
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")
     implementation("com.google.firebase:firebase-crashlytics-ktx")
+    implementation("com.google.firebase:firebase-messaging-ktx")
+    implementation("com.google.firebase:firebase-storage-ktx")
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // Agora Voice-Only SDK for ultra-low-latency APAC/India voice rooms
     implementation("io.agora.rtc:voice-sdk:4.6.4")
-    debugImplementation("androidx.compose.ui:ui-tooling")
 }

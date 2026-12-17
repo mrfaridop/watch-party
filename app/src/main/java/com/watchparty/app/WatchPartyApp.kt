@@ -4,8 +4,8 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import androidx.core.content.pm.PackageInfoCompat
-import com.google.firebase.FirebaseApp
 import com.google.firebase.crashlytics.FirebaseCrashlytics
+import com.watchparty.app.core.push.WatchPartyFirebase
 
 /**
  * Application entry point that initializes Firebase Crashlytics early in the process
@@ -16,6 +16,8 @@ class WatchPartyApp : Application() {
         super.onCreate()
         AppSettingsStore.init(this)
         CrashReporter.init(this)
+        com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(this)
+        com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(this)
     }
 }
 
@@ -34,9 +36,7 @@ object CrashReporter {
 
     fun init(app: Application) {
         try {
-            if (FirebaseApp.getApps(app).isEmpty()) {
-                FirebaseApp.initializeApp(app)
-            }
+            WatchPartyFirebase.app(app)
             val crashlytics = FirebaseCrashlytics.getInstance()
             crashlytics.setCrashlyticsCollectionEnabled(true)
 

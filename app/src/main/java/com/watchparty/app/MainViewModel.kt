@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,11 +38,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext = app.applicationContext
     private val localDb = WatchPartyDb.get(appContext)
 
-    init {
-        AppSettingsStore.init(appContext)
-        refreshLocalDbSnapshots()
-    }
-
     val savedNameFlow: StateFlow<String> = AppSettingsStore.savedNameFlow
     val settingsLoadedFlow: StateFlow<Boolean> = AppSettingsStore.loadedFlow
     val themeModeFlow: StateFlow<Int> = AppSettingsStore.themeModeFlow
@@ -50,7 +47,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val readReceiptsEnabledFlow: StateFlow<Boolean> = AppSettingsStore.readReceiptsEnabledFlow
     val typingIndicatorsEnabledFlow: StateFlow<Boolean> = AppSettingsStore.typingIndicatorsEnabledFlow
     val inviteRingtoneEnabledFlow: StateFlow<Boolean> = AppSettingsStore.inviteRingtoneEnabledFlow
+    val appLanguageFlow: StateFlow<String> = AppSettingsStore.appLanguageFlow
+    val fcmStatusFlow: StateFlow<String> = com.watchparty.app.core.push.FcmTokenManager.statusFlow
+    val groupRooms: StateFlow<List<com.watchparty.app.core.db.GroupRoomRecord>> =
+        com.watchparty.app.core.sync.GroupRoomManager.groupsFlow
+    val groupCloudStatusFlow: StateFlow<String> = com.watchparty.app.core.sync.GroupRoomManager.cloudStatusFlow
     val dbRevisionFlow: StateFlow<Long> = WatchPartyDb.revisionFlow
+
+    private val _outboxPendingCount = MutableStateFlow(0)
+    val outboxPendingCount: StateFlow<Int> = _outboxPendingCount.asStateFlow()
 
     private val _peerTypingName = MutableStateFlow("")
     val peerTypingName: StateFlow<String> = _peerTypingName.asStateFlow()
@@ -152,6 +157,55 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val msgSeen = HashSet<String>()
 
+    init {
+        AppSettingsStore.init(appContext)
+        refreshLocalDbSnapshots()
+        viewModelScope.launch {
+            googleAccount.collect { acc ->
+                if (acc.signedIn && acc.email.isNotBlank()) {
+                    com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appContext)
+                    com.watchparty.app.core.sync.GroupRoomManager.startListening(appContext, acc.email)
+                    com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appContext)
+                } else {
+                    com.watchparty.app.core.sync.GroupRoomManager.stopListening()
+                }
+            }
+        }
+        viewModelScope.launch {
+            dbRevisionFlow.drop(1).collectLatest {
+                delay(250L)
+                refreshLocalDbSnapshots()
+            }
+        }
+    }
+
+    private suspend fun downloadMissingVoiceNotes(
+        roomCode: String,
+        roomTitle: String,
+        friendEmail: String,
+        msgs: List<ChatMsg>,
+    ) {
+        for (m in msgs) {
+            val remoteUrl = m.voiceRemoteUrl
+            val localMissing = m.voiceLocalPath.isNullOrBlank() || !java.io.File(m.voiceLocalPath).exists()
+            if (!remoteUrl.isNullOrBlank() && localMissing) {
+                val downloaded = com.watchparty.app.core.voice.VoiceNoteCloudSync
+                    .downloadVoiceNoteIfNeeded(appContext, m.id, remoteUrl)
+                if (downloaded != null) {
+                    val patched = m.copy(voiceLocalPath = downloaded)
+                    localDb.upsertMessages(roomCode, listOf(patched), roomTitle, friendEmail)
+                    withContext(Dispatchers.Main) {
+                        if (_activeRoom.value?.code == roomCode) {
+                            _messages.update { list ->
+                                list.map { if (it.id == m.id) it.copy(voiceLocalPath = downloaded) else it }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun addMessage(msg: ChatMsg) {
         addMessages(listOf(msg))
     }
@@ -184,6 +238,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch(Dispatchers.IO) {
                 localDb.upsertMessages(room.code, toPersist, room.title, friendEmail)
                 refreshLocalDbSnapshots()
+                downloadMissingVoiceNotes(room.code, room.title, friendEmail, toPersist)
             }
         }
     }
@@ -193,9 +248,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val meta = localDb.loadAllRoomMeta()
             val logs = localDb.loadCallLogs(100)
             val starred = localDb.loadStarredMessages(limit = 100)
+            val pendingOutbox = localDb.countPendingOutbox()
             _roomMetaMap.value = meta
             _callLogs.value = logs
             _starredMessages.value = starred
+            _outboxPendingCount.value = pendingOutbox
+
+            // Keep live message ticks in sync after background OutboxSyncWorker finishes.
+            val active = _activeRoom.value
+            val currentMsgs = _messages.value
+            if (active != null && currentMsgs.any { it.status == MessageStatus.SENDING }) {
+                val dbStatusById = localDb.loadMessages(active.code, 200)
+                    .associate { it.id to it.status }
+                if (dbStatusById.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        if (_activeRoom.value?.code == active.code) {
+                            synchronized(msgSeen) {
+                                _messages.update { list ->
+                                    list.map { m ->
+                                        val dbStatus = dbStatusById[m.id]
+                                        if (m.status == MessageStatus.SENDING && dbStatus != null &&
+                                            (dbStatus == MessageStatus.FAILED || statusRank(dbStatus) > statusRank(m.status))
+                                        ) {
+                                            m.copy(status = dbStatus)
+                                        } else {
+                                            m
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -448,6 +533,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             localDb.setRoomUnreadCount(cleanCode, 0)
             refreshLocalDbSnapshots()
+            if (cached.isNotEmpty()) {
+                val friendEmail = savedFriends.value.firstOrNull { it.roomCode == cleanCode }?.friendEmail.orEmpty()
+                downloadMissingVoiceNotes(cleanCode, title.ifBlank { "Watch Party" }, friendEmail, cached)
+            }
         }
         _peers.value = emptyList()
         _currentVideoId.value = ""
@@ -807,6 +896,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         addSystemMessage("Room invite sent to ${friend.friendLabel.ifBlank { "Friend" }}")
     }
 
+    /** Opens an existing friend, group, or self room from a chat notification tap without ringing back. */
+    fun openRoomByCodeIfKnown(roomCode: String): Boolean {
+        val acc = googleAccount.value
+        if (!acc.signedIn || acc.email.isBlank()) return false
+        val code = roomCode.trim().uppercase()
+        if (code.length != 12) return false
+        val effectiveName = savedName.trim().ifBlank { acc.displayName.ifBlank { "Guest" } }
+        if (code == acc.selfRoomCode.uppercase()) {
+            joinRoom(code = code, name = effectiveName, memberEmails = listOf(acc.email), title = "Watch Party")
+            _openChatNonce.value = _openChatNonce.value + 1
+            return true
+        }
+        val group = groupRooms.value.firstOrNull { it.roomCode.equals(code, ignoreCase = true) }
+        if (group != null) {
+            val members = (group.memberEmails + acc.email.trim().lowercase()).distinct().sorted()
+            joinRoom(code = group.roomCode, name = effectiveName, memberEmails = members, title = group.title.ifBlank { "Group Party" })
+            _openChatNonce.value = _openChatNonce.value + 1
+            return true
+        }
+        val friend = savedFriends.value.firstOrNull { it.roomCode.equals(code, ignoreCase = true) }
+        if (friend != null) {
+            val members = listOf(acc.email.trim().lowercase(), friend.friendEmail.trim().lowercase()).distinct().sorted()
+            joinRoom(code = friend.roomCode, name = effectiveName, memberEmails = members, title = friend.friendLabel.ifBlank { "Watch Party" })
+            _openChatNonce.value = _openChatNonce.value + 1
+            return true
+        }
+        return false
+    }
+
     /** Accepts an incoming room invite (from Android notification or in-app banner), opens chat directly, and posts status to room chat. */
     fun acceptIncomingInvite(invite: IncomingRoomInvite, name: String = savedName) {
         val acc = googleAccount.value
@@ -814,17 +932,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val effectiveName = name.trim()
             .ifBlank { savedName.trim() }
             .ifBlank { acc.displayName.ifBlank { acc.email.substringBefore("@").ifBlank { "Guest" } } }
+        val matchedGroup = groupRooms.value.firstOrNull { it.roomCode.equals(invite.roomCode, ignoreCase = true) }
         val friendEmail = invite.fromEmail.trim().lowercase().ifBlank {
             savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendEmail.orEmpty()
         }
-        val members = if (friendEmail.isNotBlank() && friendEmail != acc.email) {
-            listOf(acc.email, friendEmail).sorted()
-        } else {
-            listOf(acc.email)
+        val members = when {
+            matchedGroup != null -> (matchedGroup.memberEmails + acc.email.trim().lowercase() + friendEmail)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+                .take(12)
+            friendEmail.isNotBlank() && friendEmail != acc.email -> listOf(acc.email, friendEmail).sorted()
+            else -> listOf(acc.email)
         }
-        val title = invite.fromName.trim().ifBlank {
-            savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendLabel ?: "Watch Party"
-        }
+        val title = matchedGroup?.title?.ifBlank { null }
+            ?: invite.fromName.trim().ifBlank {
+                savedFriends.value.firstOrNull { it.roomCode == invite.roomCode }?.friendLabel ?: "Watch Party"
+            }
 
         joinRoom(
             code = invite.roomCode,
@@ -833,14 +957,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             title = title,
         )
         _openChatNonce.value = _openChatNonce.value + 1
-        recordCallStart(invite.roomCode, title, friendEmail, CallDirection.INCOMING, "INVITE")
-        googleSync.respondToRoomInvite(
-            roomCode = invite.roomCode,
-            friendEmail = friendEmail,
-            inviteId = invite.inviteId,
-            myName = effectiveName,
-            accepted = true,
+        recordCallStart(
+            invite.roomCode,
+            title,
+            if (matchedGroup != null) "" else friendEmail,
+            CallDirection.INCOMING,
+            if (matchedGroup != null) "GROUP" else "INVITE",
         )
+        if (matchedGroup == null) {
+            googleSync.respondToRoomInvite(
+                roomCode = invite.roomCode,
+                friendEmail = friendEmail,
+                inviteId = invite.inviteId,
+                myName = effectiveName,
+                accepted = true,
+            )
+        }
     }
 
     /** Declines an incoming room invite, dismisses alerts, and notifies the inviter inside room chat. */
@@ -1080,6 +1212,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setReadReceiptsEnabled(enabled: Boolean) = AppSettingsStore.setReadReceiptsEnabled(appContext, enabled)
     fun setTypingIndicatorsEnabled(enabled: Boolean) = AppSettingsStore.setTypingIndicatorsEnabled(appContext, enabled)
     fun setInviteRingtoneEnabled(enabled: Boolean) = AppSettingsStore.setInviteRingtoneEnabled(appContext, enabled)
+    fun setAppLanguage(tag: String) {
+        AppSettingsStore.setAppLanguage(appContext, tag)
+        com.watchparty.app.core.i18n.LocaleHelper.applyAppLocale(appContext, tag)
+    }
+
+    fun flushOfflineQueue() {
+        com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appContext)
+        refreshLocalDbSnapshots()
+    }
+
+    fun createGroupRoom(
+        title: String,
+        friendEmails: List<String>,
+        onDone: (String?) -> Unit,
+    ) {
+        val acc = googleAccount.value
+        if (!acc.signedIn || acc.email.isBlank()) {
+            onDone("Sign in with Google first")
+            return
+        }
+        val effectiveName = savedName.trim().ifBlank { acc.displayName.ifBlank { "Host" } }
+        com.watchparty.app.core.sync.GroupRoomManager.createGroup(
+            context = appContext,
+            title = title,
+            myEmail = acc.email,
+            myName = effectiveName,
+            friendEmails = friendEmails,
+        ) { _, note ->
+            viewModelScope.launch(Dispatchers.Main) {
+                onDone(note)
+            }
+        }
+    }
+
+    fun joinGroupRoom(group: com.watchparty.app.core.db.GroupRoomRecord, name: String) {
+        val acc = googleAccount.value
+        if (!acc.signedIn || acc.email.isBlank()) return
+        val effectiveName = name.trim().ifBlank { savedName.trim() }.ifBlank { acc.displayName.ifBlank { "Guest" } }
+        val members = (group.memberEmails + acc.email.trim().lowercase()).distinct().sorted()
+        joinRoom(
+            code = group.roomCode,
+            name = effectiveName,
+            memberEmails = members,
+            title = group.title.ifBlank { "Group Party" },
+        )
+        _openChatNonce.value = _openChatNonce.value + 1
+        com.watchparty.app.core.sync.GroupRoomManager.ringGroup(appContext, group.roomCode, acc.email, effectiveName)
+        recordCallStart(group.roomCode, group.title.ifBlank { "Group Party" }, "", CallDirection.OUTGOING, "GROUP")
+        addSystemMessage("Group invite sent to ${group.title} (${members.size} members)")
+    }
+
+    fun deleteGroupRoom(roomCode: String) {
+        com.watchparty.app.core.sync.GroupRoomManager.deleteGroupLocal(appContext, roomCode)
+    }
 
     fun sendReaction(emoji: String) {
         if (emoji.isNotBlank()) client?.sendReaction(emoji)

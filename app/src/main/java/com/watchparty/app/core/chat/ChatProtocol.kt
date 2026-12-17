@@ -38,12 +38,13 @@ sealed interface ChatControlEvent {
 data class ParsedVoiceNote(
     val durationSec: Int,
     val label: String,
+    val remoteUrl: String? = null,
 )
 
 /**
  * Zero-schema-change wire protocol encoded inside the existing Firestore `messages.text` field
  * (strictly <= 500 chars) so read receipts, reactions, edits, deletes, typing indicators,
- * and voice-note announcements work immediately against existing deployed `firestore.rules`.
+ * and cloud-synced voice notes work cleanly against existing Firestore message documents.
  */
 object ChatProtocol {
     private const val PREFIX = "<<wp:"
@@ -75,10 +76,25 @@ object ChatProtocol {
     fun encodeTyping(isTyping: Boolean): String =
         "${PREFIX}typing:${if (isTyping) "1" else "0"}$SUFFIX"
 
-    fun encodeVoiceNote(durationSec: Int, label: String = "Voice note"): String {
+    fun encodeVoiceNote(
+        durationSec: Int,
+        label: String = "Voice note",
+        remoteUrl: String? = null,
+    ): String {
         val sec = durationSec.coerceIn(1, 3600)
-        val safeLabel = label.replace(SUFFIX, "").replace(":", " ").trim().take(60).ifBlank { "Voice note" }
-        return "${PREFIX}vn:$sec:$safeLabel$SUFFIX".take(MAX_WIRE_LEN)
+        val safeLabel = label
+            .replace(SUFFIX, "")
+            .replace(":", " ")
+            .replace("|", " ")
+            .trim()
+            .take(48)
+            .ifBlank { "Voice note" }
+        val cleanUrl = remoteUrl?.trim()?.takeIf { it.startsWith("https://") && !it.contains(SUFFIX) && !it.contains("|") }
+        return if (cleanUrl != null && ("${PREFIX}vn:$sec:$safeLabel|$cleanUrl$SUFFIX").length <= MAX_WIRE_LEN) {
+            "${PREFIX}vn:$sec:$safeLabel|$cleanUrl$SUFFIX"
+        } else {
+            "${PREFIX}vn:$sec:$safeLabel$SUFFIX".take(MAX_WIRE_LEN)
+        }
     }
 
     fun isControlMessage(raw: String): Boolean =
@@ -127,8 +143,15 @@ object ChatProtocol {
         val inner = raw.substring("${PREFIX}vn:".length, raw.length - SUFFIX.length)
         val sep = inner.indexOf(':')
         val sec = (if (sep > 0) inner.substring(0, sep) else inner).trim().toIntOrNull() ?: return null
-        val label = if (sep > 0) inner.substring(sep + 1).trim().ifBlank { "Voice note" } else "Voice note"
-        return ParsedVoiceNote(durationSec = sec.coerceIn(1, 3600), label = label)
+        val rest = if (sep > 0) inner.substring(sep + 1).trim() else ""
+        val pipe = rest.indexOf('|')
+        val label = (if (pipe >= 0) rest.substring(0, pipe) else rest).trim().ifBlank { "Voice note" }
+        val remoteUrl = if (pipe >= 0) {
+            rest.substring(pipe + 1).trim().takeIf { it.startsWith("https://") }
+        } else {
+            null
+        }
+        return ParsedVoiceNote(durationSec = sec.coerceIn(1, 3600), label = label, remoteUrl = remoteUrl)
     }
 
     fun humanPreview(raw: String, deleted: Boolean = false): String {

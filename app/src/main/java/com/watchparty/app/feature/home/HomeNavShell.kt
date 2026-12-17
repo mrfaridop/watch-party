@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -94,8 +95,11 @@ import com.watchparty.app.WaTextField
 import com.watchparty.app.core.chat.ChatProtocol
 import com.watchparty.app.core.db.CallDirection
 import com.watchparty.app.core.db.CallLogRecord
+import com.watchparty.app.core.db.GroupRoomRecord
 import com.watchparty.app.core.db.RoomMetaRecord
 import com.watchparty.app.core.db.StarredMessageRecord
+import com.watchparty.app.core.i18n.LocaleHelper
+import com.watchparty.app.R
 import com.watchparty.app.feature.chat.MessageTickIcon
 import com.watchparty.app.feature.chat.WallpaperPickerRow
 import com.watchparty.app.feature.chat.formatMessageFullTime
@@ -256,7 +260,12 @@ fun WpBottomNavBar(
                     }
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        text = tab.label,
+                        text = when (tab) {
+                            HomeTab.CHATS -> stringResource(R.string.nav_chats)
+                            HomeTab.WATCH -> stringResource(R.string.nav_watch)
+                            HomeTab.CALLS -> stringResource(R.string.nav_calls)
+                            HomeTab.SETTINGS -> stringResource(R.string.nav_settings)
+                        },
                         color = if (active) wp.ink else wp.muted,
                         fontSize = 11.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
@@ -272,10 +281,14 @@ fun WpBottomNavBar(
 fun HomeChatsTab(
     account: GoogleAccountState,
     friends: List<SavedFriendPair>,
+    groups: List<GroupRoomRecord> = emptyList(),
     roomMetaMap: Map<String, RoomMetaRecord>,
     starredCount: Int,
     nowMs: Long,
     onJoinFriend: (SavedFriendPair) -> Unit,
+    onJoinGroup: (GroupRoomRecord) -> Unit = {},
+    onCreateGroup: (title: String, emails: List<String>, onDone: (String?) -> Unit) -> Unit = { _, _, cb -> cb(null) },
+    onDeleteGroup: (roomCode: String) -> Unit = {},
     onRemoveFriend: (String) -> Unit,
     onTogglePinRoom: (roomCode: String, pinned: Boolean, title: String, email: String) -> Unit,
     onToggleMuteRoom: (roomCode: String, muted: Boolean, title: String, email: String) -> Unit,
@@ -289,9 +302,27 @@ fun HomeChatsTab(
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
     var managingFriend by remember { mutableStateOf<SavedFriendPair?>(null) }
 
     val filters = listOf("All", "Online", "Unread", "Pinned")
+    val filteredGroups = remember(groups, roomMetaMap, searchQuery, selectedFilter) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        groups.filter { g ->
+            val meta = roomMetaMap[g.roomCode]
+            val matchesQuery = q.isBlank() ||
+                g.title.lowercase(Locale.US).contains(q) ||
+                g.memberEmails.any { it.lowercase(Locale.US).contains(q) } ||
+                meta?.lastMessagePreview?.lowercase(Locale.US)?.contains(q) == true
+            val matchesFilter = when (selectedFilter) {
+                "Unread" -> (meta?.unreadCount ?: 0) > 0
+                "Pinned" -> meta?.pinned == true
+                "Online" -> false
+                else -> true
+            }
+            matchesQuery && matchesFilter
+        }
+    }
     val filteredFriends = remember(friends, roomMetaMap, searchQuery, selectedFilter, nowMs) {
         val q = searchQuery.trim().lowercase(Locale.US)
         friends.filter { f ->
@@ -367,6 +398,26 @@ fun HomeChatsTab(
                             )
                         }
                     }
+                    if (friends.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(wp.accentSoft)
+                                .border(1.dp, wp.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                .clickable { showCreateGroupDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = wp.accent, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = stringResource(R.string.action_create_group),
+                                color = wp.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     if (starredCount > 0) {
                         Row(
                             modifier = Modifier
@@ -391,15 +442,75 @@ fun HomeChatsTab(
                 }
             }
 
+            if (filteredGroups.isNotEmpty()) {
+                item(key = "groups-header") {
+                    Spacer(Modifier.height(4.dp))
+                    SectionLabel(stringResource(R.string.label_groups), dark = wp.isDark, modifier = Modifier.padding(horizontal = 4.dp))
+                }
+                items(filteredGroups, key = { "grp-${it.roomCode}" }) { group ->
+                    val gInitials = group.title.trim().split(" ").filter { it.isNotBlank() }.take(2)
+                        .joinToString("") { it.first().uppercase() }.ifBlank { "GP" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .hyperClickable(pressedScale = 0.985f) { onJoinGroup(group) }
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(wp.card)
+                            .border(1.dp, wp.accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(HyperSquircleShape)
+                                .background(Brush.linearGradient(listOf(Color(0xFF3E4EB8), Color(0xFF202A6A)))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(gInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = group.title,
+                                color = wp.ink,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${group.memberEmails.size} members · Tap to start group room",
+                                color = wp.muted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "Remove group",
+                            tint = wp.muted.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .clickable { onDeleteGroup(group.roomCode) }
+                                .padding(6.dp),
+                        )
+                    }
+                }
+            }
+
             items(filteredFriends, key = { it.id }) { friend ->
                 val meta = roomMetaMap[friend.roomCode]
                 val delta = nowMs - friend.friendActiveAtMs
                 val isLive = friend.friendActiveAtMs > 0L && delta in -30_000L until 90_000L
                 val initials = friend.friendLabel.trim().split(" ").filter { it.isNotBlank() }.take(2)
                     .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
+                val lastPreview = meta?.lastMessagePreview.orEmpty()
                 val preview = when {
                     isLive -> "In Watch Party room now · Tap to join"
-                    !meta?.lastMessagePreview.isNullOrBlank() -> meta!!.lastMessagePreview
+                    lastPreview.isNotBlank() -> lastPreview
                     else -> friend.friendEmail
                 }
                 Row(
@@ -478,17 +589,18 @@ fun HomeChatsTab(
                                 Spacer(Modifier.width(4.dp))
                                 Text("PIN", color = wp.muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                             }
-                            if ((meta?.unreadCount ?: 0) > 0) {
+                            val unread = meta?.unreadCount ?: 0
+                            if (unread > 0) {
                                 Spacer(Modifier.width(6.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(width = if (meta!!.unreadCount > 9) 24.dp else 20.dp, height = 20.dp)
+                                        .size(width = if (unread > 9) 24.dp else 20.dp, height = 20.dp)
                                         .clip(CircleShape)
                                         .background(Wa.Green),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = if (meta.unreadCount > 99) "99+" else meta.unreadCount.toString(),
+                                        text = if (unread > 99) "99+" else unread.toString(),
                                         color = Color(0xFF042217),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
@@ -507,7 +619,7 @@ fun HomeChatsTab(
                 }
             }
 
-            if (filteredFriends.isEmpty()) {
+            if (filteredFriends.isEmpty() && filteredGroups.isEmpty()) {
                 item(key = "empty") {
                     SectionCard(dark = wp.isDark, padding = 20.dp) {
                         Text(
@@ -576,6 +688,85 @@ fun HomeChatsTab(
         ) {
             Icon(Icons.Filled.Add, contentDescription = "Add friend", tint = Color.White, modifier = Modifier.size(26.dp))
         }
+    }
+
+    if (showCreateGroupDialog) {
+        var groupName by remember { mutableStateOf("") }
+        var selectedEmails by remember { mutableStateOf(setOf<String>()) }
+        var creating by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!creating) showCreateGroupDialog = false },
+            containerColor = wp.header,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
+            title = { Text("Create Group Watch Party") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WaTextField(
+                        value = groupName,
+                        onValueChange = { groupName = it.take(48) },
+                        placeholder = "Group name (e.g. Movie Night)",
+                        dark = wp.isDark,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                    )
+                    Text("Pick friends (up to 11):", color = wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(friends, key = { "sel-${it.id}" }) { f ->
+                            val picked = f.friendEmail in selectedEmails
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (picked) wp.navIndicator else wp.field)
+                                    .border(1.dp, if (picked) wp.accent else wp.line, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        selectedEmails = if (picked) {
+                                            selectedEmails - f.friendEmail
+                                        } else if (selectedEmails.size < 11) {
+                                            selectedEmails + f.friendEmail
+                                        } else {
+                                            selectedEmails
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(f.friendLabel, color = wp.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(f.friendEmail, color = wp.muted, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(if (picked) "Added" else "Pick", color = if (picked) wp.accent else wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !creating && selectedEmails.isNotEmpty(),
+                    onClick = {
+                        creating = true
+                        onCreateGroup(groupName, selectedEmails.toList()) { note ->
+                            creating = false
+                            showCreateGroupDialog = false
+                            Toast.makeText(
+                                context,
+                                note ?: "Group created!",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                ) {
+                    Text(if (creating) "Creating…" else "Create", color = wp.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGroupDialog = false }) {
+                    Text("Cancel", color = wp.muted)
+                }
+            },
+        )
     }
 
     if (showAddDialog) {
@@ -944,6 +1135,9 @@ fun HomeSettingsTab(
     readReceiptsEnabled: Boolean,
     typingIndicatorsEnabled: Boolean,
     inviteRingtoneEnabled: Boolean,
+    appLanguage: String = "",
+    fcmStatus: String = "Initializing",
+    outboxPendingCount: Int = 0,
     starredCount: Int,
     keepAliveStatus: KeepAliveStatus,
     isAdmin: Boolean,
@@ -951,12 +1145,14 @@ fun HomeSettingsTab(
     onEditName: (String) -> Unit,
     onSignOut: () -> Unit,
     onSelectThemeMode: (Int) -> Unit,
+    onSelectLanguage: (String) -> Unit = {},
     onSelectWallpaper: (Int) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onSelectLockTimeout: (Int) -> Unit,
     onToggleReadReceipts: (Boolean) -> Unit,
     onToggleTypingIndicators: (Boolean) -> Unit,
     onToggleInviteRingtone: (Boolean) -> Unit,
+    onFlushOutbox: () -> Unit = {},
     onOpenStarred: () -> Unit,
     onEnableBatteryUnrestricted: () -> Unit,
     onEnableNotifications: () -> Unit,
@@ -1043,6 +1239,36 @@ fun HomeSettingsTab(
                     ) {
                         Text(
                             text = ThemeMode.label(mode),
+                            color = if (sel) wp.accent else wp.muted,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(stringResource(R.string.label_language), color = wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(wp.field)
+                    .padding(4.dp),
+            ) {
+                listOf(LocaleHelper.SYSTEM, LocaleHelper.ENGLISH, LocaleHelper.HINDI).forEach { tag ->
+                    val sel = LocaleHelper.normalize(appLanguage) == tag
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (sel) wp.navIndicator else Color.Transparent)
+                            .clickable { onSelectLanguage(tag) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = LocaleHelper.label(tag),
                             color = if (sel) wp.accent else wp.muted,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1154,6 +1380,18 @@ fun HomeSettingsTab(
                 badge = "Open",
                 good = true,
                 onClick = onOpenAutostart,
+            )
+            SettingLinkRow(
+                title = stringResource(R.string.label_push_sync),
+                badge = fcmStatus,
+                good = fcmStatus == "Synced",
+                onClick = {},
+            )
+            SettingLinkRow(
+                title = stringResource(R.string.label_offline_queue),
+                badge = if (outboxPendingCount > 0) "$outboxPendingCount pending" else "Clear",
+                good = outboxPendingCount == 0,
+                onClick = onFlushOutbox,
             )
         }
 

@@ -12,8 +12,6 @@ import androidx.credentials.exceptions.GetCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -22,6 +20,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
+import com.watchparty.app.core.push.WatchPartyFirebase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -136,30 +135,9 @@ class GoogleSyncManager(private val appContext: Context) {
             if (cleanCode.length != 12) return
             try {
                 AppSettingsStore.init(appCtx)
-                val projectId = appCtx.getString(R.string.wp_firebase_project_id).trim()
-                val appId = appCtx.getString(R.string.wp_firebase_app_id).trim()
-                val apiKey = appCtx.getString(R.string.wp_firebase_api_key).trim()
-                val dbId = appCtx.getString(R.string.wp_firebase_db_id).trim()
-                val storageBucket = appCtx.getString(R.string.wp_firebase_storage_bucket).trim()
-                val senderId = appCtx.getString(R.string.wp_firebase_sender_id).trim()
-                if (projectId.isBlank() || appId.isBlank() || apiKey.isBlank()) return
-
-                val firebaseApp = FirebaseApp.getApps(appCtx).firstOrNull() ?: run {
-                    val builder = FirebaseOptions.Builder()
-                        .setProjectId(projectId)
-                        .setApplicationId(appId)
-                        .setApiKey(apiKey)
-                    if (storageBucket.isNotBlank()) builder.setStorageBucket(storageBucket)
-                    if (senderId.isNotBlank()) builder.setGcmSenderId(senderId)
-                    FirebaseApp.initializeApp(appCtx, builder.build())
-                }
-                val firebaseAuth = FirebaseAuth.getInstance(firebaseApp)
+                val firebaseAuth = WatchPartyFirebase.auth(appCtx) ?: return
                 val user = firebaseAuth.currentUser ?: return
-                val firestore = if (dbId.isNotBlank()) {
-                    FirebaseFirestore.getInstance(firebaseApp, dbId)
-                } else {
-                    FirebaseFirestore.getInstance(firebaseApp)
-                }
+                val firestore = WatchPartyFirebase.firestore(appCtx) ?: return
 
                 val myEmail = user.email?.trim()?.lowercase().orEmpty()
                 if (myEmail.isBlank()) return
@@ -367,12 +345,6 @@ class GoogleSyncManager(private val appContext: Context) {
     }
 
     private fun initFirebase() {
-        val projectId = resStr(R.string.wp_firebase_project_id)
-        val appId = resStr(R.string.wp_firebase_app_id)
-        val apiKey = resStr(R.string.wp_firebase_api_key)
-        val dbId = resStr(R.string.wp_firebase_db_id)
-        val storageBucket = resStr(R.string.wp_firebase_storage_bucket)
-        val senderId = resStr(R.string.wp_firebase_sender_id)
         val resWebClientId = resStr(R.string.wp_google_web_client_id)
         webClientId = if (resWebClientId.isNotBlank()) {
             resWebClientId
@@ -381,32 +353,17 @@ class GoogleSyncManager(private val appContext: Context) {
             if (defaultId != 0) resStr(defaultId) else ""
         }
 
-        val existingApp = FirebaseApp.getApps(appContext).firstOrNull()
-        if ((projectId.isBlank() || appId.isBlank() || apiKey.isBlank()) && existingApp == null) {
-            _account.value = GoogleAccountState(configured = false)
-            return
-        }
         if (webClientId.isBlank()) {
             _account.value = GoogleAccountState(configured = false)
             return
         }
 
         try {
-            val firebaseApp = existingApp ?: run {
-                val builder = FirebaseOptions.Builder()
-                    .setProjectId(projectId)
-                    .setApplicationId(appId)
-                    .setApiKey(apiKey)
-                if (storageBucket.isNotBlank()) builder.setStorageBucket(storageBucket)
-                if (senderId.isNotBlank()) builder.setGcmSenderId(senderId)
-                FirebaseApp.initializeApp(appContext, builder.build())
-            }
-
-            val firebaseAuth = FirebaseAuth.getInstance(firebaseApp)
-            val firestore = if (dbId.isNotBlank()) {
-                FirebaseFirestore.getInstance(firebaseApp, dbId)
-            } else {
-                FirebaseFirestore.getInstance(firebaseApp)
+            val firebaseAuth = WatchPartyFirebase.auth(appContext)
+            val firestore = WatchPartyFirebase.firestore(appContext)
+            if (firebaseAuth == null || firestore == null) {
+                _account.value = GoogleAccountState(configured = false)
+                return
             }
 
             auth = firebaseAuth

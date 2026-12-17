@@ -1,4 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Watch Party</string>
+    <string name="nav_chats">Chats</string>
+    <string name="nav_watch">Watch</string>
+    <string name="nav_calls">Calls</string>
+    <string name="nav_settings">Settings</string>
+    <string name="header_sub_chats">Watch Party · Sync &amp; chat</string>
+    <string name="header_sub_watch">Paste &amp; sync YouTube or Spotify</string>
+    <string name="header_sub_calls">Recent invites &amp; voice calls</string>
+    <string name="header_sub_settings">Appearance, privacy &amp; updates</string>
+    <string name="incoming_invite_title">Incoming Watch Party Invite</string>
+    <string name="incoming_group_invite_title">Incoming Group Watch Party</string>
+    <string name="action_join">Join</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_create_group">New Group</string>
+    <string name="label_language">Language</string>
+    <string name="label_push_sync">Push Notifications (FCM)</string>
+    <string name="label_offline_queue">Offline Message Queue</string>
+    <string name="label_groups">Group Watch Parties</string>
 </resources>

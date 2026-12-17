@@ -53,6 +53,7 @@ data class ChatMsg(
     val starred: Boolean = false,
     val reactions: Map<String, List<String>> = emptyMap(),
     val voiceLocalPath: String? = null,
+    val voiceRemoteUrl: String? = null,
     val voiceDurationSec: Int = 0,
     val senderUid: String = "",
 )
@@ -202,12 +203,27 @@ class RoomClient(
     private val peerLock = Any()
     private val trackedPeers = HashMap<String, TrackedPeer>()
 
+    private data class PendingChat(
+        val msgId: String,
+        val text: String,
+        val ts: Long,
+    )
+
+    private data class PendingVoiceNote(
+        val msgId: String,
+        val durationSec: Int,
+        val label: String,
+        val localPath: String,
+        val ts: Long,
+    )
+
     private val pendingLock = Any()
     private var pendingPlayback: PendingPlayback? = null
     private var pendingQueue: List<String>? = null
     private var pendingVolume: Float? = null
     private var pendingCrossfade: Pair<Int, Int>? = null
-    private val pendingChats = ArrayDeque<String>()
+    private val pendingChats = ArrayDeque<PendingChat>()
+    private val pendingVoiceNotes = ArrayDeque<PendingVoiceNote>()
 
     private fun serverNowMs(): Long =
         System.currentTimeMillis() - (serverClockOffsetMs ?: 0L)
@@ -293,7 +309,8 @@ class RoomClient(
         val queue: List<String>?
         val vol: Float?
         val cf: Pair<Int, Int>?
-        val chats: List<String>
+        val chats: List<PendingChat>
+        val voiceNotes: List<PendingVoiceNote>
         synchronized(pendingLock) {
             play = pendingPlayback
             pendingPlayback = null
@@ -305,12 +322,18 @@ class RoomClient(
             pendingCrossfade = null
             chats = pendingChats.toList()
             pendingChats.clear()
+            voiceNotes = pendingVoiceNotes.toList()
+            pendingVoiceNotes.clear()
         }
         play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action, it.queue) }
         queue?.let { sendQueue(it) }
         vol?.let { sendMusicVolume(it) }
         cf?.let { (mode, sec) -> sendCrossfade(mode, sec) }
-        chats.forEach { sendChat(it) }
+        val uid = auth.currentUser?.uid
+        if (!uid.isNullOrBlank()) {
+            chats.forEach { deliverChat(it.msgId, it.text, it.ts, uid) }
+            voiceNotes.forEach { deliverVoiceNote(it.msgId, it.durationSec, it.label, it.localPath, it.ts, uid) }
+        }
     }
 
     private suspend fun ensureRoomExists(): Boolean {
@@ -319,7 +342,7 @@ class RoomClient(
             .filter { it.isNotBlank() }
             .distinct()
             .sorted()
-            .take(2)
+            .take(12)
         if (normalizedMembers.isEmpty()) return false
 
         val initialPayload = hashMapOf<String, Any>(
@@ -769,6 +792,7 @@ class RoomClient(
                         ts = ts,
                         mine = isMine,
                         status = if (isMine) MessageStatus.DELIVERED else MessageStatus.DELIVERED,
+                        voiceRemoteUrl = vn?.remoteUrl,
                         voiceDurationSec = vn?.durationSec ?: 0,
                         senderUid = senderUid,
                     )
@@ -1115,12 +1139,6 @@ class RoomClient(
         val cleanText = text.trim().take(MAX_MSG_LEN)
         val uid = auth.currentUser?.uid
         if (cleanText.isBlank() || uid.isNullOrBlank() || !running) return
-        if (!roomReady) {
-            synchronized(pendingLock) {
-                if (pendingChats.size < 10) pendingChats.addLast(cleanText)
-            }
-            return
-        }
 
         val now = System.currentTimeMillis()
         val msgId = "m-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
@@ -1135,7 +1153,34 @@ class RoomClient(
         )
         postMain { onChat(listOf(local)) }
 
+        if (!roomReady) {
+            synchronized(pendingLock) {
+                if (pendingChats.size < 20) pendingChats.addLast(PendingChat(msgId, cleanText, now))
+            }
+            scope.launch {
+                try {
+                    val ctx = firestore.app.applicationContext
+                    com.watchparty.app.core.db.WatchPartyDb.get(ctx).enqueueOutbox(
+                        roomCode = cleanRoomCode,
+                        msgId = msgId,
+                        kind = com.watchparty.app.core.sync.OutboxSyncWorker.KIND_CHAT_TEXT,
+                        payload = cleanText,
+                        createdAtMs = now,
+                    )
+                    com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(ctx)
+                } catch (_: Throwable) {
+                }
+            }
+            return
+        }
+
+        deliverChat(msgId, cleanText, now, uid)
+    }
+
+    private fun deliverChat(msgId: String, cleanText: String, now: Long, uid: String) {
+        if (!running) return
         scope.launch {
+            val ctx = firestore.app.applicationContext
             try {
                 val payload = hashMapOf<String, Any>(
                     "id" to msgId,
@@ -1147,9 +1192,24 @@ class RoomClient(
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
                 roomRef.collection("messages").document(msgId).set(payload).await()
+                try {
+                    com.watchparty.app.core.db.WatchPartyDb.get(ctx).deleteOutboxItemByMsgId(cleanRoomCode, msgId)
+                } catch (_: Throwable) {
+                }
                 postMain { onMessageAcked(msgId, MessageStatus.DELIVERED) }
             } catch (t: Throwable) {
-                postMain { onMessageAcked(msgId, MessageStatus.FAILED) }
+                try {
+                    com.watchparty.app.core.db.WatchPartyDb.get(ctx).enqueueOutbox(
+                        roomCode = cleanRoomCode,
+                        msgId = msgId,
+                        kind = com.watchparty.app.core.sync.OutboxSyncWorker.KIND_CHAT_TEXT,
+                        payload = cleanText,
+                        createdAtMs = now,
+                    )
+                    com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(ctx)
+                } catch (_: Throwable) {
+                }
+                postMain { onMessageAcked(msgId, MessageStatus.SENDING) }
                 logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/messages/$msgId")
             }
         }
@@ -1157,38 +1217,105 @@ class RoomClient(
 
     fun sendVoiceNote(durationSec: Int, label: String, localPath: String) {
         val uid = auth.currentUser?.uid
-        if (uid.isNullOrBlank() || !running || !roomReady) return
-        val wireText = ChatProtocol.encodeVoiceNote(durationSec, label)
+        if (uid.isNullOrBlank() || !running) return
+        val safeSec = durationSec.coerceIn(1, 3600)
+        val initialWireText = ChatProtocol.encodeVoiceNote(safeSec, label)
         val now = System.currentTimeMillis()
         val msgId = "v-${now}-${UUID.randomUUID().toString().replace("-", "").take(8)}"
         val local = ChatMsg(
             id = msgId,
             name = safeDisplayName,
-            text = wireText,
+            text = initialWireText,
             ts = now,
             mine = true,
             status = MessageStatus.SENDING,
             voiceLocalPath = localPath,
-            voiceDurationSec = durationSec.coerceIn(1, 3600),
+            voiceDurationSec = safeSec,
             senderUid = uid,
         )
         postMain { onChat(listOf(local)) }
 
+        if (!roomReady) {
+            synchronized(pendingLock) {
+                if (pendingVoiceNotes.size < 10) {
+                    pendingVoiceNotes.addLast(PendingVoiceNote(msgId, safeSec, label, localPath, now))
+                }
+            }
+            scope.launch {
+                try {
+                    val ctx = firestore.app.applicationContext
+                    com.watchparty.app.core.db.WatchPartyDb.get(ctx).enqueueOutbox(
+                        roomCode = cleanRoomCode,
+                        msgId = msgId,
+                        kind = com.watchparty.app.core.sync.OutboxSyncWorker.KIND_VOICE_NOTE,
+                        payload = initialWireText,
+                        localFilePath = localPath,
+                        durationSec = safeSec,
+                        createdAtMs = now,
+                    )
+                    com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(ctx)
+                } catch (_: Throwable) {
+                }
+            }
+            return
+        }
+
+        deliverVoiceNote(msgId, safeSec, label, localPath, now, uid)
+    }
+
+    private fun deliverVoiceNote(
+        msgId: String,
+        safeSec: Int,
+        label: String,
+        localPath: String,
+        now: Long,
+        uid: String,
+    ) {
+        if (!running) return
+        val initialWireText = ChatProtocol.encodeVoiceNote(safeSec, label)
         scope.launch {
+            val ctx = firestore.app.applicationContext
             try {
+                val remoteUrl = com.watchparty.app.core.voice.VoiceNoteCloudSync
+                    .uploadVoiceNote(ctx, cleanRoomCode, msgId, localPath)
+                if (remoteUrl != null) {
+                    try {
+                        com.watchparty.app.core.db.WatchPartyDb.get(ctx)
+                            .setMessageRemoteVoiceUrl(cleanRoomCode, msgId, remoteUrl)
+                    } catch (_: Throwable) {
+                    }
+                }
+                val finalWireText = ChatProtocol.encodeVoiceNote(safeSec, label, remoteUrl)
                 val payload = hashMapOf<String, Any>(
                     "id" to msgId,
                     "senderUid" to uid,
                     "senderClientId" to clientId,
                     "name" to safeDisplayName,
-                    "text" to wireText,
+                    "text" to finalWireText,
                     "ts" to now,
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
                 roomRef.collection("messages").document(msgId).set(payload).await()
+                try {
+                    com.watchparty.app.core.db.WatchPartyDb.get(ctx).deleteOutboxItemByMsgId(cleanRoomCode, msgId)
+                } catch (_: Throwable) {
+                }
                 postMain { onMessageAcked(msgId, MessageStatus.DELIVERED) }
             } catch (t: Throwable) {
-                postMain { onMessageAcked(msgId, MessageStatus.FAILED) }
+                try {
+                    com.watchparty.app.core.db.WatchPartyDb.get(ctx).enqueueOutbox(
+                        roomCode = cleanRoomCode,
+                        msgId = msgId,
+                        kind = com.watchparty.app.core.sync.OutboxSyncWorker.KIND_VOICE_NOTE,
+                        payload = initialWireText,
+                        localFilePath = localPath,
+                        durationSec = safeSec,
+                        createdAtMs = now,
+                    )
+                    com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(ctx)
+                } catch (_: Throwable) {
+                }
+                postMain { onMessageAcked(msgId, MessageStatus.SENDING) }
                 logFirestoreError(t, FirestoreOperationType.CREATE, "rooms/$cleanRoomCode/messages/$msgId")
             }
         }

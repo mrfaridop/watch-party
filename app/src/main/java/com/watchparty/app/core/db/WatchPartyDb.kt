@@ -59,6 +59,26 @@ data class CallLogRecord(
     val kind: String,
 )
 
+data class OutboxRecord(
+    val id: Long,
+    val roomCode: String,
+    val msgId: String,
+    val kind: String,
+    val payload: String,
+    val localFilePath: String?,
+    val durationSec: Int,
+    val attempts: Int,
+    val createdAtMs: Long,
+)
+
+data class GroupRoomRecord(
+    val roomCode: String,
+    val title: String,
+    val memberEmails: List<String>,
+    val createdByEmail: String,
+    val lastActiveMs: Long,
+)
+
 /**
  * Offline-first SQLite WAL store for Watch Party chat history, delivery/read status,
  * reactions, starred messages, room metadata (unread, pin, mute, wallpaper), and call logs.
@@ -69,7 +89,7 @@ class WatchPartyDb private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "watchparty_local.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         @Volatile
         private var instance: WatchPartyDb? = null
@@ -147,6 +167,7 @@ class WatchPartyDb private constructor(context: Context) :
                 starred INTEGER NOT NULL DEFAULT 0,
                 reactions_json TEXT NOT NULL DEFAULT '',
                 voice_local_path TEXT,
+                voice_remote_url TEXT,
                 voice_duration_sec INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (room_code, msg_id)
             )
@@ -188,9 +209,45 @@ class WatchPartyDb private constructor(context: Context) :
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_call_logs_ts ON call_logs(started_at_ms DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pending_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_code TEXT NOT NULL,
+                msg_id TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '',
+                local_file_path TEXT,
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL,
+                last_error TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_created ON pending_outbox(created_at_ms ASC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS group_rooms (
+                room_code TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                member_emails_json TEXT NOT NULL,
+                created_by_email TEXT NOT NULL DEFAULT '',
+                last_active_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE messages ADD COLUMN voice_remote_url TEXT")
+            } catch (_: Throwable) {
+            }
+        }
         onCreate(db)
     }
 
@@ -218,6 +275,7 @@ class WatchPartyDb private constructor(context: Context) :
                 }
                 val finalReactions = if (msg.reactions.isNotEmpty()) msg.reactions else (existing?.reactions ?: emptyMap())
                 val finalVoicePath = msg.voiceLocalPath ?: existing?.voiceLocalPath
+                val finalVoiceUrl = msg.voiceRemoteUrl ?: existing?.voiceRemoteUrl
                 val finalVoiceSec = if (msg.voiceDurationSec > 0) msg.voiceDurationSec else (existing?.voiceDurationSec ?: 0)
                 val finalUid = msg.senderUid.ifBlank { existing?.senderUid.orEmpty() }
 
@@ -235,6 +293,7 @@ class WatchPartyDb private constructor(context: Context) :
                     put("starred", if (finalStarred) 1 else 0)
                     put("reactions_json", encodeReactions(finalReactions))
                     if (finalVoicePath != null) put("voice_local_path", finalVoicePath) else putNull("voice_local_path")
+                    if (finalVoiceUrl != null) put("voice_remote_url", finalVoiceUrl) else putNull("voice_remote_url")
                     put("voice_duration_sec", finalVoiceSec)
                 }
                 db.insertWithOnConflict("messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -261,6 +320,7 @@ class WatchPartyDb private constructor(context: Context) :
         val starred: Boolean,
         val reactions: Map<String, List<String>>,
         val voiceLocalPath: String?,
+        val voiceRemoteUrl: String?,
         val voiceDurationSec: Int,
         val senderUid: String,
     )
@@ -275,7 +335,7 @@ class WatchPartyDb private constructor(context: Context) :
 
     private fun queryMessageMeta(db: SQLiteDatabase, roomCode: String, msgId: String): ExistingMsgMeta? {
         db.rawQuery(
-            "SELECT text, status, edited, deleted, starred, reactions_json, voice_local_path, voice_duration_sec, sender_uid FROM messages WHERE room_code=? AND msg_id=? LIMIT 1",
+            "SELECT text, status, edited, deleted, starred, reactions_json, voice_local_path, voice_duration_sec, sender_uid, voice_remote_url FROM messages WHERE room_code=? AND msg_id=? LIMIT 1",
             arrayOf(roomCode, msgId),
         ).use { c ->
             if (!c.moveToFirst()) return null
@@ -288,6 +348,7 @@ class WatchPartyDb private constructor(context: Context) :
                 starred = c.getInt(4) == 1,
                 reactions = decodeReactions(c.getString(5)),
                 voiceLocalPath = if (c.isNull(6)) null else c.getString(6),
+                voiceRemoteUrl = if (c.isNull(9)) null else c.getString(9),
                 voiceDurationSec = c.getInt(7),
                 senderUid = c.getString(8).orEmpty(),
             )
@@ -346,7 +407,7 @@ class WatchPartyDb private constructor(context: Context) :
         val out = ArrayList<ChatMsg>()
         readableDatabase.rawQuery(
             """
-            SELECT msg_id, sender_name, text, ts, mine, status, edited, deleted, starred, reactions_json, voice_local_path, voice_duration_sec, sender_uid
+            SELECT msg_id, sender_name, text, ts, mine, status, edited, deleted, starred, reactions_json, voice_local_path, voice_duration_sec, sender_uid, voice_remote_url
             FROM messages WHERE room_code=? ORDER BY ts DESC LIMIT ?
             """.trimIndent(),
             arrayOf(roomCode, limit.toString()),
@@ -366,6 +427,7 @@ class WatchPartyDb private constructor(context: Context) :
                         starred = c.getInt(8) == 1,
                         reactions = decodeReactions(c.getString(9)),
                         voiceLocalPath = if (c.isNull(10)) null else c.getString(10),
+                        voiceRemoteUrl = if (c.isNull(13)) null else c.getString(13),
                         voiceDurationSec = c.getInt(11),
                         senderUid = c.getString(12).orEmpty(),
                     ),
@@ -617,6 +679,139 @@ class WatchPartyDb private constructor(context: Context) :
 
     fun clearCallLogs() {
         writableDatabase.delete("call_logs", null, null)
+        bumpRevision()
+    }
+
+    fun setMessageRemoteVoiceUrl(roomCode: String, msgId: String, remoteUrl: String) {
+        val cv = ContentValues().apply { put("voice_remote_url", remoteUrl) }
+        writableDatabase.update("messages", cv, "room_code=? AND msg_id=?", arrayOf(roomCode, msgId))
+        bumpRevision()
+    }
+
+    fun enqueueOutbox(
+        roomCode: String,
+        msgId: String,
+        kind: String,
+        payload: String,
+        localFilePath: String? = null,
+        durationSec: Int = 0,
+        createdAtMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val cv = ContentValues().apply {
+            put("room_code", roomCode)
+            put("msg_id", msgId)
+            put("kind", kind)
+            put("payload", payload)
+            if (localFilePath != null) put("local_file_path", localFilePath) else putNull("local_file_path")
+            put("duration_sec", durationSec.coerceAtLeast(0))
+            put("attempts", 0)
+            put("created_at_ms", createdAtMs)
+            put("last_error", "")
+        }
+        val id = writableDatabase.insertWithOnConflict("pending_outbox", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        bumpRevision()
+        return id
+    }
+
+    fun loadPendingOutbox(limit: Int = 30): List<OutboxRecord> {
+        val out = ArrayList<OutboxRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, room_code, msg_id, kind, payload, local_file_path, duration_sec, attempts, created_at_ms FROM pending_outbox ORDER BY created_at_ms ASC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    OutboxRecord(
+                        id = c.getLong(0),
+                        roomCode = c.getString(1),
+                        msgId = c.getString(2),
+                        kind = c.getString(3),
+                        payload = c.getString(4),
+                        localFilePath = if (c.isNull(5)) null else c.getString(5),
+                        durationSec = c.getInt(6),
+                        attempts = c.getInt(7),
+                        createdAtMs = c.getLong(8),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    fun countPendingOutbox(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM pending_outbox", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun incrementOutboxAttempt(id: Long, lastError: String) {
+        writableDatabase.execSQL(
+            "UPDATE pending_outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+            arrayOf<Any>(lastError.take(160), id),
+        )
+        bumpRevision()
+    }
+
+    fun deleteOutboxItem(id: Long) {
+        writableDatabase.delete("pending_outbox", "id=?", arrayOf(id.toString()))
+        bumpRevision()
+    }
+
+    fun deleteOutboxItemByMsgId(roomCode: String, msgId: String) {
+        val deleted = writableDatabase.delete(
+            "pending_outbox",
+            "room_code=? AND msg_id=?",
+            arrayOf(roomCode, msgId),
+        )
+        if (deleted > 0) bumpRevision()
+    }
+
+    fun upsertGroupRoom(group: GroupRoomRecord) {
+        val arr = JSONArray()
+        group.memberEmails.forEach { arr.put(it.trim().lowercase()) }
+        val cv = ContentValues().apply {
+            put("room_code", group.roomCode.trim().uppercase())
+            put("title", group.title.trim().ifBlank { "Group Party" }.take(64))
+            put("member_emails_json", arr.toString())
+            put("created_by_email", group.createdByEmail.trim().lowercase())
+            put("last_active_ms", group.lastActiveMs)
+        }
+        writableDatabase.insertWithOnConflict("group_rooms", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        bumpRevision()
+    }
+
+    fun loadGroupRooms(): List<GroupRoomRecord> {
+        val out = ArrayList<GroupRoomRecord>()
+        readableDatabase.rawQuery(
+            "SELECT room_code, title, member_emails_json, created_by_email, last_active_ms FROM group_rooms ORDER BY last_active_ms DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val members = ArrayList<String>()
+                try {
+                    val arr = JSONArray(c.getString(2))
+                    for (i in 0 until arr.length()) {
+                        val em = arr.optString(i).trim().lowercase()
+                        if (em.isNotBlank()) members.add(em)
+                    }
+                } catch (_: Throwable) {
+                }
+                out.add(
+                    GroupRoomRecord(
+                        roomCode = c.getString(0),
+                        title = c.getString(1),
+                        memberEmails = members,
+                        createdByEmail = c.getString(3),
+                        lastActiveMs = c.getLong(4),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    fun deleteGroupRoom(roomCode: String) {
+        writableDatabase.delete("group_rooms", "room_code=?", arrayOf(roomCode.trim().uppercase()))
         bumpRevision()
     }
 }

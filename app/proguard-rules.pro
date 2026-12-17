@@ -36,4 +36,20 @@
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
 
+# Room / WorkManager (R8 full mode strips <init>() from RoomDatabase_Impl because room-runtime-2.6.1 only keeps the class name)
+-keep class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    public <init>();
+}
+-keep class com.watchparty.app.core.sync.OutboxSyncWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# Firebase ComponentRegistrars (keep no-arg constructors for reflective discovery under R8 full mode)
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+
 

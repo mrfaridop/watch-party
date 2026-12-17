@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.watchparty.app.core.db.CallDirection
 import com.watchparty.app.core.security.AppLockManager
@@ -86,6 +89,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +102,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private const val HOME_LIVE_TTL_MS = 90_000L
@@ -146,11 +151,18 @@ fun HomeScreen(
     val readReceiptsEnabled by vm.readReceiptsEnabledFlow.collectAsState()
     val typingIndicatorsEnabled by vm.typingIndicatorsEnabledFlow.collectAsState()
     val inviteRingtoneEnabled by vm.inviteRingtoneEnabledFlow.collectAsState()
+    val appLanguage by vm.appLanguageFlow.collectAsState()
+    val fcmStatus by vm.fcmStatusFlow.collectAsState()
+    val outboxPendingCount by vm.outboxPendingCount.collectAsState()
+    val groupRooms by vm.groupRooms.collectAsState()
     val roomMetaMap by vm.roomMetaMap.collectAsState()
     val callLogs by vm.callLogs.collectAsState()
     val starredMessages by vm.starredMessages.collectAsState()
     val wp = LocalWpColors.current
-    var selectedTab by remember { mutableStateOf(HomeTab.CHATS) }
+    val pagerTabs = HomeTab.entries
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagerTabs.size })
+    val pagerScope = rememberCoroutineScope()
+    val selectedTab = pagerTabs[pagerState.currentPage.coerceIn(0, pagerTabs.lastIndex)]
     var showStarredSheet by remember { mutableStateOf(false) }
     val appLockSupported = remember(context) { AppLockManager.canAuthenticate(context) }
     val totalUnread = remember(roomMetaMap) { roomMetaMap.values.sumOf { it.unreadCount } }
@@ -163,6 +175,9 @@ fun HomeScreen(
         )
     BackHandler(enabled = hasActiveMedia) {
         activity?.moveTaskToBack(true)
+    }
+    BackHandler(enabled = !hasActiveMedia && pagerState.currentPage != 0) {
+        pagerScope.launch { pagerState.animateScrollToPage(0) }
     }
 
     var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
@@ -283,17 +298,25 @@ fun HomeScreen(
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (selectedTab) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { page ->
+            when (pagerTabs[page]) {
                 HomeTab.CHATS -> {
                     if (googleAccount.configured && googleAccount.signedIn) {
                         HomeChatsTab(
                             account = googleAccount,
                             friends = savedFriends,
+                            groups = groupRooms,
                             roomMetaMap = roomMetaMap,
                             starredCount = starredMessages.size,
                             nowMs = nowMs,
                             onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
+                            onJoinGroup = { group -> vm.joinGroupRoom(group, name) },
+                            onCreateGroup = { title, emails, onDone -> vm.createGroupRoom(title, emails, onDone) },
+                            onDeleteGroup = { code -> vm.deleteGroupRoom(code) },
                             onRemoveFriend = { friendId -> vm.removeGoogleFriend(friendId) },
                             onTogglePinRoom = { code, pinned, title, email ->
                                 vm.togglePinRoom(code, pinned, title, email)
@@ -371,7 +394,7 @@ fun HomeScreen(
                             val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(raw) else null
                             if (!googleAccount.signedIn) {
                                 Toast.makeText(context, "Sign in with Google on Chats tab first", Toast.LENGTH_SHORT).show()
-                                selectedTab = HomeTab.CHATS
+                                pagerScope.launch { pagerState.animateScrollToPage(0) }
                             } else if (yt == null && sp == null) {
                                 Toast.makeText(context, "Paste a valid YouTube or Spotify link", Toast.LENGTH_SHORT).show()
                             } else {
@@ -428,6 +451,9 @@ fun HomeScreen(
                         readReceiptsEnabled = readReceiptsEnabled,
                         typingIndicatorsEnabled = typingIndicatorsEnabled,
                         inviteRingtoneEnabled = inviteRingtoneEnabled,
+                        appLanguage = appLanguage,
+                        fcmStatus = fcmStatus,
+                        outboxPendingCount = outboxPendingCount,
                         starredCount = starredMessages.size,
                         keepAliveStatus = keepAliveStatus,
                         isAdmin = isAdminUser,
@@ -438,12 +464,22 @@ fun HomeScreen(
                         },
                         onSignOut = { activity?.let { vm.signOutGoogle(it) } },
                         onSelectThemeMode = { vm.setThemeMode(it) },
+                        onSelectLanguage = { tag ->
+                            vm.setAppLanguage(tag)
+                            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                                activity?.recreate()
+                            }
+                        },
                         onSelectWallpaper = { vm.setChatWallpaperId(it) },
                         onToggleAppLock = { vm.setAppLockEnabled(it) },
                         onSelectLockTimeout = { vm.setAppLockTimeoutSec(it) },
                         onToggleReadReceipts = { vm.setReadReceiptsEnabled(it) },
                         onToggleTypingIndicators = { vm.setTypingIndicatorsEnabled(it) },
                         onToggleInviteRingtone = { vm.setInviteRingtoneEnabled(it) },
+                        onFlushOutbox = {
+                            vm.flushOfflineQueue()
+                            Toast.makeText(context, "Syncing offline queue…", Toast.LENGTH_SHORT).show()
+                        },
                         onOpenStarred = { showStarredSheet = true },
                         onEnableBatteryUnrestricted = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },
                         onEnableNotifications = { BackgroundKeepAlive.openNotificationSettings(context) },
@@ -476,7 +512,12 @@ fun HomeScreen(
             selectedTab = selectedTab,
             totalUnread = totalUnread,
             missedCallsCount = missedCallsCount,
-            onSelect = { selectedTab = it },
+            onSelect = { tab ->
+                val target = pagerTabs.indexOf(tab)
+                if (target >= 0 && target != pagerState.currentPage) {
+                    pagerScope.launch { pagerState.animateScrollToPage(target) }
+                }
+            },
         )
     }
 
@@ -752,10 +793,10 @@ private fun HomeHeader(
 ) {
     val wp = LocalWpColors.current
     val (headerTitle, headerSubtitle) = when (selectedTab) {
-        HomeTab.CHATS -> "Chats" to "Watch Party · Sync & chat"
-        HomeTab.WATCH -> "Watch" to "Paste & sync YouTube or Spotify"
-        HomeTab.CALLS -> "Calls" to "Recent invites & voice calls"
-        HomeTab.SETTINGS -> "Settings" to "Appearance, privacy & updates"
+        HomeTab.CHATS -> stringResource(R.string.nav_chats) to stringResource(R.string.header_sub_chats)
+        HomeTab.WATCH -> stringResource(R.string.nav_watch) to stringResource(R.string.header_sub_watch)
+        HomeTab.CALLS -> stringResource(R.string.nav_calls) to stringResource(R.string.header_sub_calls)
+        HomeTab.SETTINGS -> stringResource(R.string.nav_settings) to stringResource(R.string.header_sub_settings)
     }
     Row(
         modifier = Modifier

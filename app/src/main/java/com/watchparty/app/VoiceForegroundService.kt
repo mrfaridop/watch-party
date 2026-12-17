@@ -131,7 +131,7 @@ class VoiceForegroundService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_TOGGLE_MUTE) {
+        if (intent.action == ACTION_TOGGLE_MUTE) {
             onToggleMuteFromNotification?.invoke()
             return START_NOT_STICKY
         }
@@ -175,17 +175,31 @@ class VoiceForegroundService : Service() {
 
         try {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPerm) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                }
+                mask
             } else {
                 0
             }
             ServiceCompat.startForeground(this, NOTIF_ID, notification, fgsType)
             isForegroundStarted = true
         } catch (_: Throwable) {
-            isForegroundStarted = false
-            releaseKeepAliveLocks()
-            stopSelf(startId)
-            return START_NOT_STICKY
+            try {
+                val fallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPerm) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    0
+                }
+                ServiceCompat.startForeground(this, NOTIF_ID, notification, fallback)
+                isForegroundStarted = true
+            } catch (_: Throwable) {
+                isForegroundStarted = false
+                releaseKeepAliveLocks()
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
         }
 
         val isStale = stopRequested || intentGen != activeGen
