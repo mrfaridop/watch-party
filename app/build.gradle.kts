@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 120
-        versionName = "1.1.4"
+        versionCode = 121
+        versionName = "1.1.5"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Always-online 4-layer keep-alive (v1.1.4): DuoCall-style PresenceService (silent specialUse foreground service with 150s heartbeat and in-service invite listeners), KeepAliveAlarm (3s restart on kill + 15m exact cycle), KeepAliveJobService (persisted 15m watchdog), upgraded BootCompletedReceiver (QUICKBOOT_POWERON + restart), Alarms & reminders + live Keep-Alive status in Settings, and duplicate-invite dedup.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.5 (Build 121): Restored ai-studio-watchparty Firestore database binding, integrated Google Drive browsing and video streaming, enhanced Xiaomi HyperOS keep-alive recovery and BackgroundPresenceSync, Cronet custom headers, and kept the full WhatsApp-style 4-tab UI and 4-layer PresenceService.")
     }
 
     val unifiedKeystoreB64 = (
