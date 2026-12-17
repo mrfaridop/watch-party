@@ -170,14 +170,20 @@ class VoiceCallManager(
         if (enabled) startVoiceMode() else stopVoiceMode()
     }
 
+    private fun applyLocalMicState(engine: RtcEngine? = agoraEngine) {
+        val micActive = !selfMuted && !pausedForExternalCall
+        try {
+            // Release Android AudioRecord when muted so the OS mic privacy dot turns off.
+            engine?.enableLocalAudio(micActive)
+            engine?.muteLocalAudioStream(!micActive)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun toggleMute(): Boolean {
         if (!voiceEnabled) return false
         selfMuted = !selfMuted
-        val micActive = !selfMuted && !pausedForExternalCall
-        try {
-            agoraEngine?.muteLocalAudioStream(!micActive)
-        } catch (_: Throwable) {
-        }
+        applyLocalMicState()
         return selfMuted
     }
 
@@ -224,7 +230,7 @@ class VoiceCallManager(
                 },
             )
             agoraEngine?.setEnableSpeakerphone(useSpeaker)
-            agoraEngine?.muteLocalAudioStream(selfMuted || pausedForExternalCall)
+            applyLocalMicState()
         } catch (_: Throwable) {
         }
         applyRemoteVoiceGain()
@@ -495,10 +501,7 @@ class VoiceCallManager(
                                 statusMessage = "Reconnecting Agora HD…"
                             }
                             Constants.CONNECTION_STATE_CONNECTED -> {
-                                try {
-                                    agoraEngine?.muteLocalAudioStream(selfMuted || pausedForExternalCall)
-                                } catch (_: Throwable) {
-                                }
+                                applyLocalMicState()
                                 if (remoteAgoraUid != 0) {
                                     voiceStatus = VoiceStatus.CONNECTED
                                     statusMessage = if (pausedForExternalCall) "Phone call · Mic paused" else formatConnectedStatus()
@@ -575,7 +578,7 @@ class VoiceCallManager(
             )
             engine.setDefaultAudioRoutetoSpeakerphone(useSpeaker)
             engine.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
-            engine.muteLocalAudioStream(selfMuted || pausedForExternalCall)
+            applyLocalMicState(engine)
 
             val mediaOpts = ChannelMediaOptions().apply {
                 autoSubscribeAudio = true
@@ -723,19 +726,13 @@ class VoiceCallManager(
                     val externalCall = mode == AudioManager.MODE_IN_CALL
                     if (externalCall && !pausedForExternalCall) {
                         pausedForExternalCall = true
-                        try {
-                            agoraEngine?.muteLocalAudioStream(true)
-                        } catch (_: Throwable) {
-                        }
+                        applyLocalMicState()
                         if (voiceStatus == VoiceStatus.CONNECTED) {
                             statusMessage = "Phone call · Mic paused"
                         }
                     } else if (!externalCall && pausedForExternalCall) {
                         pausedForExternalCall = false
-                        try {
-                            agoraEngine?.muteLocalAudioStream(selfMuted)
-                        } catch (_: Throwable) {
-                        }
+                        applyLocalMicState()
                         applyRemoteVoiceGain()
                         if (voiceStatus == VoiceStatus.CONNECTED) {
                             statusMessage = formatConnectedStatus()

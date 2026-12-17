@@ -92,7 +92,6 @@ import com.watchparty.app.feature.chat.MessageTickIcon
 import com.watchparty.app.feature.chat.RoomInfoAndMediaSheet
 import com.watchparty.app.feature.chat.RoomSearchBar
 import com.watchparty.app.feature.chat.VoiceNoteBubble
-import com.watchparty.app.feature.chat.VoiceNoteMicIcon
 import com.watchparty.app.feature.chat.VoiceRecordBar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -1268,19 +1267,19 @@ private fun RoomHeader(
                 Spacer(Modifier.width(4.dp))
                 val friendHere = connected && peerCount > 1
                 val voiceTag = when {
-                    voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> " · Mic Muted"
+                    voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> " · Muted"
                     voiceStatus == VoiceStatus.CONNECTED && remoteSpeaking -> " · Speaking"
-                    voiceStatus == VoiceStatus.CONNECTED -> " · Voice Live"
-                    voiceStatus == VoiceStatus.CONNECTING -> " · Connecting…"
-                    voiceStatus == VoiceStatus.WAITING_FRIEND -> " · Voice ready"
+                    voiceStatus == VoiceStatus.CONNECTED -> " · Live"
+                    voiceStatus == VoiceStatus.CONNECTING -> " · Joining…"
+                    voiceStatus == VoiceStatus.WAITING_FRIEND -> " · Ready"
                     else -> ""
                 }
                 val syncTag = if (microSyncActive && connected) " · Syncing" else ""
                 Text(
                     text = when {
                         typingName.isNotBlank() -> "$typingName is typing…"
-                        friendHere -> "$peerCount in party$voiceTag$syncTag"
-                        connected -> "Waiting for friend…$voiceTag"
+                        friendHere -> "$peerCount in room$voiceTag$syncTag"
+                        connected -> "Waiting…$voiceTag"
                         else -> connection
                     },
                     color = when {
@@ -2346,7 +2345,7 @@ private fun RoomChatSection(
                                 modifier = Modifier.size(19.dp),
                             )
                         } else {
-                            VoiceNoteMicIcon(tint = Color(0xFF06130F), size = 19.dp)
+                            VoiceNoteWaveformIcon(tint = Color(0xFF06130F), size = 19.dp)
                         }
                     }
                 }
@@ -2431,28 +2430,11 @@ private fun VoiceMicButton(
                 .border(if (isLive && remoteSpeaking) 2.dp else 1.5.dp, borderColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier.size(21.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Call,
-                    contentDescription = if (voiceEnabled) "Live voice call" else "Start voice call",
-                    tint = iconColor,
-                    modifier = Modifier.size(18.dp),
-                )
-                if (voiceEnabled && voiceMuted) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawLine(
-                            color = iconColor,
-                            start = Offset(size.width * 0.14f, size.height * 0.14f),
-                            end = Offset(size.width * 0.86f, size.height * 0.86f),
-                            strokeWidth = (size.width * 0.12f).coerceAtLeast(2f),
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                }
-            }
+            MicVectorIcon(
+                color = iconColor,
+                muted = voiceEnabled && voiceMuted,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -2626,6 +2608,31 @@ private fun VoiceStatusStrip(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceNoteWaveformIcon(
+    tint: Color,
+    size: androidx.compose.ui.unit.Dp = 19.dp,
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val barW = w * 0.105f
+        val heights = floatArrayOf(0.32f, 0.62f, 0.84f, 0.56f, 0.34f)
+        val xs = floatArrayOf(0.14f, 0.32f, 0.50f, 0.68f, 0.86f)
+        for (i in heights.indices) {
+            val bh = h * heights[i]
+            val cy = h * 0.5f
+            drawLine(
+                color = tint,
+                start = Offset(w * xs[i], cy - bh * 0.5f),
+                end = Offset(w * xs[i], cy + bh * 0.5f),
+                strokeWidth = barW,
+                cap = StrokeCap.Round,
+            )
         }
     }
 }

@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 114
-        versionName = "1.0.13"
+        versionCode = 115
+        versionName = "1.0.14"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "UI & UX polish (v1.0.13): Tab-specific headers, clearer voice-call vs voice-note dock icons, WhatsApp-style chat date pills, collapsible Reactions bar, cleaner Room header & top fade, mini-player mic indicator & dynamic play button contrast, Call tab avatars + emails, high-contrast OFF switches, multiline Admin inputs, labeled Updates fields & fixed version prefill, and exact 100% version breakdown.")
+        resValue("string", "wp_release_notes", "Mic and header polish (v1.0.14): Restored clear Mic/Mic-Muted icon for live voice mute toggle, added distinct Waveform icon for Voice Notes, shortened Room header status tags (Waiting... / Muted / Ready) so text never truncates, and released Agora AudioRecord on mute via enableLocalAudio(false) so the Android green mic dot turns off while muted.")
     }
 
     val unifiedKeystoreB64 = (
