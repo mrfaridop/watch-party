@@ -18,6 +18,7 @@ class WatchPartyApp : Application() {
         CrashReporter.init(this)
         com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(this)
         com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)
+        com.watchparty.app.core.sync.DeviceHeartbeatWorker.runExpeditedNow(this)
         com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(this)
         com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(this)
         com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(this)

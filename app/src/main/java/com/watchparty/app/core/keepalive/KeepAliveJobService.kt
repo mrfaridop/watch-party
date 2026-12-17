@@ -6,11 +6,17 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import com.watchparty.app.core.sync.DeviceHeartbeatWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Periodic JobScheduler watchdog (minimum 15 minutes) that restarts [PresenceService]
- * if killed, persisted across reboots via `RECEIVE_BOOT_COMPLETED`.
- * Checks `getPendingJob(JOB_ID)` before scheduling so it never cancels itself into a busy loop.
+ * and immediately runs [BackgroundPresenceSync] even if background FGS start is deferred.
  */
 class KeepAliveJobService : JobService() {
 
@@ -37,11 +43,34 @@ class KeepAliveJobService : JobService() {
         }
     }
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeJob: Job? = null
+
     override fun onStartJob(params: JobParameters?): Boolean {
-        PresenceService.start(this)
-        jobFinished(params, false)
-        return false
+        val appCtx = applicationContext
+        KeepAliveAlarm.schedule(appCtx, KeepAliveAlarm.PERIOD_MS)
+        DeviceHeartbeatWorker.schedulePeriodic(appCtx)
+        PresenceService.start(appCtx)
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            try {
+                withTimeoutOrNull(12_000L) {
+                    BackgroundPresenceSync.syncAndCheckInvites(
+                        context = appCtx,
+                        forceCheckin = true,
+                        checkInvites = true,
+                    )
+                }
+            } finally {
+                jobFinished(params, false)
+            }
+        }
+        return true
     }
 
-    override fun onStopJob(params: JobParameters?): Boolean = false
+    override fun onStopJob(params: JobParameters?): Boolean {
+        activeJob?.cancel()
+        activeJob = null
+        return false
+    }
 }

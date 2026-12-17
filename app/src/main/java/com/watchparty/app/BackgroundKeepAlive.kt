@@ -19,13 +19,15 @@ data class KeepAliveStatus(
     val hasOemAutostartScreen: Boolean,
     val oemLabel: String,
     val exactAlarmsAllowed: Boolean = true,
+    val isXiaomiHyperOs: Boolean = false,
+    val hasOemBatteryScreen: Boolean = false,
 )
 
 /**
- * WhatsApp-style Android background survival helper:
+ * Android & HyperOS/MIUI background survival helper:
  * - Checks and requests Battery Optimization exemption ("Unrestricted / No restrictions").
- * - Opens Xiaomi/HyperOS, OnePlus, Oppo, Realme, Vivo, Honor/Huawei OEM Autostart settings.
- * - Handles boot & app-update broadcasts so channels and settings stay initialized.
+ * - Opens Xiaomi/HyperOS PowerKeeper per-app battery screen (`No restrictions`) and OEM Autostart settings.
+ * - Handles boot & app-update broadcasts so channels, expedited recovery, and listeners restart immediately.
  */
 object BackgroundKeepAlive {
 
@@ -48,6 +50,17 @@ object BackgroundKeepAlive {
         "com.asus.mobilemanager" to "com.asus.mobilemanager.powersaver.PowerSaverSettings",
     )
 
+    private val oemBatteryIntents: List<Pair<String, String>> = listOf(
+        "com.miui.powerkeeper" to "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
+        "com.miui.powerkeeper" to "com.miui.powerkeeper.ui.HiddenAppsContainerManagementActivity",
+        "com.oplus.battery" to "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity",
+    )
+
+    fun isXiaomiFamily(): Boolean {
+        val m = Build.MANUFACTURER.orEmpty().trim()
+        return m.equals("xiaomi", true) || m.equals("redmi", true) || m.equals("poco", true)
+    }
+
     fun isBatteryOptimizationIgnored(context: Context): Boolean {
         return try {
             val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -65,24 +78,43 @@ object BackgroundKeepAlive {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun resolveOemAutostartIntent(context: Context): Intent? {
+    private fun canResolveIntent(context: Context, intent: Intent): Boolean {
         val pm = context.packageManager
+        val resolved = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        return resolved != null
+    }
+
+    fun resolveOemAutostartIntent(context: Context): Intent? {
         for ((pkg, cls) in oemAutostartIntents) {
             val intent = Intent().apply {
                 component = ComponentName(pkg, cls)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val resolved = try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            if (canResolveIntent(context, intent)) return intent
+        }
+        return null
+    }
+
+    fun resolveOemBatteryIntent(context: Context): Intent? {
+        for ((pkg, cls) in oemBatteryIntents) {
+            val intent = Intent().apply {
+                component = ComponentName(pkg, cls)
+                if (pkg == "com.miui.powerkeeper" && cls.endsWith("HiddenAppsConfigActivity")) {
+                    putExtra("package_name", context.packageName)
+                    putExtra("package_label", "Watch Party")
                 }
-            } catch (_: Throwable) {
-                null
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (resolved != null) return intent
+            if (canResolveIntent(context, intent)) return intent
         }
         return null
     }
@@ -117,6 +149,8 @@ object BackgroundKeepAlive {
             hasOemAutostartScreen = resolveOemAutostartIntent(context) != null,
             oemLabel = detectOemLabel(),
             exactAlarmsAllowed = canScheduleExactAlarms(context),
+            isXiaomiHyperOs = isXiaomiFamily(),
+            hasOemBatteryScreen = resolveOemBatteryIntent(context) != null,
         )
     }
 
@@ -158,6 +192,19 @@ object BackgroundKeepAlive {
         } catch (_: Throwable) {
         }
         return openAppDetailsSettings(context)
+    }
+
+    /** Opens HyperOS / MIUI PowerKeeper per-app battery mode ("No restrictions") or falls back to App Info. */
+    fun openOemBatterySaver(context: Context): Boolean {
+        val batteryIntent = resolveOemBatteryIntent(context)
+        if (batteryIntent != null) {
+            try {
+                context.startActivity(batteryIntent)
+                return true
+            } catch (_: Throwable) {
+            }
+        }
+        return requestIgnoreBatteryOptimizations(context)
     }
 
     /** Opens Xiaomi/HyperOS/OEM Autostart screen (or falls back to App Info -> Battery & Autostart). */
@@ -209,8 +256,8 @@ object BackgroundKeepAlive {
 }
 
 /**
- * Re-initializes Watch Party notification channels and local settings immediately after device reboot
- * or app update so incoming invites and background services stay ready.
+ * Re-initializes Watch Party notification channels, alarms, expedited presence sync,
+ * and background service immediately after device reboot or app update.
  */
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -234,13 +281,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
             if (action != Intent.ACTION_LOCKED_BOOT_COMPLETED) {
                 try {
                     com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(appCtx)
-                    com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(appCtx)
+                    com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(appCtx, 5_000L)
                     com.watchparty.app.core.keepalive.PresenceService.start(appCtx)
                 } catch (_: Throwable) {
                 }
                 try {
                     com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(appCtx)
                     com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(appCtx)
+                    com.watchparty.app.core.sync.DeviceHeartbeatWorker.runExpeditedNow(appCtx)
                     com.watchparty.app.core.push.FcmTokenManager.refreshAndSync(appCtx)
                 } catch (_: Throwable) {
                 }

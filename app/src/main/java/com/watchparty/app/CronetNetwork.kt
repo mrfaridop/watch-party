@@ -64,6 +64,7 @@ object CronetNetwork {
         userAgent: String,
         useWebHeaders: Boolean,
         cookieHeader: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): HttpDataSource.Factory {
         val headers = LinkedHashMap<String, String>()
         if (useWebHeaders) {
@@ -73,6 +74,9 @@ object CronetNetwork {
         }
         if (!cookieHeader.isNullOrBlank()) {
             headers["Cookie"] = cookieHeader
+        }
+        if (extraHeaders.isNotEmpty()) {
+            headers.putAll(extraHeaders)
         }
 
         val cronet = getEngine(context)

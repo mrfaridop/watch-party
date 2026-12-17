@@ -56,6 +56,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.watchparty.app.core.drive.GoogleDriveManager
+import com.watchparty.app.feature.drive.DriveTriangleLogo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1015,8 +1017,13 @@ internal fun QueueBottomSheet(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        val isDriveNow = GoogleDriveManager.isDriveVideoKey(currentVideoId)
                         Text(
-                            text = if (isSpotifyTrack) "NOW PLAYING · SPOTIFY MATCH" else "NOW PLAYING · YOUTUBE",
+                            text = when {
+                                isDriveNow -> "NOW PLAYING · GOOGLE DRIVE"
+                                isSpotifyTrack -> "NOW PLAYING · SPOTIFY MATCH"
+                                else -> "NOW PLAYING · YOUTUBE"
+                            },
                             color = accent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1077,8 +1084,11 @@ internal fun QueueBottomSheet(
                         items = videoQueue,
                         key = { _, vid -> "q_$vid" },
                     ) { index, vid ->
-                        val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
+                        val title = videoTitles[vid]?.takeIf { it.isNotBlank() }
+                            ?: GoogleDriveManager.getCachedTitle(vid)
+                            ?: vid
                         val fromSp = vid in spotifyVideoIds
+                        val fromDrive = GoogleDriveManager.isDriveVideoKey(vid)
                         SwipeToRemoveQueueRow(
                             key = vid,
                             onRemove = { onRemoveFromQueue(vid) },
@@ -1102,16 +1112,21 @@ internal fun QueueBottomSheet(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val badgeColor = when {
+                                    fromDrive -> Color(0xFF4285F4)
+                                    fromSp -> Color(0xFF1DB954)
+                                    else -> accent
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (fromSp) Color(0xFF1DB954).copy(alpha = 0.16f) else accent.copy(alpha = 0.14f)),
+                                        .background(badgeColor.copy(alpha = 0.16f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "${index + 1}",
-                                        color = if (fromSp) Color(0xFF1DB954) else accent,
+                                        color = badgeColor,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1128,7 +1143,11 @@ internal fun QueueBottomSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (fromSp) "Spotify · Tap to play · Swipe left" else "YouTube · Tap to play · Swipe left",
+                                        text = when {
+                                            fromDrive -> "Google Drive · Tap to play · Swipe left"
+                                            fromSp -> "Spotify · Tap to play · Swipe left"
+                                            else -> "YouTube · Tap to play · Swipe left"
+                                        },
                                         color = Wa.DarkMuted,
                                         fontSize = 11.sp,
                                     )
@@ -1272,6 +1291,7 @@ internal fun UnifiedAddSongSheet(
     onQueueSearchResult: (MusicSearchResult) -> Unit,
     onPlayFeaturedPlaylist: (FeaturedSpotifyPlaylist) -> Unit,
     onOpenFullBrowse: () -> Unit,
+    onOpenGoogleDrive: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1285,11 +1305,18 @@ internal fun UnifiedAddSongSheet(
 
     val detectedYt = remember(query) { parseYoutubeMessageLink(query) }
     val detectedSp = remember(query) { if (detectedYt == null) SpotifyResolver.parseSpotifyLink(query) else null }
-    val hasDetectedLink = detectedYt != null || detectedSp != null
+    val detectedDrive = remember(query) {
+        if (detectedYt == null && detectedSp == null) GoogleDriveManager.parseDriveLink(query) else null
+    }
+    val hasDetectedLink = detectedYt != null || detectedSp != null || detectedDrive != null
 
     fun runSearch(raw: String) {
         val q = raw.trim()
-        if (q.length < 2 || parseYoutubeMessageLink(q) != null || SpotifyResolver.parseSpotifyLink(q) != null) {
+        if (q.length < 2 ||
+            parseYoutubeMessageLink(q) != null ||
+            SpotifyResolver.parseSpotifyLink(q) != null ||
+            GoogleDriveManager.parseDriveLink(q) != null
+        ) {
             return
         }
         scope.launch {
@@ -1350,11 +1377,34 @@ internal fun UnifiedAddSongSheet(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Search YouTube & Spotify or paste a direct link",
+                        text = "YouTube, Spotify, or Google Drive media",
                         color = Wa.DarkMuted,
                         fontSize = 12.sp,
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Wa.DarkCard)
+                        .border(1.dp, Wa.DarkLine, CircleShape)
+                        .clickable {
+                            onDismiss()
+                            onOpenGoogleDrive()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DriveTriangleLogo(size = 14.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Drive",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -1378,7 +1428,7 @@ internal fun UnifiedAddSongSheet(
             WaTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "Search song or paste YouTube / Spotify link…",
+                placeholder = "Search song or paste YouTube / Spotify / Drive link…",
                 dark = true,
                 height = 50.dp,
                 cornerRadius = 25.dp,
@@ -1429,8 +1479,17 @@ internal fun UnifiedAddSongSheet(
 
             if (hasDetectedLink) {
                 val isSp = detectedSp != null
-                val linkBadge = if (isSp) "Spotify Link Detected" else "YouTube Link Detected"
-                val linkColor = if (isSp) Color(0xFF1DB954) else Color(0xFFFF3B30)
+                val isDrive = detectedDrive != null
+                val linkBadge = when {
+                    isDrive -> "Google Drive Link Detected"
+                    isSp -> "Spotify Link Detected"
+                    else -> "YouTube Link Detected"
+                }
+                val linkColor = when {
+                    isDrive -> Color(0xFF4285F4)
+                    isSp -> Color(0xFF1DB954)
+                    else -> Color(0xFFFF3B30)
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

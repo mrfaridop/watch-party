@@ -7,13 +7,14 @@ import android.content.Intent
 import android.os.Build
 
 /**
- * Exact alarm watchdog matching DuoCall's survival architecture.
- * Lives in the system alarm queue, survives process death from OEM RAM boosters,
- * and brings [PresenceService] back in seconds ([QUICK_MS]) or on the 15-minute cycle.
+ * Watchdog alarm that survives process kill / HyperOS RAM boost when alarms are permitted,
+ * bringing [PresenceService] and [BackgroundPresenceSync] back in ~1.5s after Recents removal
+ * and cycling every 2 minutes instead of leaving the app offline for 15 minutes.
  */
 object KeepAliveAlarm {
-    const val PERIOD_MS = 15L * 60L * 1000L
-    const val QUICK_MS = 3_000L
+    const val PERIOD_MS = 120_000L
+    const val RECOVERY_MS = 60_000L
+    const val QUICK_MS = 1_500L
     private const val REQ = 4715
 
     fun schedule(context: Context, delayMs: Long = PERIOD_MS) {

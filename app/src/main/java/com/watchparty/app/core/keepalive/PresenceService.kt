@@ -5,15 +5,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.google.firebase.firestore.ListenerRegistration
 import com.watchparty.app.AppSettingsStore
 import com.watchparty.app.DeviceInstallTracker
@@ -24,6 +29,7 @@ import com.watchparty.app.RoomInviteNotifier
 import com.watchparty.app.ServerClock
 import com.watchparty.app.core.push.FcmTokenManager
 import com.watchparty.app.core.push.WatchPartyFirebase
+import com.watchparty.app.core.sync.DeviceHeartbeatWorker
 import com.watchparty.app.core.sync.GroupRoomManager
 import com.watchparty.app.core.sync.OutboxSyncWorker
 import kotlinx.coroutines.CancellationException
@@ -38,17 +44,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * DuoCall-style always-on background service for Watch Party:
+ * Always-on background service for Watch Party:
  * - Runs as a silent low-importance `specialUse` foreground service with `START_STICKY`
  *   and `stopWithTask="false"`.
- * - Keeps `/deviceInstalls/{installId}` online via a 150s heartbeat (with a short 10s
- *   partial wake lock per tick so Doze does not drop the write).
+ * - Keeps `/deviceInstalls/{installId}` online via a 60s heartbeat (well within the 4m
+ *   online window) and re-arms the 2m [KeepAliveAlarm] on every tick.
+ * - Listens to network reconnects + screen unlocks (`ACTION_USER_PRESENT`) so frozen
+ *   Firestore gRPC streams reconnect immediately instead of staying stuck in HyperOS.
  * - Keeps `pairInvites` and `groupInvites` Firestore listeners alive after Recents swipe
- *   so incoming calls still ring even before server-side FCM v1 is deployed.
- * - On task removal or unexpected destroy (OEM RAM boost / cleaner), schedules a 3-second
- *   exact alarm via [KeepAliveAlarm] plus the 15-minute [KeepAliveJobService] watchdog.
+ *   and polls `Source.SERVER` on wake-ups so incoming calls ring immediately.
+ * - On task removal or unexpected destroy (OEM RAM boost / cleaner), triggers expedited
+ *   [DeviceHeartbeatWorker] + 1.5s [KeepAliveAlarm] + 15m [KeepAliveJobService] watchdog.
  */
 class PresenceService : Service() {
 
@@ -57,10 +67,10 @@ class PresenceService : Service() {
         const val CHANNEL_ID = "watchparty_presence_v1"
         const val ACTION_SYNC_NOW = "com.watchparty.app.core.keepalive.SYNC_NOW"
         private const val NOTIF_ID = 4716
-        private const val HEARTBEAT_INTERVAL_MS = 150_000L
+        private const val HEARTBEAT_INTERVAL_MS = 60_000L
         private const val TICK_WAKELOCK_MS = 10_000L
-        private const val INVITE_TTL_MS = 120_000L
-        private const val INVITE_FUTURE_SKEW_MS = 30_000L
+        private const val INVITE_TTL_MS = 150_000L
+        private const val INVITE_FUTURE_SKEW_MS = 45_000L
 
         @Volatile
         private var sRunning = false
@@ -74,7 +84,10 @@ class PresenceService : Service() {
         fun isRunning(): Boolean = sRunning
 
         fun start(context: Context) {
-            if (sRunning) return
+            if (sRunning) {
+                syncAccountNow(context)
+                return
+            }
             val app = context.applicationContext
             val i = Intent(app, PresenceService::class.java)
             try {
@@ -88,12 +101,16 @@ class PresenceService : Service() {
                     app.startService(i)
                 } catch (inner: Throwable) {
                     Log.w(TAG, "PresenceService start deferred: ${inner.message ?: t.message}")
+                    DeviceHeartbeatWorker.runExpeditedNow(app)
                 }
             }
         }
 
         fun syncAccountNow(context: Context) {
-            if (!sRunning) return
+            if (!sRunning) {
+                start(context)
+                return
+            }
             val app = context.applicationContext
             try {
                 app.startService(
@@ -108,8 +125,26 @@ class PresenceService : Service() {
     private var heartbeatJob: Job? = null
     private var pairListener: ListenerRegistration? = null
     private var listeningEmail: String = ""
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkRegisteredAtMs: Long = 0L
+    private var userPresentReceiverRegistered = false
+
     @Volatile
     private var startRejected = false
+
+    private val userPresentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT) {
+                scope.launch {
+                    runHeartbeatTick(
+                        refreshExtras = false,
+                        reattachListeners = true,
+                        pollServerNow = true,
+                    )
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -117,9 +152,67 @@ class PresenceService : Service() {
         RoomInviteNotifier.ensureChannel(this)
         AppSettingsStore.init(this)
         KeepAliveJobService.schedule(this)
-        KeepAliveAlarm.schedule(this)
+        KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
+        DeviceHeartbeatWorker.schedulePeriodic(this)
+        registerWakeCallbacks()
         sRunning = false
         _runningFlow.value = false
+    }
+
+    private fun registerWakeCallbacks() {
+        if (!userPresentReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    userPresentReceiver,
+                    IntentFilter(Intent.ACTION_USER_PRESENT),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                userPresentReceiverRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
+        if (networkCallback == null) {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                if (cm != null) {
+                    val cb = object : ConnectivityManager.NetworkCallback() {
+                        override fun onAvailable(network: Network) {
+                            if (System.currentTimeMillis() - networkRegisteredAtMs < 3_000L) return
+                            scope.launch {
+                                runHeartbeatTick(
+                                    refreshExtras = false,
+                                    reattachListeners = true,
+                                    pollServerNow = true,
+                                )
+                            }
+                        }
+                    }
+                    networkRegisteredAtMs = System.currentTimeMillis()
+                    cm.registerDefaultNetworkCallback(cb)
+                    networkCallback = cb
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun unregisterWakeCallbacks() {
+        if (userPresentReceiverRegistered) {
+            userPresentReceiverRegistered = false
+            try {
+                unregisterReceiver(userPresentReceiver)
+            } catch (_: Throwable) {
+            }
+        }
+        networkCallback?.let { cb ->
+            networkCallback = null
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -150,6 +243,8 @@ class PresenceService : Service() {
             startRejected = true
             sRunning = false
             _runningFlow.value = false
+            DeviceHeartbeatWorker.runExpeditedNow(applicationContext)
+            KeepAliveAlarm.schedule(applicationContext, KeepAliveAlarm.RECOVERY_MS)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -157,25 +252,36 @@ class PresenceService : Service() {
         sRunning = true
         _runningFlow.value = true
         KeepAliveJobService.schedule(this)
-        if (intent?.action == ACTION_SYNC_NOW || heartbeatJob?.isActive != true) {
-            startHeartbeatAndListeners()
+        KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
+        val syncNow = intent?.action == ACTION_SYNC_NOW
+        if (syncNow || heartbeatJob?.isActive != true) {
+            startHeartbeatAndListeners(reattachOnFirst = syncNow)
         }
         return START_STICKY
     }
 
-    private fun startHeartbeatAndListeners() {
+    private fun startHeartbeatAndListeners(reattachOnFirst: Boolean = false) {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             var tick = 0
             while (isActive) {
-                runHeartbeatTick(refreshExtras = (tick == 0 || tick % 4 == 0))
+                val first = tick == 0
+                runHeartbeatTick(
+                    refreshExtras = (first || tick % 4 == 0),
+                    reattachListeners = (first && reattachOnFirst),
+                    pollServerNow = first,
+                )
                 tick++
                 delay(HEARTBEAT_INTERVAL_MS)
             }
         }
     }
 
-    private suspend fun runHeartbeatTick(refreshExtras: Boolean) {
+    private suspend fun runHeartbeatTick(
+        refreshExtras: Boolean,
+        reattachListeners: Boolean = false,
+        pollServerNow: Boolean = false,
+    ) {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = try {
             pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WatchParty:PresenceTick")?.apply {
@@ -187,15 +293,25 @@ class PresenceService : Service() {
         }
         try {
             val appCtx = applicationContext
+            KeepAliveAlarm.schedule(appCtx, KeepAliveAlarm.PERIOD_MS)
             AppSettingsStore.init(appCtx)
             AppSettingsStore.awaitLoaded()
             val auth = WatchPartyFirebase.auth(appCtx)
             val firestore = WatchPartyFirebase.firestore(appCtx)
             val user = auth?.currentUser
             if (user != null && firestore != null) {
+                withTimeoutOrNull(2_500L) {
+                    try {
+                        firestore.enableNetwork().await()
+                    } catch (_: Throwable) {
+                    }
+                }
                 val email = user.email?.trim()?.lowercase().orEmpty()
                 if (email.isNotBlank()) {
-                    ensureInviteListeners(email)
+                    ensureInviteListeners(email, forceReattach = reattachListeners)
+                    if (pollServerNow) {
+                        BackgroundPresenceSync.pollServerInvites(appCtx, firestore, email)
+                    }
                 }
                 DeviceInstallTracker.checkInNow(
                     appContext = appCtx,
@@ -222,11 +338,14 @@ class PresenceService : Service() {
         }
     }
 
-    private fun ensureInviteListeners(myEmail: String) {
+    private fun ensureInviteListeners(myEmail: String, forceReattach: Boolean = false) {
         val cleanEmail = myEmail.trim().lowercase()
         if (cleanEmail.isBlank()) return
+        if (forceReattach) {
+            GroupRoomManager.stopListening()
+        }
         GroupRoomManager.startListening(applicationContext, cleanEmail)
-        if (listeningEmail == cleanEmail && pairListener != null) return
+        if (!forceReattach && listeningEmail == cleanEmail && pairListener != null) return
         detachPairListener()
         val firestore = WatchPartyFirebase.firestore(applicationContext) ?: return
         listeningEmail = cleanEmail
@@ -249,7 +368,7 @@ class PresenceService : Service() {
 
                         val ageMs = nowMs - inviteAtMs
                         val notStaleByDoc = !ServerClock.calibrated || docUpdatedAtMs <= 0L ||
-                            (nowMs - docUpdatedAtMs) <= 180_000L
+                            (nowMs - docUpdatedAtMs) <= 210_000L
                         val fresh = inviteStatus == "ringing" &&
                             inviteId.isNotBlank() &&
                             inviteByEmail.isNotBlank() &&
@@ -293,23 +412,25 @@ class PresenceService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Stay alive after Recents swipe: arm quick 3s restart alarm + backup JobScheduler watchdog.
+        // Stay alive after Recents swipe: arm quick 1.5s restart alarm, expedited worker, and JobScheduler.
         KeepAliveJobService.schedule(this)
         KeepAliveAlarm.schedule(this, KeepAliveAlarm.QUICK_MS)
+        DeviceHeartbeatWorker.runExpeditedNow(this)
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         sRunning = false
         _runningFlow.value = false
+        unregisterWakeCallbacks()
         heartbeatJob?.cancel()
         heartbeatJob = null
         detachPairListener()
         scope.cancel()
-        // If an OEM cleaner / RAM boost killed us (and FGS was not rejected), come back in ~3 seconds.
         try {
+            DeviceHeartbeatWorker.runExpeditedNow(this)
             if (startRejected) {
-                KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
+                KeepAliveAlarm.schedule(this, KeepAliveAlarm.RECOVERY_MS)
             } else {
                 KeepAliveAlarm.schedule(this, KeepAliveAlarm.QUICK_MS)
             }

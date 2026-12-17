@@ -36,6 +36,10 @@ class WpFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         AppSettingsStore.init(applicationContext)
+        com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(applicationContext)
+        com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(applicationContext)
+        com.watchparty.app.core.keepalive.PresenceService.start(applicationContext)
+        com.watchparty.app.core.sync.DeviceHeartbeatWorker.runExpeditedNow(applicationContext)
         val data = message.data
         val type = data["type"].orEmpty().trim().lowercase()
 

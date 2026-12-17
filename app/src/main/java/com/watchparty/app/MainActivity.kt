@@ -163,6 +163,7 @@ class MainActivity : FragmentActivity() {
         isForegroundFlow.value = true
         com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(this)
         com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(this)
+        com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)
         com.watchparty.app.core.keepalive.PresenceService.start(this)
         AppLockManager.onAppResumed(
             context = this,
@@ -175,6 +176,14 @@ class MainActivity : FragmentActivity() {
         isForegroundFlow.value = false
         AppLockManager.onAppBackgrounded()
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(this)
+        com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(this)
+        com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)
+        com.watchparty.app.core.keepalive.PresenceService.start(this)
     }
 
     private fun enableHighRefreshRateIfSupported() {

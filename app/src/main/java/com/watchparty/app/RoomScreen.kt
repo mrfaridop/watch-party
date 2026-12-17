@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import com.watchparty.app.core.chat.ChatProtocol
 import com.watchparty.app.core.chat.ChatWallpaper
+import com.watchparty.app.core.drive.GoogleDriveManager
 import com.watchparty.app.core.voice.VoiceNoteEngine
 import com.watchparty.app.feature.chat.ChatWallpaperBackdrop
 import com.watchparty.app.feature.chat.EditMessageDialog
@@ -93,6 +94,7 @@ import com.watchparty.app.feature.chat.RoomInfoAndMediaSheet
 import com.watchparty.app.feature.chat.RoomSearchBar
 import com.watchparty.app.feature.chat.VoiceNoteBubble
 import com.watchparty.app.feature.chat.VoiceRecordBar
+import com.watchparty.app.feature.drive.GoogleDriveSheet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -202,7 +204,10 @@ fun RoomScreen(
     val roomMetaMap by vm.roomMetaMap.collectAsState()
     val starredMessages by vm.starredMessages.collectAsState()
     val globalWallpaperId by vm.chatWallpaperIdFlow.collectAsState()
-    val isSpotifyTrack = currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
+    val googleAccount by vm.googleAccount.collectAsState()
+    val driveState by vm.driveState.collectAsState()
+    val isDriveTrack = GoogleDriveManager.isDriveVideoKey(currentVideoId)
+    val isSpotifyTrack = !isDriveTrack && currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
     val roomMeta = roomMetaMap[controller.roomCode]
     val effectiveWallpaperId = roomMeta?.wallpaperId?.takeIf { it >= 0 } ?: globalWallpaperId
     val chatWallpaper = remember(effectiveWallpaperId) { ChatWallpaper.fromId(effectiveWallpaperId) }
@@ -235,6 +240,7 @@ fun RoomScreen(
     var showAudioMixerSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAddSongSheet by remember { mutableStateOf(false) }
+    var showDriveSheet by remember { mutableStateOf(false) }
     var showRoomInfoSheet by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -287,6 +293,7 @@ fun RoomScreen(
         val text = rawText.trim()
         val yt = parseYoutubeMessageLink(text)
         val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
+        val gd = if (yt == null && sp == null) GoogleDriveManager.parseDriveLink(text) else null
         return if (yt != null) {
             if (yt.playlistId != null) {
                 vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
@@ -304,6 +311,10 @@ fun RoomScreen(
                 controller.startLocalPlayback(vid)
             }
             true
+        } else if (gd != null) {
+            val vid = vm.playDriveLinkId(gd.fileId)
+            controller.startLocalPlayback(vid)
+            true
         } else {
             false
         }
@@ -313,6 +324,7 @@ fun RoomScreen(
         val text = rawText.trim()
         val yt = parseYoutubeMessageLink(text)
         val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
+        val gd = if (yt == null && sp == null) GoogleDriveManager.parseDriveLink(text) else null
         return if (yt != null) {
             if (yt.playlistId != null) {
                 vm.addPlaylistToQueue(yt.playlistId, yt.videoId)
@@ -330,6 +342,9 @@ fun RoomScreen(
             true
         } else if (sp != null) {
             vm.addSpotifyToQueue(sp)
+            true
+        } else if (gd != null) {
+            vm.queueDriveLinkId(gd.fileId)
             true
         } else {
             false
@@ -864,6 +879,7 @@ fun RoomScreen(
                             playing = currentVideoId.isNotBlank() && !controller.paused,
                             songTitle = currentSongTitle,
                             isSpotifyTrack = isSpotifyTrack,
+                            isDriveTrack = isDriveTrack,
                             crossfadeActive = controller.crossfadeActive,
                             queueCount = videoQueue.size,
                             palette = livePalette,
@@ -881,6 +897,7 @@ fun RoomScreen(
                                 controller.tab = 0
                                 browseHolder.openYoutubeSignIn()
                             },
+                            onOpenGoogleDrive = { showDriveSheet = true },
                         )
 
                         ReactionsBar(
@@ -961,6 +978,7 @@ fun RoomScreen(
                             val replyTarget = replyingTo
                             val yt = parseYoutubeMessageLink(text)
                             val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
+                            val gd = if (yt == null && sp == null) GoogleDriveManager.parseDriveLink(text) else null
                             if (yt != null) {
                                 if (yt.playlistId != null) {
                                     vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
@@ -981,6 +999,13 @@ fun RoomScreen(
                                     controller.startLocalPlayback(vid)
                                 }
                                 val extraMsg = text.replace(sp.matchedUrl, "").trim()
+                                if (extraMsg.isNotBlank()) {
+                                    vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
+                                }
+                            } else if (gd != null) {
+                                val vid = vm.playDriveLinkId(gd.fileId)
+                                controller.startLocalPlayback(vid)
+                                val extraMsg = text.replace(gd.matchedUrl, "").trim()
                                 if (extraMsg.isNotBlank()) {
                                     vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
                                 }
@@ -1092,7 +1117,61 @@ fun RoomScreen(
                 controller.tab = 1
             },
             onOpenFullBrowse = { controller.tab = 0 },
+            onOpenGoogleDrive = { showDriveSheet = true },
             onDismiss = { showAddSongSheet = false },
+        )
+    }
+
+    if (showDriveSheet) {
+        GoogleDriveSheet(
+            state = driveState,
+            firebaseSignedIn = googleAccount.signedIn,
+            inRoom = true,
+            accentColor = livePalette.accent,
+            onConnectDrive = {
+                val act = context.findActivity()
+                if (act != null) {
+                    vm.connectGoogleDrive(act) {
+                        if (GoogleDriveManager.isDriveVideoKey(currentVideoId)) {
+                            player.retry()
+                        }
+                    }
+                } else {
+                    Toast.makeText(context, "Unable to open Google sign-in right now", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDisconnectDrive = { vm.disconnectGoogleDrive() },
+            onRefresh = { vm.refreshDriveFiles() },
+            onOpenFolder = { folder -> vm.openDriveFolder(folder) },
+            onNavigateBreadcrumb = { idx -> vm.navigateDriveBreadcrumb(idx) },
+            onSearchQueryChange = { q -> vm.setDriveSearchQuery(q) },
+            onSearchSubmit = { q -> vm.searchDriveFiles(q) },
+            onSelectFilter = { filter -> vm.setDriveFilter(filter) },
+            onPlayFile = { file ->
+                val vid = vm.playDriveFile(file)
+                controller.startLocalPlayback(vid)
+                controller.tab = 1
+            },
+            onQueueFile = { file ->
+                val res = vm.queueDriveFile(file)
+                val msg = when (res) {
+                    MainViewModel.QueueAddResult.ADDED -> "Added ${file.name} to queue"
+                    MainViewModel.QueueAddResult.ALREADY_IN_QUEUE -> "Already in queue"
+                    MainViewModel.QueueAddResult.QUEUE_FULL -> "Queue is full"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+            onCreateFolder = { folderName, onDone -> vm.createDriveFolder(folderName, onDone) },
+            onRenameFile = { file, newName, onDone -> vm.renameDriveFile(file, newName, onDone) },
+            onShareFilePublic = { file, onDone -> vm.shareDriveFilePublic(file, onDone) },
+            onShareFileToChat = { file, makePublic, onDone -> vm.shareDriveFileToChat(file, makePublic, onDone) },
+            onBackupRoom = { onDone -> vm.backupActiveRoomToDrive(onDone) },
+            onTrashFile = { file, onDone -> vm.trashDriveFile(file, onDone) },
+            onDeleteFile = { file, onDone -> vm.deleteDriveFile(file, onDone) },
+            onDismiss = {
+                vm.clearDriveNotices()
+                showDriveSheet = false
+            },
         )
     }
 
@@ -1670,6 +1749,7 @@ private fun NowPlayingActionStrip(
     playing: Boolean,
     songTitle: String,
     isSpotifyTrack: Boolean,
+    isDriveTrack: Boolean = false,
     crossfadeActive: Boolean,
     queueCount: Int,
     palette: AmbientPalette,
@@ -1683,6 +1763,7 @@ private fun NowPlayingActionStrip(
     )
     val eqColor = when {
         crossfadeActive -> palette.accent
+        isDriveTrack -> Color(0xFF4285F4)
         isSpotifyTrack -> Color(0xFF1DB954)
         else -> palette.accent
     }
@@ -1728,8 +1809,9 @@ private fun NowPlayingActionStrip(
             )
             Text(
                 text = when {
-                    !hasVideo -> "Tap + Add for YouTube or Spotify"
+                    !hasVideo -> "Tap + Add for YouTube, Spotify, or Drive"
                     crossfadeActive -> "Crossfading smoothly…"
+                    isDriveTrack -> "Google Drive · Live Sync"
                     isSpotifyTrack -> "Spotify Sync · High Clarity"
                     else -> "YouTube Sync · Live"
                 },
@@ -1795,14 +1877,16 @@ private fun PlayerStatusBanner(
     palette: AmbientPalette = AmbientPalette.Default,
     onRetry: () -> Unit,
     onOpenYoutubeSignIn: () -> Unit,
+    onOpenGoogleDrive: () -> Unit = {},
 ) {
     if (!hasVideo || playerStatus.isBlank()) return
     val infoOnly = playerStatus.contains("loading", ignoreCase = true) ||
         playerStatus.contains("reconnecting", ignoreCase = true) ||
         playerStatus.contains("retrying", ignoreCase = true)
     if (infoOnly && progress.duration > 0.0) return
-    val isBlockMsg = playerStatus.contains("block", ignoreCase = true) ||
-        playerStatus.contains("sign-in", ignoreCase = true)
+    val isDrivePrompt = playerStatus.contains("drive", ignoreCase = true)
+    val isBlockMsg = !isDrivePrompt && (playerStatus.contains("block", ignoreCase = true) ||
+        playerStatus.contains("sign-in", ignoreCase = true))
     val bannerBg = if (infoOnly) palette.surfaceMid.copy(alpha = 0.72f) else Color(0xFF281219)
     val bannerBorder = if (infoOnly) palette.border else Wa.Red.copy(alpha = 0.45f)
     Row(
@@ -1824,7 +1908,24 @@ private fun PlayerStatusBanner(
             modifier = Modifier.weight(1f),
         )
         if (!infoOnly) {
-            if (isBlockMsg) {
+            if (isDrivePrompt) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF4285F4))
+                        .clickable(onClick = onOpenGoogleDrive)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Connect Drive",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                }
+            } else if (isBlockMsg) {
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier

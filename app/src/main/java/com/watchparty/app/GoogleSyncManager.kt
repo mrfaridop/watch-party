@@ -20,6 +20,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
+import com.watchparty.app.core.drive.GoogleDriveManager
 import com.watchparty.app.core.push.WatchPartyFirebase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -436,6 +437,7 @@ class GoogleSyncManager(private val appContext: Context) {
 
     private fun onAuthChanged(user: FirebaseUser?) {
         if (user == null) {
+            GoogleDriveManager.clearSession(sessionExpired = false)
             CrashReporter.setUser(uid = null, signedIn = false)
             authGeneration.incrementAndGet()
             lastBoundUid = null
@@ -473,6 +475,7 @@ class GoogleSyncManager(private val appContext: Context) {
         lastBoundEmail = email
 
         if (email.isNotBlank()) {
+            com.watchparty.app.core.keepalive.PresenceService.syncAccountNow(appContext)
             scope.launch {
                 ensureUserProfile(user.uid, email, display)
                 if (authGeneration.get() == gen && auth?.currentUser?.uid == user.uid) {
@@ -836,6 +839,7 @@ class GoogleSyncManager(private val appContext: Context) {
         lastBoundEmail = null
         detachFriendsListener()
         auth?.signOut()
+        GoogleDriveManager.clearSession(sessionExpired = false)
         _friends.value = emptyList()
         _incomingInvite.value?.let { RoomInviteNotifier.cancelNotification(appContext, it.roomCode) }
         _incomingInvite.value = null

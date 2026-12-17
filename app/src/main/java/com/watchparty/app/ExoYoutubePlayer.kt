@@ -40,6 +40,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.watchparty.app.core.drive.GoogleDriveManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -676,7 +677,25 @@ class ExoYoutubePlayer(context: Context) {
                 if (vid.isBlank()) return
                 val src = activeSource
                 if (src.isNotBlank()) failedSources.add(src)
-                YoutubeResolver.invalidateCache(vid)
+                if (GoogleDriveManager.isDriveVideoKey(vid)) {
+                    val httpCause = error.cause as? HttpDataSource.InvalidResponseCodeException
+                    val tokenMissing = GoogleDriveManager.getAccessTokenOrNull() == null
+                    if (httpCause?.responseCode == 401 || tokenMissing) {
+                        GoogleDriveManager.clearSession(sessionExpired = httpCause?.responseCode == 401)
+                        mediaReady = false
+                        cancelCrossfade(snapToFull = true)
+                        onStatus?.invoke(
+                            if (httpCause?.responseCode == 401) {
+                                "Google Drive session expired — connect Drive"
+                            } else {
+                                "Connect Google Drive to play this Drive file"
+                            },
+                        )
+                        return
+                    }
+                } else {
+                    YoutubeResolver.invalidateCache(vid)
+                }
                 retrySeekMs = if (exo.currentPosition > 0) exo.currentPosition else retrySeekMs
                 resumeAfterRetry = exo.playWhenReady || exo.isPlaying
                 if (errorRetries < 6) {
@@ -1676,8 +1695,10 @@ class ExoYoutubePlayer(context: Context) {
         val vid = currentVideoId
         if (vid.isBlank()) return
         cancelCrossfade(snapToFull = true)
-        YoutubeResolver.invalidateCache(vid)
-        YoutubeResolver.rotateVisitorData()
+        if (!GoogleDriveManager.isDriveVideoKey(vid)) {
+            YoutubeResolver.invalidateCache(vid)
+            YoutubeResolver.rotateVisitorData()
+        }
         failedSources.clear()
         retrySeq = (retrySeq + 1) % 6
         errorRetries = 0
@@ -1812,6 +1833,10 @@ class ExoYoutubePlayer(context: Context) {
             preferredSpotifyAudioQuality = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = true)
             selectedAudioPreset = currentPreferredAudioPreset()
             if (pendingTarget != videoId || resolveGen != gen) return
+            if (GoogleDriveManager.isDriveVideoKey(videoId)) {
+                resolveDriveMedia(videoId, gen)
+                return
+            }
             val skipSnapshot = synchronized(failedSources) { failedSources.toSet() }
             var streams: YoutubeResolver.Streams? = null
             var lastErr: String? = null
@@ -1962,6 +1987,133 @@ class ExoYoutubePlayer(context: Context) {
             }
         } finally {
             if (resolveGen == gen) resolving = false
+        }
+    }
+
+    private suspend fun resolveDriveMedia(videoId: String, gen: Long) {
+        val driveId = GoogleDriveManager.extractDriveFileId(videoId)
+        if (driveId == null) {
+            withContext(Dispatchers.Main) {
+                if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                mediaReady = false
+                cancelCrossfade(snapToFull = true)
+                onStatus?.invoke("Invalid Google Drive file link.")
+            }
+            return
+        }
+        val token = GoogleDriveManager.getAccessTokenOrNull()
+        if (token == null) {
+            withContext(Dispatchers.Main) {
+                if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                mediaReady = false
+                cancelCrossfade(snapToFull = true)
+                onStatus?.invoke("Connect Google Drive to play this Drive file")
+            }
+            return
+        }
+
+        val metaRes = GoogleDriveManager.fetchFileMeta(driveId)
+        if (pendingTarget != videoId || resolveGen != gen) return
+
+        val metaErr = metaRes.exceptionOrNull()
+        if (metaErr is GoogleDriveManager.UnauthorizedDriveException) {
+            GoogleDriveManager.clearSession(sessionExpired = true)
+            withContext(Dispatchers.Main) {
+                if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                mediaReady = false
+                cancelCrossfade(snapToFull = true)
+                onStatus?.invoke("Google Drive session expired — connect Drive")
+            }
+            return
+        }
+
+        val meta = metaRes.getOrNull()
+        if (meta == null) {
+            withContext(Dispatchers.Main) {
+                if (pendingTarget != videoId || resolveGen != gen) return@withContext
+                mediaReady = false
+                cancelCrossfade(snapToFull = true)
+                val msg = metaErr?.message?.take(80).orEmpty()
+                onStatus?.invoke(
+                    if (msg.contains("not found", ignoreCase = true) || msg.contains("404")) {
+                        "Drive file not found or not accessible on this Google account."
+                    } else {
+                        "Couldn't load Google Drive file (${msg.ifBlank { "check Drive connection" }}). Tap Retry."
+                    },
+                )
+            }
+            return
+        }
+
+        val streamUrl = GoogleDriveManager.mediaStreamUrl(driveId)
+        val title = meta.name.ifBlank { "Google Drive Media" }
+
+        withContext(Dispatchers.Main) {
+            if (pendingTarget != videoId || resolveGen != gen) return@withContext
+            onTitleResolved?.invoke(videoId, title)
+            ActivePlayerBridge.updateMetadata(title, "Google Drive")
+            val p = player
+            if (p == null) {
+                cancelCrossfade(snapToFull = true)
+                onStatus?.invoke("Video player is not ready.")
+                return@withContext
+            }
+            try {
+                currentStreams = null
+                activeSource = "gdrive"
+                availableHeights = emptyList()
+                selectedHeight = 0
+                activeLiveHeight = 0
+                hasCaptionsTrack = false
+                onCaptionsAvailabilityChanged?.invoke(false, captionsEnabled)
+
+                val httpFactory = CronetNetwork.buildHttpDataSourceFactory(
+                    context = appCtx,
+                    userAgent = "WatchParty/1.1.4 (Android)",
+                    useWebHeaders = false,
+                    cookieHeader = null,
+                    extraHeaders = mapOf("Authorization" to "Bearer $token"),
+                )
+                val dsFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+                val itemMeta = MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist("Google Drive")
+                    .build()
+                val mediaItem = MediaItem.Builder()
+                    .setUri(streamUrl)
+                    .setMediaMetadata(itemMeta)
+                    .build()
+                val source = ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
+
+                val queuedPlay = pendingPlayState
+                val queuedSeek = pendingSeekMs
+                pendingPlayState = null
+                pendingSeekMs = null
+                val startPosMs = (queuedSeek ?: retrySeekMs).coerceAtLeast(0L)
+                retrySeekMs = 0L
+                val shouldPlay = queuedPlay ?: resumeAfterRetry
+                if (queuedPlay != null) {
+                    resumeAfterRetry = queuedPlay
+                }
+
+                mediaReady = true
+                microSyncMultiplier = 1.0f
+                applyTrackLoudnessNormalization(null)
+                applyVolume()
+                applyEffectivePlaybackSpeed()
+                if (startPosMs > 0L) {
+                    p.setMediaSource(source, startPosMs)
+                } else {
+                    p.setMediaSource(source, /* resetPosition = */ true)
+                }
+                p.playWhenReady = shouldPlay
+                p.prepare()
+                onStatus?.invoke("")
+            } catch (_: Throwable) {
+                mediaReady = false
+                cancelCrossfade(snapToFull = true)
+                onStatus?.invoke("Couldn't start Google Drive stream. Tap Retry.")
+            }
         }
     }
 

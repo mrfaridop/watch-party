@@ -199,7 +199,7 @@ service cloud.firestore {
     }
 
     function isValidQueueId(val) {
-      return val is string && val.size() >= 1 && val.size() <= 32;
+      return val is string && val.size() >= 1 && val.size() <= 96;
     }
 
     function isValidRoomQueue(listVal) {
@@ -233,7 +233,7 @@ service cloud.firestore {
         && data.roomCode.matches('^[A-Z2-9]{12}$')
         && isValidRoomMemberEmails(data.memberEmails)
         && data.videoId is string
-        && data.videoId.size() <= 32
+        && data.videoId.size() <= 96
         && data.playing is bool
         && (data.position is int || data.position is float)
         && data.position >= 0

@@ -11,6 +11,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -252,11 +253,16 @@ class DeviceInstallTracker(private val appContext: Context) {
         _state.value = _state.value.copy(loading = true, error = null)
         scope.launch {
             try {
-                val snap = firestore.collection(COLLECTION)
+                val query = firestore.collection(COLLECTION)
                     .orderBy("lastSeenMs", Query.Direction.DESCENDING)
                     .limit(MAX_ADMIN_LIST_LIMIT)
-                    .get()
-                    .await()
+                val snap = try {
+                    query.get(Source.SERVER).await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    query.get().await()
+                }
                 val list = snap.documents.mapNotNull { doc ->
                     val id = doc.getString("installId")?.takeIf { it.isNotBlank() } ?: doc.id
                     val uid = doc.getString("uid").orEmpty()

@@ -6,7 +6,7 @@
     <string name="nav_calls">कॉल</string>
     <string name="nav_settings">सेटिंग्स</string>
     <string name="header_sub_chats">Watch Party · सिंक और चैट</string>
-    <string name="header_sub_watch">YouTube या Spotify लिंक चलाएँ</string>
+    <string name="header_sub_watch">YouTube, Spotify या Drive चलाएँ</string>
     <string name="header_sub_calls">हाल की इनवाइट और वॉयस कॉल</string>
     <string name="header_sub_settings">थीम, प्राइवेसी और अपडेट</string>
     <string name="incoming_invite_title">Watch Party कॉल आ रही है</string>
@@ -18,4 +18,5 @@
     <string name="label_push_sync">पुश नोटिफिकेशन (FCM)</string>
     <string name="label_offline_queue">ऑफलाइन मैसेज कतार</string>
     <string name="label_groups">ग्रुप Watch Party</string>
+    <string name="label_google_drive">Google Drive</string>
 </resources>

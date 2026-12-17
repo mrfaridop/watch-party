@@ -12,6 +12,10 @@ import com.watchparty.app.core.db.CallLogRecord
 import com.watchparty.app.core.db.RoomMetaRecord
 import com.watchparty.app.core.db.StarredMessageRecord
 import com.watchparty.app.core.db.WatchPartyDb
+import com.watchparty.app.core.drive.DriveFileItem
+import com.watchparty.app.core.drive.DriveFilter
+import com.watchparty.app.core.drive.DriveUiState
+import com.watchparty.app.core.drive.GoogleDriveManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,6 +57,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.watchparty.app.core.sync.GroupRoomManager.groupsFlow
     val groupCloudStatusFlow: StateFlow<String> = com.watchparty.app.core.sync.GroupRoomManager.cloudStatusFlow
     val dbRevisionFlow: StateFlow<Long> = WatchPartyDb.revisionFlow
+    val driveState: StateFlow<DriveUiState> = GoogleDriveManager.state
 
     private val _outboxPendingCount = MutableStateFlow(0)
     val outboxPendingCount: StateFlow<Int> = _outboxPendingCount.asStateFlow()
@@ -469,9 +474,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun displayTitle(videoId: String): String =
-        _videoTitles.value[videoId]?.takeIf { it.isNotBlank() } ?: videoId
+        _videoTitles.value[videoId]?.takeIf { it.isNotBlank() }
+            ?: GoogleDriveManager.getCachedTitle(videoId)
+            ?: videoId
 
     fun resolveVideoTitle(videoId: String) {
+        if (GoogleDriveManager.isDriveVideoKey(videoId)) {
+            if (_videoTitles.value.containsKey(videoId)) return
+            GoogleDriveManager.getCachedTitle(videoId)?.let {
+                cacheVideoTitle(videoId, it)
+                return
+            }
+            if (!GoogleDriveManager.isConnected() || !titleInFlight.add(videoId)) return
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val title = GoogleDriveManager.fetchFileMeta(videoId).getOrNull()?.name
+                    if (!title.isNullOrBlank()) {
+                        cacheVideoTitle(videoId, title)
+                    }
+                } finally {
+                    titleInFlight.remove(videoId)
+                }
+            }
+            return
+        }
         if (videoId.length != 11) return
         if (_videoTitles.value.containsKey(videoId)) return
         YoutubeResolver.getCachedTitle(videoId)?.let {
@@ -1310,9 +1336,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         addMessage(msg)
     }
 
-    /** Posts a system message with the real human-readable song title instead of raw 11-char IDs. */
+    /** Posts a system message with the real human-readable song title instead of raw IDs. */
     fun addVideoSystemMessage(videoId: String, prefix: String) {
         if (videoId.isBlank()) return
+        if (GoogleDriveManager.isDriveVideoKey(videoId)) {
+            val cachedDrive = _videoTitles.value[videoId]?.takeIf { it.isNotBlank() }
+                ?: GoogleDriveManager.getCachedTitle(videoId)?.also { cacheVideoTitle(videoId, it) }
+            if (cachedDrive != null) {
+                addSystemMessage("$prefix: $cachedDrive")
+                return
+            }
+            if (!GoogleDriveManager.isConnected()) {
+                addSystemMessage(prefix)
+                return
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                val fetched = GoogleDriveManager.fetchFileMeta(videoId).getOrNull()?.name?.takeIf { it.isNotBlank() }
+                withContext(Dispatchers.Main) {
+                    if (fetched != null) {
+                        cacheVideoTitle(videoId, fetched)
+                        addSystemMessage("$prefix: $fetched")
+                    } else {
+                        addSystemMessage(prefix)
+                    }
+                }
+            }
+            return
+        }
         val cached = _videoTitles.value[videoId]?.takeIf { it.isNotBlank() }
             ?: YoutubeResolver.getCachedTitle(videoId)?.takeIf { it.isNotBlank() }?.also {
                 cacheVideoTitle(videoId, it)
@@ -1378,11 +1428,168 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadVideo(videoId: String) {
         if (videoId.isBlank()) return
-        val src = if (videoId in _spotifyVideoIds.value) "spotify" else "youtube"
+        val src = when {
+            GoogleDriveManager.isDriveVideoKey(videoId) -> "gdrive"
+            videoId in _spotifyVideoIds.value -> "spotify"
+            else -> "youtube"
+        }
         CrashReporter.setRoomContext(roomCode = _activeRoom.value?.code, videoId = videoId, source = src)
         CrashReporter.log("Loaded $src video: $videoId")
         switchCurrentVideo(videoId)
         client?.sendLoad(videoId)
+    }
+
+    fun connectGoogleDrive(activity: Activity, onConnected: () -> Unit = {}) {
+        GoogleDriveManager.connect(activity, googleSync.firebaseAuth, onConnected)
+    }
+
+    fun disconnectGoogleDrive() {
+        GoogleDriveManager.clearSession(sessionExpired = false)
+    }
+
+    fun refreshDriveFiles() = GoogleDriveManager.refreshFiles()
+
+    fun openDriveFolder(folder: DriveFileItem) = GoogleDriveManager.openFolder(folder)
+
+    fun navigateDriveBreadcrumb(index: Int) = GoogleDriveManager.navigateToBreadcrumb(index)
+
+    fun setDriveSearchQuery(query: String) = GoogleDriveManager.setSearchQuery(query)
+
+    fun searchDriveFiles(query: String) = GoogleDriveManager.searchFiles(query)
+
+    fun setDriveFilter(filter: DriveFilter) = GoogleDriveManager.setFilter(filter)
+
+    fun clearDriveNotices() = GoogleDriveManager.clearNotices()
+
+    fun createDriveFolder(name: String, onDone: (Result<DriveFileItem>) -> Unit = {}) =
+        GoogleDriveManager.createFolder(name, onDone)
+
+    fun renameDriveFile(file: DriveFileItem, newName: String, onDone: (Result<DriveFileItem>) -> Unit = {}) =
+        GoogleDriveManager.renameFile(file, newName) { res ->
+            res.onSuccess { updated ->
+                val key = GoogleDriveManager.driveVideoKey(updated.id)
+                if (_currentVideoId.value == key || key in _videoQueue.value) {
+                    cacheVideoTitle(key, updated.name)
+                }
+            }
+            onDone(res)
+        }
+
+    fun shareDriveFilePublic(file: DriveFileItem, onDone: (Result<String>) -> Unit = {}) =
+        GoogleDriveManager.setAnyoneReadable(file, onDone)
+
+    fun trashDriveFile(file: DriveFileItem, onDone: (Result<Unit>) -> Unit = {}) =
+        GoogleDriveManager.moveToTrash(file, onDone)
+
+    fun deleteDriveFile(file: DriveFileItem, onDone: (Result<Unit>) -> Unit = {}) =
+        GoogleDriveManager.deletePermanently(file, onDone)
+
+    fun playDriveFile(file: DriveFileItem): String {
+        val key = GoogleDriveManager.driveVideoKey(file.id)
+        markYoutubeVideo(key)
+        cacheVideoTitle(key, file.name)
+        loadVideo(key)
+        addVideoSystemMessage(key, "You loaded from Drive")
+        return key
+    }
+
+    fun playDriveLinkId(fileId: String): String {
+        val key = GoogleDriveManager.driveVideoKey(fileId)
+        markYoutubeVideo(key)
+        GoogleDriveManager.getCachedTitle(key)?.let { cacheVideoTitle(key, it) }
+        loadVideo(key)
+        addVideoSystemMessage(key, "You loaded from Drive")
+        return key
+    }
+
+    fun queueDriveFile(file: DriveFileItem): QueueAddResult {
+        val key = GoogleDriveManager.driveVideoKey(file.id)
+        markYoutubeVideo(key)
+        cacheVideoTitle(key, file.name)
+        val res = addToQueue(key)
+        when (res) {
+            QueueAddResult.ADDED -> addSystemMessage("Added from Drive: ${file.name.take(90)}")
+            QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("File is already in the queue")
+            QueueAddResult.QUEUE_FULL -> addSystemMessage("Queue is full (max ${effectiveQueueCap()} items)")
+        }
+        return res
+    }
+
+    fun queueDriveLinkId(fileId: String): QueueAddResult {
+        val key = GoogleDriveManager.driveVideoKey(fileId)
+        markYoutubeVideo(key)
+        GoogleDriveManager.getCachedTitle(key)?.let { cacheVideoTitle(key, it) }
+        val res = addToQueue(key)
+        when (res) {
+            QueueAddResult.ADDED -> addVideoSystemMessage(key, "Added from Drive")
+            QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("File is already in the queue")
+            QueueAddResult.QUEUE_FULL -> addSystemMessage("Queue is full (max ${effectiveQueueCap()} items)")
+        }
+        return res
+    }
+
+    fun shareDriveFileToChat(
+        file: DriveFileItem,
+        enablePublicLink: Boolean,
+        onDone: (String?) -> Unit = {},
+    ) {
+        if (enablePublicLink) {
+            GoogleDriveManager.setAnyoneReadable(file) { res ->
+                res.onSuccess { link ->
+                    sendChat("📁 ${file.name.take(90)}\n$link")
+                    onDone(null)
+                }.onFailure { err ->
+                    onDone(err.message ?: "Couldn't enable sharing for this Drive file")
+                }
+            }
+        } else {
+            val link = GoogleDriveManager.shareWebUrl(file.id, file.webViewLink)
+            sendChat("📁 ${file.name.take(90)}\n$link")
+            onDone(null)
+        }
+    }
+
+    fun backupActiveRoomToDrive(onDone: (Result<DriveFileItem>) -> Unit = {}) {
+        val room = _activeRoom.value
+        if (room == null) {
+            onDone(Result.failure(IllegalStateException("Open a room first to back up its chat.")))
+            return
+        }
+        val payload = org.json.JSONObject().apply {
+            put("roomCode", room.code)
+            put("roomTitle", room.title)
+            put("exportedAtMs", System.currentTimeMillis())
+            put("currentMediaId", _currentVideoId.value)
+            put("currentMediaTitle", displayTitle(_currentVideoId.value))
+            put("queue", org.json.JSONArray(_videoQueue.value))
+            val msgArr = org.json.JSONArray()
+            _messages.value.takeLast(400).forEach { m ->
+                if (!m.deleted) {
+                    msgArr.put(
+                        org.json.JSONObject().apply {
+                            put("id", m.id)
+                            put("sender", m.name)
+                            put("timestampMs", m.ts)
+                            put("text", m.text)
+                        },
+                    )
+                }
+            }
+            put("messages", msgArr)
+        }.toString(2)
+
+        val safeRoom = room.title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifBlank { room.code }
+        val fileName = "WatchParty_${safeRoom}_${System.currentTimeMillis() / 1000L}.json"
+        GoogleDriveManager.uploadBytesFile(
+            name = fileName,
+            mimeType = "application/json",
+            bytes = payload.toByteArray(Charsets.UTF_8),
+        ) { res ->
+            res.onSuccess {
+                addSystemMessage("Backed up room chat & queue to Google Drive (${it.name})")
+            }
+            onDone(res)
+        }
     }
 
     enum class QueueAddResult { ADDED, ALREADY_IN_QUEUE, QUEUE_FULL }

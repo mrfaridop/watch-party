@@ -69,7 +69,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.watchparty.app.core.db.CallDirection
+import com.watchparty.app.core.drive.GoogleDriveManager
 import com.watchparty.app.core.security.AppLockManager
+import com.watchparty.app.feature.drive.GoogleDriveSheet
 import com.watchparty.app.feature.home.GlobalStarredSheet
 import com.watchparty.app.feature.home.HomeCallsTab
 import com.watchparty.app.feature.home.HomeChatsTab
@@ -158,12 +160,14 @@ fun HomeScreen(
     val roomMetaMap by vm.roomMetaMap.collectAsState()
     val callLogs by vm.callLogs.collectAsState()
     val starredMessages by vm.starredMessages.collectAsState()
+    val driveState by vm.driveState.collectAsState()
     val wp = LocalWpColors.current
     val pagerTabs = HomeTab.entries
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagerTabs.size })
     val pagerScope = rememberCoroutineScope()
     val selectedTab = pagerTabs[pagerState.currentPage.coerceIn(0, pagerTabs.lastIndex)]
     var showStarredSheet by remember { mutableStateOf(false) }
+    var showDriveSheet by remember { mutableStateOf(false) }
     val appLockSupported = remember(context) { AppLockManager.canAuthenticate(context) }
     val totalUnread = remember(roomMetaMap) { roomMetaMap.values.sumOf { it.unreadCount } }
     val missedCallsCount = remember(callLogs) { callLogs.count { it.direction == CallDirection.MISSED } }
@@ -388,16 +392,23 @@ fun HomeScreen(
                     HomeWatchTab(
                         friends = savedFriends,
                         nowMs = nowMs,
+                        driveConnected = driveState.connected,
+                        driveAccountEmail = driveState.accountEmail,
+                        onOpenGoogleDrive = { showDriveSheet = true },
                         onJoinSelfRoom = { vm.joinGoogleSelfRoom(name) },
                         onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
                         onQuickPlayLink = { raw ->
                             val yt = parseYoutubeMessageLink(raw)
                             val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(raw) else null
+                            val gd = if (yt == null && sp == null) GoogleDriveManager.parseDriveLink(raw) else null
                             if (!googleAccount.signedIn) {
                                 Toast.makeText(context, "Sign in with Google on Chats tab first", Toast.LENGTH_SHORT).show()
                                 pagerScope.launch { pagerState.animateScrollToPage(0) }
-                            } else if (yt == null && sp == null) {
-                                Toast.makeText(context, "Paste a valid YouTube or Spotify link", Toast.LENGTH_SHORT).show()
+                            } else if (yt == null && sp == null && gd == null) {
+                                Toast.makeText(context, "Paste a valid YouTube, Spotify, or Drive link", Toast.LENGTH_SHORT).show()
+                            } else if (gd != null && !driveState.connected) {
+                                Toast.makeText(context, "Connect Google Drive to stream Drive files", Toast.LENGTH_SHORT).show()
+                                showDriveSheet = true
                             } else {
                                 vm.joinGoogleSelfRoom(name)
                                 if (yt != null) {
@@ -409,6 +420,8 @@ fun HomeScreen(
                                     }
                                 } else if (sp != null) {
                                     vm.loadSpotifyLink(sp) { }
+                                } else if (gd != null) {
+                                    vm.playDriveLinkId(gd.fileId)
                                 }
                             }
                         },
@@ -465,6 +478,8 @@ fun HomeScreen(
                         starredCount = starredMessages.size,
                         keepAliveStatus = keepAliveStatus,
                         presenceActive = presenceActive,
+                        driveConnected = driveState.connected,
+                        driveAccountEmail = driveState.accountEmail,
                         isAdmin = isAdminUser,
                         versionLabel = "v${updateState.currentVersionName} (${updateState.currentVersionCode})",
                         onEditName = { clean ->
@@ -472,6 +487,7 @@ fun HomeScreen(
                             vm.updateDisplayName(clean)
                         },
                         onSignOut = { activity?.let { vm.signOutGoogle(it) } },
+                        onOpenGoogleDrive = { showDriveSheet = true },
                         onSelectThemeMode = { vm.setThemeMode(it) },
                         onSelectLanguage = { tag ->
                             vm.setAppLanguage(tag)
@@ -508,6 +524,7 @@ fun HomeScreen(
                             ).show()
                         },
                         onOpenAutostart = { BackgroundKeepAlive.openOemAutostartOrAppSettings(context) },
+                        onOpenOemBattery = { BackgroundKeepAlive.openOemBatterySaver(context) },
                         onCheckUpdates = {
                             vm.checkForUpdates(manual = true) { available, msg ->
                                 if (available) showUpdateDialog = true
@@ -583,6 +600,64 @@ fun HomeScreen(
             },
             onPublishUpdate = { code, verName, apkUrl, pageUrl, notes, onDone ->
                 vm.publishAppUpdate(code, verName, apkUrl, pageUrl, notes, onDone)
+            },
+        )
+    }
+
+    if (showDriveSheet) {
+        GoogleDriveSheet(
+            state = driveState,
+            firebaseSignedIn = googleAccount.signedIn,
+            inRoom = activeRoom != null,
+            accentColor = wp.accent,
+            onConnectDrive = {
+                val act = activity
+                if (act != null) {
+                    vm.connectGoogleDrive(act)
+                } else {
+                    Toast.makeText(context, "Unable to open Google sign-in right now", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDisconnectDrive = { vm.disconnectGoogleDrive() },
+            onRefresh = { vm.refreshDriveFiles() },
+            onOpenFolder = { folder -> vm.openDriveFolder(folder) },
+            onNavigateBreadcrumb = { idx -> vm.navigateDriveBreadcrumb(idx) },
+            onSearchQueryChange = { q -> vm.setDriveSearchQuery(q) },
+            onSearchSubmit = { q -> vm.searchDriveFiles(q) },
+            onSelectFilter = { filter -> vm.setDriveFilter(filter) },
+            onPlayFile = { file ->
+                if (!googleAccount.signedIn) {
+                    Toast.makeText(context, "Please complete sign-in first", Toast.LENGTH_SHORT).show()
+                } else {
+                    if (activeRoom == null) {
+                        vm.joinGoogleSelfRoom(name)
+                    }
+                    val vid = vm.playDriveFile(file)
+                    activeController?.startLocalPlayback(vid)
+                }
+            },
+            onQueueFile = { file ->
+                if (activeRoom == null) {
+                    vm.joinGoogleSelfRoom(name)
+                }
+                val res = vm.queueDriveFile(file)
+                val msg = when (res) {
+                    MainViewModel.QueueAddResult.ADDED -> "Added ${file.name} to queue"
+                    MainViewModel.QueueAddResult.ALREADY_IN_QUEUE -> "Already in queue"
+                    MainViewModel.QueueAddResult.QUEUE_FULL -> "Queue is full"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+            onCreateFolder = { folderName, onDone -> vm.createDriveFolder(folderName, onDone) },
+            onRenameFile = { file, newName, onDone -> vm.renameDriveFile(file, newName, onDone) },
+            onShareFilePublic = { file, onDone -> vm.shareDriveFilePublic(file, onDone) },
+            onShareFileToChat = { file, makePublic, onDone -> vm.shareDriveFileToChat(file, makePublic, onDone) },
+            onBackupRoom = { onDone -> vm.backupActiveRoomToDrive(onDone) },
+            onTrashFile = { file, onDone -> vm.trashDriveFile(file, onDone) },
+            onDeleteFile = { file, onDone -> vm.deleteDriveFile(file, onDone) },
+            onDismiss = {
+                vm.clearDriveNotices()
+                showDriveSheet = false
             },
         )
     }

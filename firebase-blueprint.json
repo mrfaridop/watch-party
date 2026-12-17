@@ -158,11 +158,11 @@
         },
         "memberEmails": {
           "type": "array",
-          "description": "1 or 2 normalized lowercase Google emails authorized to access this room."
+          "description": "1 to 12 normalized lowercase Google emails authorized to access this room."
         },
         "videoId": {
           "type": "string",
-          "maxLength": 32
+          "maxLength": 96
         },
         "playing": {
           "type": "boolean"
@@ -187,7 +187,7 @@
         },
         "queue": {
           "type": "array",
-          "description": "Bounded list (max 50) of queued YouTube video IDs."
+          "description": "Bounded list (max 50) of queued YouTube video IDs or Google Drive file keys (gd:<fileId>)."
         },
         "lastReactionId": {
           "type": "string",
@@ -675,6 +675,128 @@
         "firstSeenAt",
         "updatedAt"
       ]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Shared group Watch Party room invite and presence document for 2 to 12 verified Google members.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Deterministic 12-character shared room code.",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^[A-Z2-9]{12}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title for the group Watch Party.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "2 to 12 unique normalized lowercase Google email addresses of group members."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "activeByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "activeByName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "activeAtMs": {
+          "type": "integer"
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "inviteByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "inviteByName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "inviteAtMs": {
+          "type": "integer"
+        },
+        "inviteStatus": {
+          "type": "string",
+          "enum": ["", "ringing", "joined", "cancelled"]
+        },
+        "inviteResponseByName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "inviteResponseAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomCode", "title", "memberEmails", "createdByUid", "createdByEmail", "createdByName", "createdAt", "updatedAt"]
+    },
+    "FcmToken": {
+      "title": "FcmToken",
+      "description": "Device Firebase Cloud Messaging push registration token keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this device push token.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "token": {
+          "type": "string",
+          "description": "FCM device registration token string.",
+          "minLength": 20,
+          "maxLength": 4096
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android"]
+        },
+        "appVersionCode": {
+          "type": "integer",
+          "description": "Installed Watch Party Android integer versionCode."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "token", "platform", "appVersionCode", "updatedAt"]
     }
   },
   "firestore": {
@@ -740,6 +862,18 @@
         "$ref": "#/entities/DeviceInstall"
       },
       "description": "Per-device app installation records readable in bulk only by verified admins."
+    },
+    "/groupInvites/{groupId}": {
+      "schema": {
+        "$ref": "#/entities/GroupInvite"
+      },
+      "description": "Shared 2-to-12 member group Watch Party pairings and invite ring signals."
+    },
+    "/fcmTokens/{uid}": {
+      "schema": {
+        "$ref": "#/entities/FcmToken"
+      },
+      "description": "Private FCM device push registration token keyed by Firebase Auth UID."
     }
   }
 }

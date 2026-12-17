@@ -83,6 +83,7 @@ import com.watchparty.app.KeepAliveStatus
 import com.watchparty.app.GoogleAccountState
 import com.watchparty.app.GradientButton
 import com.watchparty.app.HyperSquircleShape
+import com.watchparty.app.feature.drive.DriveTriangleLogo
 import com.watchparty.app.LocalWpColors
 import com.watchparty.app.SavedFriendPair
 import com.watchparty.app.SectionCard
@@ -978,6 +979,9 @@ fun HomeChatsTab(
 fun HomeWatchTab(
     friends: List<SavedFriendPair>,
     nowMs: Long,
+    driveConnected: Boolean = false,
+    driveAccountEmail: String = "",
+    onOpenGoogleDrive: () -> Unit = {},
     onJoinSelfRoom: () -> Unit,
     onJoinFriend: (SavedFriendPair) -> Unit,
     onQuickPlayLink: (String) -> Unit,
@@ -1001,12 +1005,12 @@ fun HomeWatchTab(
         SectionCard(dark = wp.isDark, padding = 18.dp) {
             SectionLabel("Quick Watch", dark = wp.isDark)
             Spacer(Modifier.height(6.dp))
-            Text("Paste any YouTube or Spotify link to open a synced room instantly.", color = wp.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+            Text("Paste any YouTube, Spotify, or Google Drive link to open a synced room instantly.", color = wp.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
             Spacer(Modifier.height(12.dp))
             WaTextField(
                 value = link,
                 onValueChange = { link = it.take(300) },
-                placeholder = "https://youtu.be/... or Spotify link",
+                placeholder = "YouTube, Spotify, or drive.google.com link",
                 dark = wp.isDark,
                 height = 48.dp,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
@@ -1020,6 +1024,52 @@ fun HomeWatchTab(
                 modifier = Modifier.fillMaxWidth(),
                 height = 46.dp,
             )
+        }
+
+        SectionCard(dark = wp.isDark, padding = 16.dp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hyperClickable(pressedScale = 0.985f, onClick = onOpenGoogleDrive),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(HyperSquircleShape)
+                        .background(wp.navIndicator),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DriveTriangleLogo(size = 24.dp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.label_google_drive),
+                        color = wp.ink,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                    )
+                    Text(
+                        text = if (driveConnected) {
+                            driveAccountEmail.ifBlank { "Connected · Browse & stream Drive videos" }
+                        } else {
+                            "Sign in to browse folders & stream Drive videos"
+                        },
+                        color = if (driveConnected) wp.accent else wp.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (driveConnected) "Browse" else "Connect",
+                    color = wp.accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                )
+            }
         }
 
         if (liveFriends.isNotEmpty()) {
@@ -1257,10 +1307,13 @@ fun HomeSettingsTab(
     starredCount: Int,
     keepAliveStatus: KeepAliveStatus,
     presenceActive: Boolean = false,
+    driveConnected: Boolean = false,
+    driveAccountEmail: String = "",
     isAdmin: Boolean,
     versionLabel: String,
     onEditName: (String) -> Unit,
     onSignOut: () -> Unit,
+    onOpenGoogleDrive: () -> Unit = {},
     onSelectThemeMode: (Int) -> Unit,
     onSelectLanguage: (String) -> Unit = {},
     onSelectWallpaper: (Int) -> Unit,
@@ -1277,6 +1330,7 @@ fun HomeSettingsTab(
     onOpenExactAlarms: () -> Unit = {},
     onStartKeepAliveService: () -> Unit = {},
     onOpenAutostart: () -> Unit,
+    onOpenOemBattery: () -> Unit = {},
     onCheckUpdates: () -> Unit,
     onOpenAdmin: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1333,6 +1387,15 @@ fun HomeSettingsTab(
                     )
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = wp.line)
+            Spacer(Modifier.height(4.dp))
+            SettingLinkRow(
+                title = stringResource(R.string.label_google_drive),
+                badge = if (driveConnected) driveAccountEmail.ifBlank { "Connected" } else "Connect",
+                good = driveConnected,
+                onClick = onOpenGoogleDrive,
+            )
         }
 
         // Appearance
@@ -1513,6 +1576,23 @@ fun HomeSettingsTab(
                 good = true,
                 onClick = onOpenAutostart,
             )
+            if (keepAliveStatus.isXiaomiHyperOs || keepAliveStatus.hasOemBatteryScreen) {
+                SettingLinkRow(
+                    title = "${keepAliveStatus.oemLabel} battery",
+                    badge = "No restrictions",
+                    good = keepAliveStatus.batteryUnrestricted,
+                    onClick = onOpenOemBattery,
+                )
+            }
+            if (keepAliveStatus.isXiaomiHyperOs) {
+                Text(
+                    text = "For instant recovery after Recents swipe or RAM Boost: enable Autostart, set battery to No restrictions, and lock Watch Party in Recents.",
+                    color = wp.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
             SettingLinkRow(
                 title = stringResource(R.string.label_push_sync),
                 badge = fcmStatus,
