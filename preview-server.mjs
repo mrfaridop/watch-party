@@ -6,6 +6,7 @@ const ROOT = process.cwd();
 const PORT = 3000;
 const GRADLE_RELEASE_UNIVERSAL = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
+const PREVIEW_APK_PATH = path.join(ROOT, '.build-outputs', 'WatchParty.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
 const GRADLE_FILE = path.join(ROOT, 'app', 'build.gradle.kts');
@@ -136,7 +137,7 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
   const { version: VERSION, buildNum: BUILD_NUM, githubApkUrl: GITHUB_APK_URL, releaseNotes: RELEASE_NOTES } = readAppMeta();
-  const activeReleaseApk = pickExistingFile(GRADLE_RELEASE_UNIVERSAL, APK_PATH, GRADLE_RELEASE_ARM64);
+  const activeReleaseApk = pickExistingFile(GRADLE_RELEASE_UNIVERSAL, PREVIEW_APK_PATH, APK_PATH, GRADLE_RELEASE_ARM64);
 
   if (urlPath === '/version.json') {
     const payload = JSON.stringify({

@@ -12,3 +12,5 @@ keystore.properties
 captures/
 .externalNativeBuild/
 .cxx/
+/WatchParty.apk
+release-artifacts/

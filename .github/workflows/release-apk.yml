@@ -25,11 +25,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Extract version, release notes & check prebuilt APK
+      - name: Extract version & release notes
         id: meta
         run: |
           python3 - <<'PY'
-          import glob, os, pathlib, re, subprocess
+          import os, pathlib, re
 
           text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
           ver_name_m = re.search(r'versionName\s*=\s*"([^"]+)"', text)
@@ -47,70 +47,22 @@ jobs:
           ref_name = os.environ.get("GITHUB_REF_NAME", "")
           tag = ref_name if (ref_type == "tag" and ref_name.startswith("v")) else f"v{version_name}"
 
-          EXPECTED_SHA1 = "4627c7bdfc35bc1c93149966a316b0f3fc360d4a"
-          use_prebuilt = False
-          apk_path = pathlib.Path("WatchParty.apk")
-
-          if apk_path.is_file() and apk_path.stat().st_size > 1_000_000:
-              sdk_roots = [
-                  os.environ.get("ANDROID_HOME", ""),
-                  os.environ.get("ANDROID_SDK_ROOT", ""),
-                  "/usr/local/lib/android/sdk",
-                  "/opt/android/sdk",
-              ]
-              aapt2_candidates = []
-              apksigner_candidates = []
-              for root in sdk_roots:
-                  if root:
-                      aapt2_candidates.extend(glob.glob(f"{root}/build-tools/*/aapt2"))
-                      apksigner_candidates.extend(glob.glob(f"{root}/build-tools/*/apksigner"))
-              aapt2_candidates.sort()
-              apksigner_candidates.sort()
-              if aapt2_candidates and apksigner_candidates:
-                  res = subprocess.run(
-                      [aapt2_candidates[-1], "dump", "badging", str(apk_path)],
-                      text=True,
-                      capture_output=True,
-                  )
-                  sig = subprocess.run(
-                      [apksigner_candidates[-1], "verify", "--print-certs", str(apk_path)],
-                      text=True,
-                      capture_output=True,
-                  )
-                  first_line = (res.stdout.splitlines() or [""])[0]
-                  if (
-                      res.returncode == 0
-                      and f"versionCode='{version_code}'" in first_line
-                      and f"versionName='{version_name}'" in first_line
-                      and sig.returncode == 0
-                      and EXPECTED_SHA1 in sig.stdout.lower()
-                  ):
-                      use_prebuilt = True
-                      print(f"Verified prebuilt signed WatchParty.apk matches v{version_name} (Build {version_code}) & SHA-1 {EXPECTED_SHA1}.")
-                  else:
-                      print(f"Prebuilt WatchParty.apk mismatch ({first_line}); will rebuild from source.")
-              else:
-                  print("aapt2/apksigner not found; will rebuild from source.")
-
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"version_name={version_name}\n")
               out.write(f"version_code={version_code}\n")
               out.write(f"tag={tag}\n")
-              out.write(f"use_prebuilt={'true' if use_prebuilt else 'false'}\n")
               out.write("release_notes<<EOF\n")
               out.write(f"{release_notes}\n")
               out.write("EOF\n")
           PY
 
       - name: Set up JDK 21
-        if: steps.meta.outputs.use_prebuilt != 'true'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Accept preinstalled Android SDK licenses
-        if: steps.meta.outputs.use_prebuilt != 'true'
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
@@ -121,11 +73,9 @@ jobs:
           fi
 
       - name: Set up Gradle
-        if: steps.meta.outputs.use_prebuilt != 'true'
         uses: gradle/actions/setup-gradle@v6
 
       - name: Ensure unified signing keystore & Firebase config
-        if: steps.meta.outputs.use_prebuilt != 'true'
         run: |
           rm -f keystore.properties release.keystore
           if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
@@ -138,7 +88,6 @@ jobs:
           echo "Using unified Watch Party keystore (alias: androiddebugkey, SHA-1: 46:27:C7:BD:FC:35:BC:1C:93:14:99:66:A3:16:B0:F3:FC:36:0D:4A)."
 
       - name: Build release APK
-        if: steps.meta.outputs.use_prebuilt != 'true'
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -148,23 +97,18 @@ jobs:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
-          USE_PREBUILT: ${{ steps.meta.outputs.use_prebuilt }}
         run: |
-          if [ "$USE_PREBUILT" = "true" ]; then
-            APK_SRC="WatchParty.apk"
-          else
-            APK_SRC=""
-            for candidate in \
-              "app/build/outputs/apk/release/app-release.apk" \
-              "app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
-              app/build/outputs/apk/release/*-release.apk
-            do
-              if [ -f "$candidate" ]; then
-                APK_SRC="$candidate"
-                break
-              fi
-            done
-          fi
+          APK_SRC=""
+          for candidate in \
+            "app/build/outputs/apk/release/app-release.apk" \
+            "app/build/outputs/apk/release/app-arm64-v8a-release.apk" \
+            app/build/outputs/apk/release/*-release.apk
+          do
+            if [ -f "$candidate" ]; then
+              APK_SRC="$candidate"
+              break
+            fi
+          done
 
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "Release APK not found in app/build/outputs/apk/release/" >&2
