@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 126
-        versionName = "1.1.10"
+        versionCode = 127
+        versionName = "1.1.11"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.10 (Build 126): Added generic On Call / Busy / Free status chip next to Mic on Admin Dashboard Device cards (via AudioManager mode with zero extra permissions or Firestore writes), user-controlled Share call status toggle in Settings, and live-deployed optional callStatus Firestore rules.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.11 (Build 127): Migrated from embedded Cronet to Google Play Services Cronet to reduce APK size by ~5.4 MB with automatic DefaultHttpDataSource fallback, and updated preview-server.mjs to read version metadata from Gradle.")
     }
 
     val unifiedKeystoreB64 = (
