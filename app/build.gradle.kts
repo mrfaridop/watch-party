@@ -140,8 +140,8 @@ android {
         resValue("string", "wp_firebase_sender_id", fbStr("messagingSenderId"))
         resValue("string", "wp_google_web_client_id", fbStr("oAuthClientId"))
         resValue("string", "wp_update_base_url", "")
-        resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
+        resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
+        resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_release_notes", "Watch Party v1.1.11 (Build 127): Migrated from embedded Cronet to Google Play Services Cronet to reduce APK size by ~5.4 MB with automatic DefaultHttpDataSource fallback, and updated preview-server.mjs to read version metadata from Gradle.")
     }
 

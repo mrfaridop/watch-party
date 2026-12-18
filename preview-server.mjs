@@ -9,10 +9,10 @@ const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', '
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
 const GRADLE_FILE = path.join(ROOT, 'app', 'build.gradle.kts');
-const FALLBACK_VERSION = '1.1.10';
-const FALLBACK_BUILD_NUM = 126;
-const FALLBACK_GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const FALLBACK_RELEASE_NOTES = 'Watch Party v1.1.10 (Build 126): Added generic On Call / Busy / Free status chip next to Mic on Admin Dashboard Device cards (via AudioManager mode with zero extra permissions or Firestore writes), user-controlled Share call status toggle in Settings, and live-deployed optional callStatus Firestore rules.';
+const FALLBACK_VERSION = '1.1.11';
+const FALLBACK_BUILD_NUM = 127;
+const FALLBACK_GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk';
+const FALLBACK_RELEASE_NOTES = 'Watch Party v1.1.11 (Build 127): Migrated from embedded Cronet to Google Play Services Cronet to reduce APK size by ~5.4 MB with automatic DefaultHttpDataSource fallback, and updated preview-server.mjs to read version metadata from Gradle.';
 
 function readAppMeta() {
   try {
