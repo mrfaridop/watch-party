@@ -16,6 +16,8 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.watchparty.app.core.keepalive.PresenceService
+import com.watchparty.app.core.voice.AdminLiveTalkManager
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -27,7 +29,7 @@ class VoiceForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "watchparty_voice_call"
-        private const val NOTIF_ID = 4102
+        private const val NOTIF_ID = PresenceService.NOTIF_ID
         private const val EXTRA_GEN = "gen"
         private const val ACTION_TOGGLE_MUTE = "com.watchparty.app.VOICE_TOGGLE_MUTE"
         private const val MAX_WAKELOCK_MS = 12L * 60L * 60L * 1000L
@@ -39,6 +41,68 @@ class VoiceForegroundService : Service() {
         @Volatile private var activeGen = 0L
         @Volatile private var isForegroundStarted = false
         @Volatile private var stopRequested = false
+        @Volatile private var sessionStartedAtMs = 0L
+
+        fun isActive(): Boolean = isForegroundStarted && !stopRequested
+
+        fun buildActiveRoomNotificationIfRunning(context: Context): android.app.Notification? {
+            if (!isActive() || AdminLiveTalkManager.state.value.active) return null
+            return buildRoomVoiceNotification(context.applicationContext)
+        }
+
+        private fun buildRoomVoiceNotification(context: Context): android.app.Notification {
+            ensureChannelStatic(context)
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                102,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val muteIntent = Intent(context, VoiceForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_MUTE
+            }
+            val mutePi = PendingIntent.getService(
+                context,
+                103,
+                muteIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val whenMs = sessionStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_watchparty)
+                .setColor(0xFF00A884.toInt())
+                .setContentTitle("Watch Party Voice Active")
+                .setContentText("Voice call active · Low-latency background mode")
+                .setOngoing(true)
+                .setSilent(true)
+                .setUsesChronometer(true)
+                .setWhen(whenMs)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setContentIntent(pi)
+                .addAction(0, "Mute / Unmute", mutePi)
+                .addAction(0, "Open", pi)
+                .build()
+        }
+
+        private fun ensureChannelStatic(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val ch = NotificationChannel(
+                        CHANNEL_ID,
+                        "Watch Party Voice",
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply {
+                        description = "Keeps microphone active during Watch Party voice chat"
+                        setSound(null, null)
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+            }
+        }
 
         fun start(context: Context) {
             val appCtx = context.applicationContext
@@ -136,39 +200,12 @@ class VoiceForegroundService : Service() {
             return START_NOT_STICKY
         }
         val intentGen = intent.getLongExtra(EXTRA_GEN, activeGen)
+        if (sessionStartedAtMs <= 0L) {
+            sessionStartedAtMs = System.currentTimeMillis()
+        }
         ensureChannel()
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            102,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val muteIntent = Intent(this, VoiceForegroundService::class.java).apply {
-            action = ACTION_TOGGLE_MUTE
-        }
-        val mutePi = PendingIntent.getService(
-            this,
-            103,
-            muteIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_watchparty)
-            .setColor(0xFF00A884.toInt())
-            .setContentTitle("Watch Party Voice Active")
-            .setContentText("Voice call active · Low-latency background mode")
-            .setOngoing(true)
-            .setSilent(true)
-            .setUsesChronometer(true)
-            .setWhen(System.currentTimeMillis())
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setContentIntent(pi)
-            .addAction(0, "Mute / Unmute", mutePi)
-            .addAction(0, "Open", pi)
-            .build()
+        val notification = AdminLiveTalkManager.buildCurrentNotification(this)
+            ?: buildRoomVoiceNotification(this)
 
         val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -219,28 +256,19 @@ class VoiceForegroundService : Service() {
         }
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val ch = NotificationChannel(
-                    CHANNEL_ID,
-                    "Watch Party Voice",
-                    NotificationManager.IMPORTANCE_LOW,
-                ).apply {
-                    description = "Keeps microphone active during Watch Party voice chat"
-                    setSound(null, null)
-                }
-                nm.createNotificationChannel(ch)
-            }
-        }
-    }
+    private fun ensureChannel() = ensureChannelStatic(this)
 
     override fun onDestroy() {
         isForegroundStarted = false
+        sessionStartedAtMs = 0L
         releaseKeepAliveLocks()
         try {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            if (PresenceService.isRunning()) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                PresenceService.refreshNotification(this)
+            } else {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
         } catch (_: Throwable) {
         }
         super.onDestroy()

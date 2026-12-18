@@ -72,7 +72,7 @@ class PresenceService : Service() {
         const val ACTION_SYNC_NOW = "com.watchparty.app.core.keepalive.SYNC_NOW"
         const val ACTION_LIVE_TALK_MUTE = "com.watchparty.app.core.keepalive.LIVE_TALK_MUTE"
         const val ACTION_LIVE_TALK_END = "com.watchparty.app.core.keepalive.LIVE_TALK_END"
-        private const val NOTIF_ID = 4716
+        const val NOTIF_ID = 4716
         private const val HEARTBEAT_INTERVAL_MS = 45_000L
         private const val TICK_WAKELOCK_MS = 10_000L
         private const val WAKE_EVENT_DEBOUNCE_MS = 4_000L
@@ -89,6 +89,64 @@ class PresenceService : Service() {
         var activeRoomCode: String? = null
 
         fun isRunning(): Boolean = sRunning
+
+        fun ensureChannelStatic(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Watch Party Background",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Keeps Watch Party online for incoming room invites"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+
+        fun buildIdleNotification(context: Context): Notification {
+            val appCtx = context.applicationContext
+            ensureChannelStatic(appCtx)
+            val open = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                appCtx,
+                40,
+                open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            return NotificationCompat.Builder(appCtx, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_watchparty)
+                .setColor(0xFF00A884.toInt())
+                .setContentTitle("Watch Party active")
+                .setContentText("Ready for room invites & background sync")
+                .setOngoing(true)
+                .setSilent(true)
+                .setShowWhen(false)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setContentIntent(pi)
+                .build()
+        }
+
+        /** Restores the single shared notification slot to active Live Talk, room voice, or idle. */
+        fun refreshNotification(context: Context) {
+            val appCtx = context.applicationContext
+            if (!sRunning) return
+            try {
+                val notif = AdminLiveTalkManager.buildCurrentNotification(appCtx)
+                    ?: com.watchparty.app.VoiceForegroundService.buildActiveRoomNotificationIfRunning(appCtx)
+                    ?: buildIdleNotification(appCtx)
+                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                nm?.notify(NOTIF_ID, notif)
+            } catch (_: Throwable) {
+            }
+        }
 
         fun start(context: Context) {
             if (sRunning) {
@@ -239,7 +297,9 @@ class PresenceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
-        val notification = buildNotification()
+        val notification = AdminLiveTalkManager.buildCurrentNotification(this)
+            ?: com.watchparty.app.VoiceForegroundService.buildActiveRoomNotificationIfRunning(this)
+            ?: buildNotification()
         var foregroundStarted = false
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -273,11 +333,10 @@ class PresenceService : Service() {
         startRejected = false
         sRunning = true
         _runningFlow.value = true
-        KeepAliveJobService.schedule(this)
-        KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
         when (intent?.action) {
             ACTION_LIVE_TALK_MUTE -> {
                 AdminLiveTalkManager.toggleSelfMute(WatchPartyFirebase.firestore(applicationContext))
+                refreshNotification(applicationContext)
             }
             ACTION_LIVE_TALK_END -> {
                 AdminLiveTalkManager.endCall(
@@ -285,8 +344,11 @@ class PresenceService : Service() {
                     firestore = WatchPartyFirebase.firestore(applicationContext),
                     auth = WatchPartyFirebase.auth(applicationContext),
                 )
+                refreshNotification(applicationContext)
             }
         }
+        KeepAliveJobService.schedule(this)
+        KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
         val syncNow = intent?.action == ACTION_SYNC_NOW
         if (heartbeatJob?.isActive != true) {
             startHeartbeatAndListeners(reattachOnFirst = syncNow)
@@ -507,53 +569,20 @@ class PresenceService : Service() {
         } catch (_: Throwable) {
         }
         try {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            val stopFlag = if (com.watchparty.app.VoiceForegroundService.isActive()) {
+                ServiceCompat.STOP_FOREGROUND_DETACH
+            } else {
+                ServiceCompat.STOP_FOREGROUND_REMOVE
+            }
+            ServiceCompat.stopForeground(this, stopFlag)
         } catch (_: Throwable) {
         }
         super.onDestroy()
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-        val ch = NotificationChannel(
-            CHANNEL_ID,
-            "Watch Party Background",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "Keeps Watch Party online for incoming room invites"
-            setShowBadge(false)
-            setSound(null, null)
-            enableVibration(false)
-            enableLights(false)
-        }
-        nm.createNotificationChannel(ch)
-    }
+    private fun ensureChannel() = ensureChannelStatic(this)
 
-    private fun buildNotification(): Notification {
-        val open = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            40,
-            open,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_watchparty)
-            .setColor(0xFF00A884.toInt())
-            .setContentTitle("Watch Party active")
-            .setContentText("Ready for room invites & background sync")
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setContentIntent(pi)
-            .build()
-    }
+    private fun buildNotification(): Notification = buildIdleNotification(this)
 
     override fun onBind(intent: Intent?): IBinder? = null
 }

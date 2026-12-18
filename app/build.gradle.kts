@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 124
-        versionName = "1.1.8"
+        versionCode = 125
+        versionName = "1.1.9"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.8 (Build 124): Added live device battery percentage and charging indicator badges on Admin Dashboard Device cards with zero extra Firestore writes, Offline and Low Battery filters, graceful fallback before rules deployment, and optional backwards-compatible /deviceInstalls Firestore rules.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.9 (Build 125): Merged PresenceService, VoiceForegroundService, and Admin Live Talk notifications into a single shared notification slot (4716) with stable call chronometer timer, room-voice preservation during ticks, and safer startForeground ordering.")
     }
 
     val unifiedKeystoreB64 = (

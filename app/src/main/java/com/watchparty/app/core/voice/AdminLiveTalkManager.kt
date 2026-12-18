@@ -95,7 +95,7 @@ object AdminLiveTalkManager {
     private const val PREFS_NAME = "wp_agora_cache"
     private const val PREF_WORKER_URL = "worker_url"
     private const val NOTIF_CHANNEL_ID = "watchparty_admin_live_talk_v1"
-    private const val NOTIF_ID = 4722
+    private const val NOTIF_ID = PresenceService.NOTIF_ID
     private const val CALL_FRESHNESS_MS = 120_000L
     private const val CALL_FUTURE_SKEW_MS = 45_000L
     private const val MAX_WAKELOCK_MS = 30L * 60L * 1000L
@@ -135,6 +135,8 @@ object AdminLiveTalkManager {
     private var remoteDisconnectWatchdogJob: Job? = null
     private var lastRemoteSpeechElapsedMs: Long = 0L
     private var lastHandledEndedCallId: String = ""
+    @Volatile
+    private var targetCallStartedAtWallMs: Long = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -558,6 +560,7 @@ object AdminLiveTalkManager {
         activeChannel = channel
         activeCallDocTargetUid = myUid
         activeAgoraLocalUid = localUid
+        targetCallStartedAtWallMs = System.currentTimeMillis()
 
         _state.value = AdminLiveTalkState(
             role = AdminLiveTalkRole.TARGET,
@@ -1161,6 +1164,7 @@ object AdminLiveTalkManager {
         activeChannel = ""
         activeCallDocTargetUid = ""
         activeAgoraLocalUid = 0
+        targetCallStartedAtWallMs = 0L
         val engine = agoraEngine
         agoraEngine = null
         if (engine != null) {
@@ -1261,6 +1265,96 @@ object AdminLiveTalkManager {
         nm.createNotificationChannel(ch)
     }
 
+    /** Builds the single shared notification while this device is the target of an active Live Talk. */
+    fun buildCurrentNotification(appCtx: Context): Notification? {
+        val cur = _state.value
+        if (!cur.active || cur.role != AdminLiveTalkRole.TARGET) return null
+        return buildTargetNotification(
+            appCtx = appCtx.applicationContext,
+            callerName = cur.peerName.ifBlank { "Admin" },
+            micActive = cur.targetMicActive && !cur.micBlockedInBackground,
+            muted = cur.selfMuted,
+        )
+    }
+
+    private fun buildTargetNotification(
+        appCtx: Context,
+        callerName: String,
+        micActive: Boolean,
+        muted: Boolean,
+    ): Notification {
+        ensureTargetChannel(appCtx)
+        val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            appCtx,
+            720,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val muteIntent = Intent(appCtx, PresenceService::class.java).apply {
+            action = PresenceService.ACTION_LIVE_TALK_MUTE
+        }
+        val mutePi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                appCtx,
+                721,
+                muteIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            PendingIntent.getService(
+                appCtx,
+                721,
+                muteIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        val endIntent = Intent(appCtx, PresenceService::class.java).apply {
+            action = PresenceService.ACTION_LIVE_TALK_END
+        }
+        val endPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                appCtx,
+                722,
+                endIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            PendingIntent.getService(
+                appCtx,
+                722,
+                endIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        val subtitle = when {
+            muted -> "You are muted · Tap Unmute or Open"
+            micActive -> "2-way live talk · Both can speak now"
+            else -> "Listening live · Tap to turn on your mic"
+        }
+
+        return NotificationCompat.Builder(appCtx, NOTIF_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_watchparty)
+            .setColor(0xFF38BDF8.toInt())
+            .setContentTitle("$callerName · Live Voice")
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setSilent(true)
+            .setUsesChronometer(true)
+            .setWhen(targetCallStartedAtWallMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setContentIntent(openPi)
+            .addAction(0, if (muted) "Unmute" else "Mute", mutePi)
+            .addAction(0, "End", endPi)
+            .build()
+    }
+
     private fun updateTargetNotification(
         appCtx: Context,
         callerName: String,
@@ -1268,77 +1362,7 @@ object AdminLiveTalkManager {
         muted: Boolean,
     ) {
         try {
-            ensureTargetChannel(appCtx)
-            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val openPi = PendingIntent.getActivity(
-                appCtx,
-                720,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-
-            val muteIntent = Intent(appCtx, PresenceService::class.java).apply {
-                action = PresenceService.ACTION_LIVE_TALK_MUTE
-            }
-            val mutePi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    appCtx,
-                    721,
-                    muteIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            } else {
-                PendingIntent.getService(
-                    appCtx,
-                    721,
-                    muteIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-
-            val endIntent = Intent(appCtx, PresenceService::class.java).apply {
-                action = PresenceService.ACTION_LIVE_TALK_END
-            }
-            val endPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    appCtx,
-                    722,
-                    endIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            } else {
-                PendingIntent.getService(
-                    appCtx,
-                    722,
-                    endIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-
-            val subtitle = when {
-                muted -> "You are muted · Tap Unmute or Open"
-                micActive -> "2-way live talk · Both can speak now"
-                else -> "Listening live · Tap to turn on your mic"
-            }
-
-            val notif = NotificationCompat.Builder(appCtx, NOTIF_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stat_watchparty)
-                .setColor(0xFF38BDF8.toInt())
-                .setContentTitle("$callerName · Live Voice")
-                .setContentText(subtitle)
-                .setOngoing(true)
-                .setSilent(true)
-                .setUsesChronometer(true)
-                .setWhen(System.currentTimeMillis())
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setContentIntent(openPi)
-                .addAction(0, if (muted) "Unmute" else "Mute", mutePi)
-                .addAction(0, "End", endPi)
-                .build()
-
+            val notif = buildTargetNotification(appCtx, callerName, micActive, muted)
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIF_ID, notif)
         } catch (_: Throwable) {
@@ -1347,8 +1371,13 @@ object AdminLiveTalkManager {
 
     private fun cancelTargetNotification(appCtx: Context) {
         try {
-            val nm = appCtx.getSystemService(NotificationManager::class.java)
-            nm?.cancel(NOTIF_ID)
+            if (PresenceService.isRunning()) {
+                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                nm?.notify(NOTIF_ID, PresenceService.buildIdleNotification(appCtx))
+            } else {
+                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                nm?.cancel(NOTIF_ID)
+            }
         } catch (_: Throwable) {
         }
     }
