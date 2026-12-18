@@ -10,17 +10,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -69,7 +74,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +116,170 @@ private fun formatAdminRelativeSeen(lastSeenMs: Long, nowMs: Long): String {
         diffSec < 3600L -> "${diffSec / 60L}m ago"
         diffSec < 86_400L -> "${diffSec / 3600L}h ago"
         else -> "${diffSec / 86_400L}d ago"
+    }
+}
+
+private val GlassBgBase = Color(0xFF070D10)
+private val GlassEmerald = Color(0xFF00C49A)
+private val GlassCyan = Color(0xFF38BDF8)
+private val GlassViolet = Color(0xFFA855F7)
+private val GlassAmber = Color(0xFFFBBF24)
+private val GlassRose = Color(0xFFFB7185)
+private val GlassPurple = Color(0xFFC084FC)
+private val GlassFill = Color(0x99141E24)
+private val GlassFillStrong = Color(0xCC121C22)
+private val GlassAccentBrush = Brush.linearGradient(
+    colors = listOf(Color(0xEB00C49A), Color(0xCC0EA5E9)),
+)
+private val GlassSheenBrush = Brush.verticalGradient(
+    colors = listOf(Color(0x1CFFFFFF), Color(0x05FFFFFF), Color(0x00000000)),
+)
+private val GlassSpecularBorder = Brush.verticalGradient(
+    colors = listOf(Color(0x38FFFFFF), Color(0x16FFFFFF)),
+)
+
+private fun Modifier.glassSurface(
+    shape: Shape,
+    accentBorder: Color? = null,
+    strong: Boolean = false,
+): Modifier = this
+    .clip(shape)
+    .background(if (strong) GlassFillStrong else GlassFill)
+    .background(GlassSheenBrush)
+    .border(
+        width = 1.dp,
+        brush = if (accentBorder != null) {
+            Brush.verticalGradient(listOf(accentBorder.copy(alpha = 0.62f), accentBorder.copy(alpha = 0.28f)))
+        } else {
+            GlassSpecularBorder
+        },
+        shape = shape,
+    )
+
+private fun formatCleanDeviceModel(raw: String): String {
+    val clean = raw.trim().replace(Regex("\\s+"), " ")
+    if (clean.isBlank()) return "Android Device"
+    val stripped = clean
+        .replace(Regex("(?i)^([A-Z0-9]+)\\s+MOBILE\\s+LIMITED\\s+\\1\\b"), "$1")
+        .replace(Regex("(?i)\\bMOBILE\\s+LIMITED\\b"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    val parts = stripped.split(" ")
+    val dedup = buildList<String> {
+        for (p in parts) {
+            if (isEmpty() || !last().equals(p, ignoreCase = true)) add(p)
+        }
+    }
+    return dedup.joinToString(" ").ifBlank { clean }
+}
+
+private fun deviceInitials(name: String): String = name
+    .trim()
+    .split(" ")
+    .filter { it.isNotBlank() }
+    .take(2)
+    .joinToString("") { it.first().uppercase() }
+    .ifBlank { "WP" }
+
+private fun avatarGradientFor(uid: String, isOwner: Boolean, isBlocked: Boolean): Brush {
+    if (isBlocked) return Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFF9F1239)))
+    if (isOwner) return Brush.linearGradient(listOf(GlassEmerald, Color(0xFF0284C7)))
+    val palettes = listOf(
+        listOf(Color(0xFF38BDF8), Color(0xFF6366F1)),
+        listOf(Color(0xFFF59E0B), Color(0xFFEF4444)),
+        listOf(Color(0xFFA855F7), Color(0xFFEC4899)),
+        listOf(Color(0xFF14B8A6), Color(0xFF2563EB)),
+        listOf(Color(0xFF22C55E), Color(0xFF0EA5E9)),
+    )
+    val idx = (uid.hashCode() and Int.MAX_VALUE) % palettes.size
+    return Brush.linearGradient(palettes[idx])
+}
+
+@Composable
+private fun GlassAmbientBackdrop() {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        drawRect(GlassBgBase)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(GlassEmerald.copy(alpha = 0.28f), Color.Transparent),
+                center = Offset(size.width * 0.14f, size.height * 0.08f),
+                radius = size.width * 0.95f,
+            ),
+            radius = size.width * 0.95f,
+            center = Offset(size.width * 0.14f, size.height * 0.08f),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(GlassCyan.copy(alpha = 0.20f), Color.Transparent),
+                center = Offset(size.width * 0.90f, size.height * 0.24f),
+                radius = size.width * 0.85f,
+            ),
+            radius = size.width * 0.85f,
+            center = Offset(size.width * 0.90f, size.height * 0.24f),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(GlassViolet.copy(alpha = 0.16f), Color.Transparent),
+                center = Offset(size.width * 0.44f, size.height * 0.88f),
+                radius = size.width * 1.0f,
+            ),
+            radius = size.width * 1.0f,
+            center = Offset(size.width * 0.44f, size.height * 0.88f),
+        )
+    }
+}
+
+@Composable
+private fun GlassSegmentedTabs(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    if (labels.isEmpty()) return
+    val safeSelected = selectedIndex.coerceIn(0, labels.lastIndex)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .glassSurface(RoundedCornerShape(999.dp))
+            .padding(4.dp),
+    ) {
+        val segW = maxWidth / labels.size
+        val thumbOffset by animateDpAsState(
+            targetValue = segW * safeSelected,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f),
+            label = "glassAdminTabThumb",
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(segW)
+                .height(34.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(GlassAccentBrush)
+                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(999.dp)),
+        )
+        Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            labels.forEachIndexed { idx, label ->
+                val selected = idx == safeSelected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onSelect(idx) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) Color.White else Color(0xFFB4C6C1),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -190,7 +362,7 @@ fun AdminScreen(
         }
     }
 
-    SystemBars(light = false, color = Wa.DarkBg)
+    SystemBars(light = false, color = GlassBgBase)
 
     var nowTs by remember { mutableLongStateOf(ServerClock.nowMs()) }
     LaunchedEffect(Unit) {
@@ -206,111 +378,110 @@ fun AdminScreen(
     val coAdminUids = remember(adminState.coAdmins) { adminState.coAdmins.map { it.uid }.toSet() }
     val latestBuildCode = maxOf(updateState.currentVersionCode, updateState.latestRelease?.versionCode ?: 0)
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Wa.DarkBg)
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-    ) {
-        // ---- Top Bar ----
-        Row(
+    Box(modifier = Modifier.fillMaxSize()) {
+        GlassAmbientBackdrop()
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(Wa.DarkHeader)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
         ) {
-            Box(
+            // ---- Floating Frosted Glass Top Bar ----
+            Row(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Wa.DarkCard)
-                    .hyperClickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                    .glassSurface(RoundedCornerShape(26.dp), strong = true)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Admin Dashboard",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = if (adminState.isPrimaryAdmin) {
-                        "Primary Owner · v${updateState.currentVersionName}"
-                    } else {
-                        "Co-Admin · v${updateState.currentVersionName}"
-                    },
-                    color = Wa.Green,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Wa.DarkCard)
-                    .hyperClickable(
-                        enabled = !devicesState.loading && !adminState.loadingAdminData,
-                        onClick = { vm.refreshAllAdminData() },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (devicesState.loading || adminState.loadingAdminData) {
-                    CircularProgressIndicator(
-                        color = Wa.Green,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .glassSurface(CircleShape)
+                        .hyperClickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Refresh",
-                        tint = Wa.Green,
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
                         modifier = Modifier.size(19.dp),
                     )
                 }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Admin Dashboard",
+                        color = Color.White,
+                        fontSize = 17.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(GlassEmerald),
+                        )
+                        Text(
+                            text = if (adminState.isPrimaryAdmin) {
+                                "Primary Owner · v${updateState.currentVersionName}"
+                            } else {
+                                "Co-Admin · v${updateState.currentVersionName}"
+                            },
+                            color = GlassEmerald,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .glassSurface(CircleShape)
+                        .hyperClickable(
+                            enabled = !devicesState.loading && !adminState.loadingAdminData,
+                            onClick = { vm.refreshAllAdminData() },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (devicesState.loading || adminState.loadingAdminData) {
+                        CircularProgressIndicator(
+                            color = GlassEmerald,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh",
+                            tint = GlassEmerald,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
             }
-        }
 
-        // ---- Segmented Navigation Tabs (Sliding capsule indicator) ----
-        val tabs = listOf("Overview", "Devices", "Controls", "Updates")
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Wa.DarkHeader)
-                .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-        ) {
-            SlidingSegmentedTabs(
-                labels = tabs,
-                selectedIndex = selectedTab,
-                activeBg = Wa.Green,
-                activeBorder = Wa.Green,
-                activeTextColor = Color.White,
-                inactiveTextColor = Wa.DarkMuted,
-                trackBg = Wa.DarkCard,
-                trackBorder = Wa.DarkLine,
-                onSelect = { selectedTab = it },
-                height = 34.dp,
-                cornerRadius = 12.dp,
-                fontSize = 12.sp,
-            )
-        }
+            // ---- Glass Segmented Navigation Tabs ----
+            val tabs = listOf("Overview", "Devices", "Controls", "Updates")
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+            ) {
+                GlassSegmentedTabs(
+                    labels = tabs,
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                )
+            }
 
-        HorizontalDivider(color = Wa.DarkLine)
-
-        // ---- Tab Body ----
-        AnimatedContent(
+            // ---- Tab Body ----
+            AnimatedContent(
             targetState = selectedTab,
             modifier = Modifier
                 .weight(1f)
@@ -441,6 +612,7 @@ fun AdminScreen(
             }
         }
     }
+    }
 
     // ---- Confirm Block Dialog ----
     val target = blockTarget
@@ -557,7 +729,8 @@ fun AdminScreen(
             onDismissRequest = {
                 if (isError) vm.dismissAdminLiveTalkError()
             },
-            containerColor = Wa.DarkHeader,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = Color(0xEB101B21),
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = {
@@ -852,15 +1025,27 @@ private fun AdminOverviewTab(
                             style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        color = if (isLatest) Wa.Green else Color(0xFFFFB74D),
-                        trackColor = Wa.DarkLine,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                    )
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x18FFFFFF)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(ratio.coerceIn(0.03f, 1f))
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isLatest) {
+                                        Brush.horizontalGradient(listOf(GlassEmerald, GlassCyan))
+                                    } else {
+                                        Brush.horizontalGradient(listOf(GlassAmber, Color(0xFFF97316)))
+                                    },
+                                ),
+                        )
+                    }
                 }
             }
         }
@@ -942,24 +1127,32 @@ private fun AdminDevicesTab(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         DeviceFilter.entries.forEach { f ->
             val selected = activeFilter == f
             val cnt = filterCounts[f] ?: 0
+            val chipShape = RoundedCornerShape(999.dp)
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) Wa.Green else Wa.DarkCard)
-                    .border(1.dp, if (selected) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
+                    .then(
+                        if (selected) {
+                            Modifier
+                                .clip(chipShape)
+                                .background(GlassAccentBrush)
+                                .border(1.dp, Color(0x4DFFFFFF), chipShape)
+                        } else {
+                            Modifier.glassSurface(chipShape)
+                        },
+                    )
                     .hyperClickable(onClick = { onFilterChange(f) })
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
             ) {
                 Text(
                     text = "${f.label} ($cnt)",
-                    color = if (selected) Color.White else Wa.DarkMuted,
+                    color = if (selected) Color.White else Color(0xFFAEC2BC),
                     fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 )
             }
         }
@@ -1052,83 +1245,113 @@ private fun AdminDevicesTab(
             val isLatest = dev.appVersionCode >= latestBuildCode
             val busy = adminState.actionBusyUid == dev.uid
 
+            val cardAccent = when {
+                isBlocked -> GlassRose
+                isOwnerEmail -> GlassEmerald
+                isCoAdmin -> GlassPurple
+                else -> null
+            }
+            val statusDotColor = when {
+                isBlocked -> GlassRose
+                isOnline -> GlassEmerald
+                isRecent -> GlassAmber
+                else -> Wa.DarkMuted.copy(alpha = 0.5f)
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Wa.DarkCard)
-                    .border(
-                        1.dp,
-                        when {
-                            isBlocked -> Color(0xFFFF6B6B).copy(alpha = 0.55f)
-                            isOwnerEmail || isCoAdmin -> Wa.Green.copy(alpha = 0.45f)
-                            else -> Wa.DarkLine
-                        },
-                        RoundedCornerShape(14.dp),
-                    )
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .glassSurface(RoundedCornerShape(24.dp), accentBorder = cardAccent)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isBlocked -> Color(0xFFFF6B6B)
-                                    isOnline -> Color(0xFF25D366)
-                                    isRecent -> Color(0xFFFFB74D)
-                                    else -> Wa.DarkMuted.copy(alpha = 0.45f)
-                                },
-                            ),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = dev.displayName,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (isOnline) {
+                    Box(modifier = Modifier.size(40.dp)) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF25D366).copy(alpha = 0.18f))
-                                .border(1.dp, Color(0xFF25D366).copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(avatarGradientFor(dev.uid, isOwnerEmail, isBlocked))
+                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "Online",
-                                color = Color(0xFF25D366),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = deviceInitials(dev.displayName),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                                .border(2.dp, Color(0xFF0C1619), CircleShape),
+                        )
                     }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = dev.displayName,
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (isOnline) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(GlassEmerald.copy(alpha = 0.18f))
+                                        .border(1.dp, GlassEmerald.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "Online",
+                                        color = GlassEmerald,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        val seenLabel = if (isOnline) "Just now" else formatAdminRelativeSeen(dev.lastSeenMs, nowTs)
+                        Text(
+                            text = "${dev.email} · $seenLabel",
+                            color = Color(0xFF9AB0AA),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "v${dev.appVersionName} · #${dev.appVersionCode}",
-                        color = if (isLatest) Wa.Green else Color(0xFFFFB74D),
+                        text = "v${dev.appVersionName}",
+                        color = if (isLatest) GlassEmerald else GlassAmber,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = "Remove record",
-                        tint = Wa.DarkMuted,
+                        tint = Color(0xFF9AB0AA),
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
                             .clickable { onDeleteDevice(dev) }
-                            .padding(3.dp),
+                            .padding(4.dp),
                     )
                 }
 
@@ -1138,8 +1361,8 @@ private fun AdminDevicesTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "${dev.deviceModel} · ${dev.androidVersion}",
-                        color = Wa.DarkText.copy(alpha = 0.88f),
+                        text = "${formatCleanDeviceModel(dev.deviceModel)} · ${dev.androidVersion}",
+                        color = Color(0xFFE3EFEC),
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1155,10 +1378,10 @@ private fun AdminDevicesTab(
                         val fillFrac = (dev.batteryPercent / 100f).coerceIn(0.08f, 1f)
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(batColor.copy(alpha = 0.14f))
-                                .border(1.dp, batColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(batColor.copy(alpha = 0.16f))
+                                .border(1.dp, batColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1194,20 +1417,7 @@ private fun AdminDevicesTab(
                         }
                     }
                 }
-                val seenLabel = if (isOnline) {
-                    "Online · ${formatAdminRelativeSeen(dev.lastSeenMs, nowTs)}"
-                } else {
-                    formatAdminRelativeSeen(dev.lastSeenMs, nowTs)
-                }
-                Text(
-                    text = "${dev.email} · $seenLabel",
-                    color = if (isOnline) Color(0xFF25D366) else Wa.DarkMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                // Role / Action buttons
+                // Role / Action buttons (duplicate email/seen line removed — now cleanly inside header)
                 if (!isOwnerEmail && (isCoAdmin || isBlocked)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1917,9 +2127,7 @@ private fun AdminStatCard(
     val numericValue = value.trim().toIntOrNull()
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Wa.DarkCard)
-            .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp))
+            .glassSurface(RoundedCornerShape(22.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1956,10 +2164,8 @@ private fun AdminPanelCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Wa.DarkCard)
-            .border(1.dp, Wa.DarkLine, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+            .glassSurface(RoundedCornerShape(24.dp))
+            .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
@@ -2044,9 +2250,10 @@ private fun AdminToggleRow(
 private fun MiniBadge(text: String, color: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(color.copy(alpha = 0.18f))
-            .padding(horizontal = 7.dp, vertical = 3.dp),
+            .border(1.dp, color.copy(alpha = 0.38f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
         Text(
             text = text,
@@ -2066,11 +2273,11 @@ private fun MiniActionButton(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(tint.copy(alpha = 0.16f))
-            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = 0.17f))
+            .border(1.dp, tint.copy(alpha = 0.42f), RoundedCornerShape(999.dp))
             .hyperClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 11.dp, vertical = 5.5.dp),
     ) {
         Text(
             text = text,
@@ -2087,14 +2294,14 @@ private fun MiniMicButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val tint = if (active) Color(0xFF25D366) else Color(0xFF38BDF8)
+    val tint = if (active) GlassEmerald else GlassCyan
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(tint.copy(alpha = if (active) 0.24f else 0.16f))
-            .border(1.dp, tint.copy(alpha = if (active) 0.8f else 0.5f), RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = if (active) 0.25f else 0.17f))
+            .border(1.dp, tint.copy(alpha = if (active) 0.72f else 0.46f), RoundedCornerShape(999.dp))
             .hyperClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp, vertical = 5.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -2126,10 +2333,10 @@ private fun MiniCallStatusBadge(callStatus: String) {
     }
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(tint.copy(alpha = if (callStatus == "idle") 0.12f else 0.18f))
-            .border(1.dp, tint.copy(alpha = if (callStatus == "idle") 0.4f else 0.65f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = if (callStatus == "idle") 0.14f else 0.20f))
+            .border(1.dp, tint.copy(alpha = if (callStatus == "idle") 0.36f else 0.55f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 5.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
