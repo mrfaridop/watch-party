@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
@@ -43,6 +44,7 @@ data class InstalledDeviceInfo(
     val lastSeenMs: Long,
     val batteryPercent: Int = -1,
     val isCharging: Boolean = false,
+    val callStatus: String = "",
 )
 
 data class InstalledDevicesState(
@@ -136,6 +138,29 @@ class DeviceInstallTracker(private val appContext: Context) {
             }
         }
 
+        /** Generic busy state from AudioManager only (no third-party app names or extra permissions). */
+        private fun readCallStatusStatic(appContext: Context): String {
+            if (!AppSettingsStore.shareCallStatusEnabledFlow.value) return ""
+            return try {
+                val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "idle"
+                when (am.mode) {
+                    AudioManager.MODE_IN_CALL,
+                    AudioManager.MODE_RINGTONE,
+                    -> "sim"
+                    AudioManager.MODE_IN_COMMUNICATION -> {
+                        if (com.watchparty.app.core.voice.AdminLiveTalkManager.state.value.active) {
+                            "idle"
+                        } else {
+                            "voip"
+                        }
+                    }
+                    else -> "idle"
+                }
+            } catch (_: Throwable) {
+                "idle"
+            }
+        }
+
         @SuppressLint("HardwareIds")
         private suspend fun resolveStableDeviceKeyStatic(appContext: Context): String {
             val rawAndroidId = runCatching {
@@ -174,6 +199,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val deviceModel = buildDeviceModelLabelStatic()
                 val androidVer = buildAndroidVersionLabelStatic()
                 val (batteryPct, isCharging) = readBatterySnapshotStatic(appContext)
+                val callStatus = readCallStatusStatic(appContext)
                 val now = ServerClock.nowMs()
                 val localNow = System.currentTimeMillis()
                 // Keep battery out of sig so it rides along on existing check-ins with zero extra writes.
@@ -225,6 +251,13 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["batteryPercent"] = batteryPct
                     updatePayload["isCharging"] = isCharging
                 }
+                val hasOptionalTelemetry = hasBatteryFields || callStatus.isNotEmpty()
+                if (callStatus.isNotEmpty()) {
+                    createPayload["callStatus"] = callStatus
+                    updatePayload["callStatus"] = callStatus
+                } else {
+                    updatePayload["callStatus"] = FieldValue.delete()
+                }
 
                 // Always try update() first: avoids an unnecessary pre-read and prevents
                 // stale offline cache from misreporting an existing document as missing
@@ -239,9 +272,9 @@ class DeviceInstallTracker(private val appContext: Context) {
                         try {
                             docRef.set(createPayload).await()
                         } catch (setErr: FirebaseFirestoreException) {
-                            if (hasBatteryFields && setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                                // Live Firestore rules may not allow battery fields yet: keep check-ins alive.
-                                Log.w(TAG, "Battery fields rejected by rules; retrying check-in without battery")
+                            if (hasOptionalTelemetry && setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                                // Live Firestore rules may not allow optional telemetry fields yet: keep check-ins alive.
+                                Log.w(TAG, "Optional telemetry rejected by rules; retrying check-in without them")
                                 try {
                                     docRef.update(baseUpdatePayload).await()
                                 } catch (retryErr: FirebaseFirestoreException) {
@@ -292,6 +325,8 @@ class DeviceInstallTracker(private val appContext: Context) {
             val lastSeen = if (serverUpdatedMs > 0L) serverUpdatedMs else rawLastSeen
             val batteryPct = doc.getLong("batteryPercent")?.toInt()?.takeIf { it in 0..100 } ?: -1
             val isCharging = doc.getBoolean("isCharging") ?: false
+            val rawCallStatus = doc.getString("callStatus")?.trim()?.lowercase().orEmpty()
+            val callStatus = if (rawCallStatus == "sim" || rawCallStatus == "voip" || rawCallStatus == "idle") rawCallStatus else ""
             InstalledDeviceInfo(
                 installId = id,
                 uid = uid,
@@ -304,6 +339,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 lastSeenMs = lastSeen,
                 batteryPercent = batteryPct,
                 isCharging = isCharging,
+                callStatus = callStatus,
             )
         }
     }

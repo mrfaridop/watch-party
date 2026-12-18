@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 125
-        versionName = "1.1.9"
+        versionCode = 126
+        versionName = "1.1.10"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.9 (Build 125): Merged PresenceService, VoiceForegroundService, and Admin Live Talk notifications into a single shared notification slot (4716) with stable call chronometer timer, room-voice preservation during ticks, and safer startForeground ordering.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.10 (Build 126): Added generic On Call / Busy / Free status chip next to Mic on Admin Dashboard Device cards (via AudioManager mode with zero extra permissions or Firestore writes), user-controlled Share call status toggle in Settings, and live-deployed optional callStatus Firestore rules.")
     }
 
     val unifiedKeystoreB64 = (

@@ -43,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -1219,7 +1220,7 @@ private fun AdminDevicesTab(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val isTalkingWithDev = liveTalkState.active && liveTalkState.peerUid == dev.uid
@@ -1227,6 +1228,7 @@ private fun AdminDevicesTab(
                         MiniBadge("Primary Owner", Wa.Green)
                         Spacer(Modifier.weight(1f))
                         if (!isSelf) {
+                            MiniCallStatusBadge(callStatus = dev.callStatus)
                             MiniMicButton(
                                 active = isTalkingWithDev,
                                 enabled = !busy,
@@ -1237,28 +1239,35 @@ private fun AdminDevicesTab(
                         Spacer(Modifier.weight(1f))
 
                         if (!isSelf) {
-                            MiniMicButton(
-                                active = isTalkingWithDev,
-                                enabled = !busy,
-                                onClick = { onMicClick(dev) },
-                            )
-                            MiniActionButton(
-                                text = if (busy) "…" else if (isBlocked) "Unblock" else "Block",
-                                tint = if (isBlocked) Wa.Green else Color(0xFFFF6B6B),
-                                enabled = !busy,
-                                onClick = {
-                                    if (isBlocked) onUnblockClick(dev.uid) else onBlockClick(dev)
-                                },
-                            )
-                            if (adminState.isPrimaryAdmin) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MiniCallStatusBadge(callStatus = dev.callStatus)
+                                MiniMicButton(
+                                    active = isTalkingWithDev,
+                                    enabled = !busy,
+                                    onClick = { onMicClick(dev) },
+                                )
                                 MiniActionButton(
-                                    text = if (isCoAdmin) "Remove Admin" else "Make Admin",
-                                    tint = Color(0xFFBA68C8),
+                                    text = if (busy) "…" else if (isBlocked) "Unblock" else "Block",
+                                    tint = if (isBlocked) Wa.Green else Color(0xFFFF6B6B),
                                     enabled = !busy,
                                     onClick = {
-                                        if (isCoAdmin) onRemoveCoAdmin(dev.uid) else onMakeCoAdmin(dev)
+                                        if (isBlocked) onUnblockClick(dev.uid) else onBlockClick(dev)
                                     },
                                 )
+                                if (adminState.isPrimaryAdmin) {
+                                    MiniActionButton(
+                                        text = if (isCoAdmin) "Remove Admin" else "Make Admin",
+                                        tint = Color(0xFFBA68C8),
+                                        enabled = !busy,
+                                        onClick = {
+                                            if (isCoAdmin) onRemoveCoAdmin(dev.uid) else onMakeCoAdmin(dev)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -2098,6 +2107,44 @@ private fun MiniMicButton(
             color = tint,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun MiniCallStatusBadge(callStatus: String) {
+    if (callStatus != "sim" && callStatus != "voip" && callStatus != "idle") return
+    val tint = when (callStatus) {
+        "sim" -> Color(0xFFFF6B6B)
+        "voip" -> Color(0xFFFFB74D)
+        else -> Color(0xFF25D366)
+    }
+    val label = when (callStatus) {
+        "sim" -> "On Call"
+        "voip" -> "Busy"
+        else -> "Free"
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(tint.copy(alpha = if (callStatus == "idle") 0.12f else 0.18f))
+            .border(1.dp, tint.copy(alpha = if (callStatus == "idle") 0.4f else 0.65f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Call,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
     }
 }

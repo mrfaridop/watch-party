@@ -383,7 +383,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'installId', 'uid', 'email', 'displayName', 'deviceModel',
           'androidVersion', 'appVersionName', 'appVersionCode',
-          'batteryPercent', 'isCharging',
+          'batteryPercent', 'isCharging', 'callStatus',
           'lastSeenMs', 'firstSeenAt', 'updatedAt'
         ])
         && data.installId is string
@@ -412,6 +412,7 @@ service cloud.firestore {
         && data.appVersionCode <= 1000000
         && (!('batteryPercent' in data) || (data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100))
         && (!('isCharging' in data) || (data.isCharging is bool))
+        && (!('callStatus' in data) || (data.callStatus is string && data.callStatus in ['idle', 'sim', 'voip']))
         && data.lastSeenMs is int
         && data.lastSeenMs >= 0
         && data.firstSeenAt is timestamp
@@ -1014,7 +1015,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'deviceModel', 'androidVersion',
-          'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging',
+          'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging', 'callStatus',
           'lastSeenMs', 'updatedAt'
         ]);
 

@@ -50,6 +50,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val appLockTimeoutSecFlow: StateFlow<Int> = AppSettingsStore.appLockTimeoutSecFlow
     val readReceiptsEnabledFlow: StateFlow<Boolean> = AppSettingsStore.readReceiptsEnabledFlow
     val typingIndicatorsEnabledFlow: StateFlow<Boolean> = AppSettingsStore.typingIndicatorsEnabledFlow
+    val shareCallStatusEnabledFlow: StateFlow<Boolean> = AppSettingsStore.shareCallStatusEnabledFlow
     val inviteRingtoneEnabledFlow: StateFlow<Boolean> = AppSettingsStore.inviteRingtoneEnabledFlow
     val appLanguageFlow: StateFlow<String> = AppSettingsStore.appLanguageFlow
     val fcmStatusFlow: StateFlow<String> = com.watchparty.app.core.push.FcmTokenManager.statusFlow
@@ -1332,6 +1333,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAppLockTimeoutSec(seconds: Int) = AppSettingsStore.setAppLockTimeoutSec(appContext, seconds)
     fun setReadReceiptsEnabled(enabled: Boolean) = AppSettingsStore.setReadReceiptsEnabled(appContext, enabled)
     fun setTypingIndicatorsEnabled(enabled: Boolean) = AppSettingsStore.setTypingIndicatorsEnabled(appContext, enabled)
+    fun setShareCallStatusEnabled(enabled: Boolean) = AppSettingsStore.setShareCallStatusEnabled(appContext, enabled)
     fun setInviteRingtoneEnabled(enabled: Boolean) = AppSettingsStore.setInviteRingtoneEnabled(appContext, enabled)
     fun setAppLanguage(tag: String) {
         AppSettingsStore.setAppLanguage(appContext, tag)

@@ -152,6 +152,7 @@ fun HomeScreen(
     val appLockTimeoutSec by vm.appLockTimeoutSecFlow.collectAsState()
     val readReceiptsEnabled by vm.readReceiptsEnabledFlow.collectAsState()
     val typingIndicatorsEnabled by vm.typingIndicatorsEnabledFlow.collectAsState()
+    val shareCallStatusEnabled by vm.shareCallStatusEnabledFlow.collectAsState()
     val inviteRingtoneEnabled by vm.inviteRingtoneEnabledFlow.collectAsState()
     val appLanguage by vm.appLanguageFlow.collectAsState()
     val fcmStatus by vm.fcmStatusFlow.collectAsState()
@@ -471,6 +472,7 @@ fun HomeScreen(
                         appLockSupported = appLockSupported,
                         readReceiptsEnabled = readReceiptsEnabled,
                         typingIndicatorsEnabled = typingIndicatorsEnabled,
+                        shareCallStatusEnabled = shareCallStatusEnabled,
                         inviteRingtoneEnabled = inviteRingtoneEnabled,
                         appLanguage = appLanguage,
                         fcmStatus = fcmStatus,
@@ -500,6 +502,7 @@ fun HomeScreen(
                         onSelectLockTimeout = { vm.setAppLockTimeoutSec(it) },
                         onToggleReadReceipts = { vm.setReadReceiptsEnabled(it) },
                         onToggleTypingIndicators = { vm.setTypingIndicatorsEnabled(it) },
+                        onToggleShareCallStatus = { vm.setShareCallStatusEnabled(it) },
                         onToggleInviteRingtone = { vm.setInviteRingtoneEnabled(it) },
                         onFlushOutbox = {
                             vm.flushOfflineQueue()

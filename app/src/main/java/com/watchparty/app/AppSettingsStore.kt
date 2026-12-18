@@ -148,6 +148,7 @@ object AppSettingsStore {
     private val KEY_APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_sec")
     private val KEY_READ_RECEIPTS_ENABLED = booleanPreferencesKey("read_receipts_enabled")
     private val KEY_TYPING_INDICATORS_ENABLED = booleanPreferencesKey("typing_indicators_enabled")
+    private val KEY_SHARE_CALL_STATUS_ENABLED = booleanPreferencesKey("share_call_status_enabled")
     private val KEY_INVITE_RINGTONE_ENABLED = booleanPreferencesKey("invite_ringtone_enabled")
     private val KEY_FCM_TOKEN = stringPreferencesKey("fcm_token")
     private val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
@@ -211,6 +212,9 @@ object AppSettingsStore {
     private val _typingIndicatorsEnabled = MutableStateFlow(true)
     val typingIndicatorsEnabledFlow: StateFlow<Boolean> = _typingIndicatorsEnabled.asStateFlow()
 
+    private val _shareCallStatusEnabled = MutableStateFlow(true)
+    val shareCallStatusEnabledFlow: StateFlow<Boolean> = _shareCallStatusEnabled.asStateFlow()
+
     private val _inviteRingtoneEnabled = MutableStateFlow(true)
     val inviteRingtoneEnabledFlow: StateFlow<Boolean> = _inviteRingtoneEnabled.asStateFlow()
 
@@ -264,6 +268,7 @@ object AppSettingsStore {
                             _appLockTimeoutSec.value = (prefs[KEY_APP_LOCK_TIMEOUT_SEC] ?: 60).coerceIn(0, 300)
                             _readReceiptsEnabled.value = prefs[KEY_READ_RECEIPTS_ENABLED] ?: true
                             _typingIndicatorsEnabled.value = prefs[KEY_TYPING_INDICATORS_ENABLED] ?: true
+                            _shareCallStatusEnabled.value = prefs[KEY_SHARE_CALL_STATUS_ENABLED] ?: true
                             _inviteRingtoneEnabled.value = prefs[KEY_INVITE_RINGTONE_ENABLED] ?: true
                             _fcmToken.value = prefs[KEY_FCM_TOKEN].orEmpty()
                             _appLanguage.value = prefs[KEY_APP_LANGUAGE].orEmpty()
@@ -612,6 +617,18 @@ object AppSettingsStore {
         scope.launch {
             try {
                 app.watchPartyDataStore.edit { prefs -> prefs[KEY_TYPING_INDICATORS_ENABLED] = enabled }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun setShareCallStatusEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _shareCallStatusEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs -> prefs[KEY_SHARE_CALL_STATUS_ENABLED] = enabled }
             } catch (_: Throwable) {
             }
         }

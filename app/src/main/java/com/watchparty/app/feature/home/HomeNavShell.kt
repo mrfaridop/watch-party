@@ -1300,6 +1300,7 @@ fun HomeSettingsTab(
     appLockSupported: Boolean,
     readReceiptsEnabled: Boolean,
     typingIndicatorsEnabled: Boolean,
+    shareCallStatusEnabled: Boolean = true,
     inviteRingtoneEnabled: Boolean,
     appLanguage: String = "",
     fcmStatus: String = "Initializing",
@@ -1321,6 +1322,7 @@ fun HomeSettingsTab(
     onSelectLockTimeout: (Int) -> Unit,
     onToggleReadReceipts: (Boolean) -> Unit,
     onToggleTypingIndicators: (Boolean) -> Unit,
+    onToggleShareCallStatus: (Boolean) -> Unit = {},
     onToggleInviteRingtone: (Boolean) -> Unit,
     onFlushOutbox: () -> Unit = {},
     onRetryFcm: () -> Unit = {},
@@ -1518,6 +1520,13 @@ fun HomeSettingsTab(
                 subtitle = "Show \"typing…\" status inside room chat",
                 checked = typingIndicatorsEnabled,
                 onCheckedChange = onToggleTypingIndicators,
+            )
+            HorizontalDivider(color = wp.line, modifier = Modifier.padding(vertical = 6.dp))
+            SettingToggleRow(
+                title = "Share call status",
+                subtitle = "Show generic Busy / In Call status in Admin Devices (no app names)",
+                checked = shareCallStatusEnabled,
+                onCheckedChange = onToggleShareCallStatus,
             )
             HorizontalDivider(color = wp.line, modifier = Modifier.padding(vertical = 6.dp))
             Row(
