@@ -269,6 +269,10 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
     // Google Play Services Cronet HTTP/3 (QUIC) + Brotli engine (shared, saves ~5.4 MB APK size)
     implementation("com.google.android.gms:play-services-cronet:18.1.1")
+    // Pin transitive Cronet API/shared to 143.7445.0 so AGP 9 manifest merger sees unique namespaces
+    // (141.7340.3 collides on package="org.chromium.net").
+    implementation("org.chromium.net:cronet-api:143.7445.0")
+    implementation("org.chromium.net:cronet-shared:143.7445.0")
     // Jetpack DataStore (async crash-safe replacement for SharedPreferences)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
