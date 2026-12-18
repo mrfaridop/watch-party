@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 123
-        versionName = "1.1.7"
+        versionCode = 124
+        versionName = "1.1.8"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.7 (Build 123): Added direct 2-way Agora Live Talk Mic button on Admin Dashboard Device cards (next to Block / Make Admin) so Admin and Friend can speak and hear each other live without the friend having to open the app, backed by hardened /liveVoiceCalls Firestore rules.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.8 (Build 124): Added live device battery percentage and charging indicator badges on Admin Dashboard Device cards with zero extra Firestore writes, Offline and Low Battery filters, graceful fallback before rules deployment, and optional backwards-compatible /deviceInstalls Firestore rules.")
     }
 
     val unifiedKeystoreB64 = (

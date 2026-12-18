@@ -2,7 +2,10 @@ package com.watchparty.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -38,6 +41,8 @@ data class InstalledDeviceInfo(
     val appVersionName: String,
     val appVersionCode: Int,
     val lastSeenMs: Long,
+    val batteryPercent: Int = -1,
+    val isCharging: Boolean = false,
 )
 
 data class InstalledDevicesState(
@@ -102,6 +107,35 @@ class DeviceInstallTracker(private val appContext: Context) {
             return "Android $rel (SDK ${Build.VERSION.SDK_INT})".take(32)
         }
 
+        /** Reads battery % (0..100, or -1 if unavailable) and charging state without extra permissions. */
+        private fun readBatterySnapshotStatic(appContext: Context): Pair<Int, Boolean> {
+            return try {
+                val sticky = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                val stickyPct = if (level >= 0 && scale > 0) {
+                    ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+                } else {
+                    -1
+                }
+                val status = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL ||
+                    plugged != 0
+                val finalPct = if (stickyPct in 0..100) {
+                    stickyPct
+                } else {
+                    val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                    val cap = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                    if (cap in 0..100) cap else -1
+                }
+                finalPct to charging
+            } catch (_: Throwable) {
+                -1 to false
+            }
+        }
+
         @SuppressLint("HardwareIds")
         private suspend fun resolveStableDeviceKeyStatic(appContext: Context): String {
             val rawAndroidId = runCatching {
@@ -139,8 +173,10 @@ class DeviceInstallTracker(private val appContext: Context) {
                     .ifBlank { "User" }
                 val deviceModel = buildDeviceModelLabelStatic()
                 val androidVer = buildAndroidVersionLabelStatic()
+                val (batteryPct, isCharging) = readBatterySnapshotStatic(appContext)
                 val now = ServerClock.nowMs()
                 val localNow = System.currentTimeMillis()
+                // Keep battery out of sig so it rides along on existing check-ins with zero extra writes.
                 val sig = "${user.uid}|$verCode|$verName|$safeName"
 
                 if (!force) {
@@ -158,7 +194,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val docId = "${uidClean}_${deviceKey}".take(64)
                 val docRef = firestore.collection(COLLECTION).document(docId)
 
-                val createPayload = hashMapOf<String, Any>(
+                val baseCreatePayload = hashMapOf<String, Any>(
                     "installId" to docId,
                     "uid" to user.uid,
                     "email" to email,
@@ -171,7 +207,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                     "firstSeenAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                val updatePayload = mapOf(
+                val baseUpdatePayload = hashMapOf<String, Any>(
                     "displayName" to safeName,
                     "deviceModel" to deviceModel,
                     "androidVersion" to androidVer,
@@ -180,6 +216,15 @@ class DeviceInstallTracker(private val appContext: Context) {
                     "lastSeenMs" to now,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
+                val createPayload = HashMap(baseCreatePayload)
+                val updatePayload = HashMap(baseUpdatePayload)
+                val hasBatteryFields = batteryPct in 0..100
+                if (hasBatteryFields) {
+                    createPayload["batteryPercent"] = batteryPct
+                    createPayload["isCharging"] = isCharging
+                    updatePayload["batteryPercent"] = batteryPct
+                    updatePayload["isCharging"] = isCharging
+                }
 
                 // Always try update() first: avoids an unnecessary pre-read and prevents
                 // stale offline cache from misreporting an existing document as missing
@@ -191,7 +236,25 @@ class DeviceInstallTracker(private val appContext: Context) {
                         fe.code == FirebaseFirestoreException.Code.NOT_FOUND ||
                         fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
                     ) {
-                        docRef.set(createPayload).await()
+                        try {
+                            docRef.set(createPayload).await()
+                        } catch (setErr: FirebaseFirestoreException) {
+                            if (hasBatteryFields && setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                                // Live Firestore rules may not allow battery fields yet: keep check-ins alive.
+                                Log.w(TAG, "Battery fields rejected by rules; retrying check-in without battery")
+                                try {
+                                    docRef.update(baseUpdatePayload).await()
+                                } catch (retryErr: FirebaseFirestoreException) {
+                                    if (retryErr.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                                        docRef.set(baseCreatePayload).await()
+                                    } else {
+                                        throw retryErr
+                                    }
+                                }
+                            } else {
+                                throw setErr
+                            }
+                        }
                     } else {
                         throw fe
                     }
@@ -227,6 +290,8 @@ class DeviceInstallTracker(private val appContext: Context) {
             val serverUpdatedMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
             val rawLastSeen = doc.getLong("lastSeenMs") ?: 0L
             val lastSeen = if (serverUpdatedMs > 0L) serverUpdatedMs else rawLastSeen
+            val batteryPct = doc.getLong("batteryPercent")?.toInt()?.takeIf { it in 0..100 } ?: -1
+            val isCharging = doc.getBoolean("isCharging") ?: false
             InstalledDeviceInfo(
                 installId = id,
                 uid = uid,
@@ -237,6 +302,8 @@ class DeviceInstallTracker(private val appContext: Context) {
                 appVersionName = verName,
                 appVersionCode = verCode,
                 lastSeenMs = lastSeen,
+                batteryPercent = batteryPct,
+                isCharging = isCharging,
             )
         }
     }

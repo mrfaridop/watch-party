@@ -91,6 +91,8 @@ import kotlin.math.roundToInt
 private enum class DeviceFilter(val label: String) {
     ALL("All"),
     ONLINE("Online"),
+    OFFLINE("Offline"),
+    LOW_BATTERY("Low Battery"),
     ACTIVE_24H("Active 24h"),
     OUTDATED("Outdated"),
     BLOCKED("Blocked"),
@@ -922,6 +924,12 @@ private fun AdminDevicesTab(
             DeviceFilter.ONLINE to devicesState.devices.count {
                 it.uid !in blockedUids && it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
             },
+            DeviceFilter.OFFLINE to devicesState.devices.count {
+                it.uid !in blockedUids && (it.lastSeenMs <= 0L || (nowTs - it.lastSeenMs) > DeviceInstallTracker.ONLINE_WINDOW_MS)
+            },
+            DeviceFilter.LOW_BATTERY to devicesState.devices.count {
+                it.batteryPercent in 0..20 && !it.isCharging
+            },
             DeviceFilter.ACTIVE_24H to devicesState.devices.count { it.lastSeenMs > 0L && (nowTs - it.lastSeenMs) <= 86_400_000L },
             DeviceFilter.OUTDATED to devicesState.devices.count { it.appVersionCode < latestBuildCode },
             DeviceFilter.BLOCKED to devicesState.devices.count { it.uid in blockedUids },
@@ -971,6 +979,8 @@ private fun AdminDevicesTab(
             val matchesFilter = when (activeFilter) {
                 DeviceFilter.ALL -> true
                 DeviceFilter.ONLINE -> dev.uid !in blockedUids && dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+                DeviceFilter.OFFLINE -> dev.uid !in blockedUids && (dev.lastSeenMs <= 0L || (nowTs - dev.lastSeenMs) > DeviceInstallTracker.ONLINE_WINDOW_MS)
+                DeviceFilter.LOW_BATTERY -> dev.batteryPercent in 0..20 && !dev.isCharging
                 DeviceFilter.ACTIVE_24H -> dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
                 DeviceFilter.OUTDATED -> dev.appVersionCode < latestBuildCode
                 DeviceFilter.BLOCKED -> dev.uid in blockedUids
@@ -1121,13 +1131,68 @@ private fun AdminDevicesTab(
                     )
                 }
 
-                Text(
-                    text = "${dev.deviceModel} · ${dev.androidVersion}",
-                    color = Wa.DarkText.copy(alpha = 0.88f),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "${dev.deviceModel} · ${dev.androidVersion}",
+                        color = Wa.DarkText.copy(alpha = 0.88f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (dev.batteryPercent in 0..100) {
+                        val batColor = when {
+                            dev.isCharging -> Color(0xFF38BDF8)
+                            dev.batteryPercent <= 20 -> Color(0xFFFF6B6B)
+                            dev.batteryPercent <= 49 -> Color(0xFFFFB74D)
+                            else -> Color(0xFF25D366)
+                        }
+                        val fillFrac = (dev.batteryPercent / 100f).coerceIn(0.08f, 1f)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(batColor.copy(alpha = 0.14f))
+                                .border(1.dp, batColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 16.dp, height = 9.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .border(1.dp, batColor, RoundedCornerShape(2.dp))
+                                        .padding(1.5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fillFrac)
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(1.dp))
+                                            .background(batColor),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 2.dp, height = 4.dp)
+                                        .clip(RoundedCornerShape(topEnd = 1.dp, bottomEnd = 1.dp))
+                                        .background(batColor),
+                                )
+                            }
+                            Text(
+                                text = if (dev.isCharging) "⚡ ${dev.batteryPercent}%" else "${dev.batteryPercent}%",
+                                color = batColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
                 val seenLabel = if (isOnline) {
                     "Online · ${formatAdminRelativeSeen(dev.lastSeenMs, nowTs)}"
                 } else {
