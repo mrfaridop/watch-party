@@ -23,8 +23,8 @@
 # Keep Compose LocalLifecycleOwner reflection bridge
 -keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt { *; }
 
-# Chromium Cronet ships official consumer proguard.txt; keep embedded provider entry point explicitly
--keep class org.chromium.net.impl.NativeCronetProvider { *; }
+# Play Services Cronet provider keeps (with DefaultHttpDataSource fallback in CronetNetwork)
+-keep class com.google.android.gms.net.** { *; }
 -dontwarn org.chromium.net.**
 -dontwarn org.chromium.base.**
 -dontwarn org.chromium.build.**

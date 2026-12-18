@@ -6,21 +6,26 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cronet.CronetDataSource
+import com.google.android.gms.net.CronetProviderInstaller
 import org.chromium.net.CronetEngine
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Shared Chromium Cronet HTTP/3 (QUIC) + HTTP/2 + Brotli engine for Media3 ExoPlayer.
- * Speeds up YouTube stream handshake and reduces rebuffering on mobile 4G/5G networks,
- * with an automatic crash-safe fallback to [DefaultHttpDataSource] if native init fails.
+ * Shared Google Play Services Cronet HTTP/3 (QUIC) + HTTP/2 + Brotli engine for Media3 ExoPlayer.
+ * Speeds up YouTube stream handshake and reduces rebuffering on mobile 4G/5G networks without
+ * bundling the ~5.5 MB embedded Chromium binary, with an automatic crash-safe fallback to
+ * [DefaultHttpDataSource] while installing or if unavailable.
  */
 @OptIn(UnstableApi::class)
 object CronetNetwork {
 
     @Volatile
-    private var initialized = false
+    private var installAttempted = false
+
+    @Volatile
+    private var installFailedPermanently = false
 
     @Volatile
     private var engine: CronetEngine? = null
@@ -31,12 +36,44 @@ object CronetNetwork {
         }
     }
 
-    fun getEngine(context: Context): CronetEngine? {
-        if (initialized) return engine
+    private fun ensureProviderInstall(app: Context) {
+        if (installAttempted) return
         synchronized(this) {
-            if (initialized) return engine
+            if (installAttempted) return
+            installAttempted = true
+            try {
+                if (CronetProviderInstaller.isInstalled()) return
+                CronetProviderInstaller.installProvider(app)
+                    .addOnCompleteListener(executor) { task ->
+                        if (task.isSuccessful && CronetProviderInstaller.isInstalled()) {
+                            getEngine(app)
+                        } else {
+                            installFailedPermanently = true
+                        }
+                    }
+            } catch (_: Throwable) {
+                installFailedPermanently = true
+            }
+        }
+    }
+
+    fun getEngine(context: Context): CronetEngine? {
+        engine?.let { return it }
+        val app = context.applicationContext
+        val installed = try {
+            CronetProviderInstaller.isInstalled()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!installed) {
+            if (!installFailedPermanently) {
+                ensureProviderInstall(app)
+            }
+            return null
+        }
+        synchronized(this) {
+            engine?.let { return it }
             engine = try {
-                val app = context.applicationContext
                 val cacheDir = File(app.cacheDir, "cronet_http_cache").apply { mkdirs() }
                 CronetEngine.Builder(app)
                     .enableHttp2(true)
@@ -52,9 +89,9 @@ object CronetNetwork {
                     .addQuicHint("youtubei.googleapis.com", 443, 443)
                     .build()
             } catch (_: Throwable) {
+                installFailedPermanently = true
                 null
             }
-            initialized = true
             return engine
         }
     }

@@ -8,10 +8,34 @@ const GRADLE_RELEASE_UNIVERSAL = path.join(ROOT, 'app', 'build', 'outputs', 'apk
 const GRADLE_RELEASE_ARM64 = path.join(ROOT, 'app', 'build', 'outputs', 'apk', 'release', 'app-arm64-v8a-release.apk');
 const APK_PATH = path.join(ROOT, 'WatchParty.apk');
 const ZIP_PATH = path.join(ROOT, '.build-outputs', 'WatchParty-Android.zip');
-const VERSION = '1.1.5';
-const BUILD_NUM = 121;
-const GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
-const RELEASE_NOTES = 'Watch Party v1.1.5 (Build 121): Restored ai-studio-watchparty Firestore database binding, integrated Google Drive browsing and video streaming, enhanced Xiaomi HyperOS keep-alive recovery and BackgroundPresenceSync, Cronet custom headers, and kept the full WhatsApp-style 4-tab UI and 4-layer PresenceService.';
+const GRADLE_FILE = path.join(ROOT, 'app', 'build.gradle.kts');
+const FALLBACK_VERSION = '1.1.10';
+const FALLBACK_BUILD_NUM = 126;
+const FALLBACK_GITHUB_APK_URL = 'https://github.com/mrfaridop/watch-party/raw/refs/heads/main/WatchParty.apk';
+const FALLBACK_RELEASE_NOTES = 'Watch Party v1.1.10 (Build 126): Added generic On Call / Busy / Free status chip next to Mic on Admin Dashboard Device cards (via AudioManager mode with zero extra permissions or Firestore writes), user-controlled Share call status toggle in Settings, and live-deployed optional callStatus Firestore rules.';
+
+function readAppMeta() {
+  try {
+    const text = fs.readFileSync(GRADLE_FILE, 'utf8');
+    const verMatch = /versionName\s*=\s*"([^"]+)"/.exec(text);
+    const codeMatch = /versionCode\s*=\s*(\d+)/.exec(text);
+    const urlMatch = /resValue\(\s*"string"\s*,\s*"wp_default_apk_url"\s*,\s*"([^"]+)"\s*\)/.exec(text);
+    const notesMatch = /resValue\(\s*"string"\s*,\s*"wp_release_notes"\s*,\s*"([^"]*)"\s*\)/.exec(text);
+    return {
+      version: verMatch ? verMatch[1].trim() : FALLBACK_VERSION,
+      buildNum: codeMatch ? Number(codeMatch[1]) : FALLBACK_BUILD_NUM,
+      githubApkUrl: urlMatch ? urlMatch[1].trim() : FALLBACK_GITHUB_APK_URL,
+      releaseNotes: notesMatch ? notesMatch[1].trim() : FALLBACK_RELEASE_NOTES,
+    };
+  } catch {
+    return {
+      version: FALLBACK_VERSION,
+      buildNum: FALLBACK_BUILD_NUM,
+      githubApkUrl: FALLBACK_GITHUB_APK_URL,
+      releaseNotes: FALLBACK_RELEASE_NOTES,
+    };
+  }
+}
 
 function pickExistingFile(...candidates) {
   for (const p of candidates) {
@@ -111,6 +135,7 @@ function sendFileWithRange(req, res, filePath, contentType, downloadName) {
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
+  const { version: VERSION, buildNum: BUILD_NUM, githubApkUrl: GITHUB_APK_URL, releaseNotes: RELEASE_NOTES } = readAppMeta();
   const activeReleaseApk = pickExistingFile(GRADLE_RELEASE_UNIVERSAL, APK_PATH, GRADLE_RELEASE_ARM64);
 
   if (urlPath === '/version.json') {

@@ -267,8 +267,8 @@ dependencies {
     implementation("androidx.media3:media3-datasource-cronet:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
-    // Chromium Cronet native HTTP/3 (QUIC) + Brotli engine for faster YouTube streaming
-    implementation("org.chromium.net:cronet-embedded:143.7445.0")
+    // Google Play Services Cronet HTTP/3 (QUIC) + Brotli engine (shared, saves ~5.4 MB APK size)
+    implementation("com.google.android.gms:play-services-cronet:18.1.1")
     // Jetpack DataStore (async crash-safe replacement for SharedPreferences)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     // Jetpack Graphics Shapes (continuous G2 squircles for HyperOS-style UI)
