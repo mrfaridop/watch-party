@@ -1341,7 +1341,7 @@ object AdminLiveTalkManager {
         return NotificationCompat.Builder(appCtx, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setColor(0xFF38BDF8.toInt())
-            .setContentTitle("$callerName · Live Voice")
+            .setContentTitle("")
             .setContentText(subtitle)
             .setOngoing(true)
             .setSilent(true)
