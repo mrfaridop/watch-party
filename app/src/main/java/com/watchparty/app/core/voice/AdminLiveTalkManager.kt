@@ -1334,7 +1334,7 @@ object AdminLiveTalkManager {
 
         val subtitle = when {
             muted -> "You are muted · Tap Unmute or Open"
-            micActive -> "2-way live talk · Both can speak now"
+            micActive -> ""
             else -> "Listening live · Tap to turn on your mic"
         }
 
