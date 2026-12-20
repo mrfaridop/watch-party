@@ -15,6 +15,7 @@ class WatchPartyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppSettingsStore.init(this)
+        DeviceInstallTracker.registerBluetoothBatteryReceiver(this)
         CrashReporter.init(this)
         com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(this)
         com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)

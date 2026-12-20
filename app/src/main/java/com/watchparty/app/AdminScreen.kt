@@ -78,6 +78,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1095,6 +1096,7 @@ private fun AdminDevicesTab(
     onMicClick: (InstalledDeviceInfo) -> Unit,
     onCleanDuplicates: () -> Unit,
 ) {
+    val context = LocalContext.current
     WaTextField(
         value = searchQuery,
         onValueChange = { onSearchChange(it.take(80)) },
@@ -1368,52 +1370,96 @@ private fun AdminDevicesTab(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (dev.batteryPercent in 0..100) {
-                        val batColor = when {
-                            dev.isCharging -> Color(0xFF38BDF8)
-                            dev.batteryPercent <= 20 -> Color(0xFFFF6B6B)
-                            dev.batteryPercent <= 49 -> Color(0xFFFFB74D)
-                            else -> Color(0xFF25D366)
-                        }
-                        val fillFrac = (dev.batteryPercent / 100f).coerceIn(0.08f, 1f)
+                    if (dev.batteryPercent in 0..100 || dev.bluetoothBatteryPercent in 0..100) {
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(batColor.copy(alpha = 0.16f))
-                                .border(1.dp, batColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
+                            if (dev.batteryPercent in 0..100) {
+                                val batColor = when {
+                                    dev.isCharging -> Color(0xFF38BDF8)
+                                    dev.batteryPercent <= 20 -> Color(0xFFFF6B6B)
+                                    dev.batteryPercent <= 49 -> Color(0xFFFFB74D)
+                                    else -> Color(0xFF25D366)
+                                }
+                                val fillFrac = (dev.batteryPercent / 100f).coerceIn(0.08f, 1f)
+                                Row(
                                     modifier = Modifier
-                                        .size(width = 16.dp, height = 9.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .border(1.dp, batColor, RoundedCornerShape(2.dp))
-                                        .padding(1.5.dp),
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(batColor.copy(alpha = 0.16f))
+                                        .border(1.dp, batColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(fillFrac)
-                                            .height(6.dp)
-                                            .clip(RoundedCornerShape(1.dp))
-                                            .background(batColor),
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 16.dp, height = 9.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .border(1.dp, batColor, RoundedCornerShape(2.dp))
+                                                .padding(1.5.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(fillFrac)
+                                                    .height(6.dp)
+                                                    .clip(RoundedCornerShape(1.dp))
+                                                    .background(batColor),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 2.dp, height = 4.dp)
+                                                .clip(RoundedCornerShape(topEnd = 1.dp, bottomEnd = 1.dp))
+                                                .background(batColor),
+                                        )
+                                    }
+                                    Text(
+                                        text = if (dev.isCharging) "⚡ ${dev.batteryPercent}%" else "${dev.batteryPercent}%",
+                                        color = batColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 2.dp, height = 4.dp)
-                                        .clip(RoundedCornerShape(topEnd = 1.dp, bottomEnd = 1.dp))
-                                        .background(batColor),
-                                )
                             }
-                            Text(
-                                text = if (dev.isCharging) "⚡ ${dev.batteryPercent}%" else "${dev.batteryPercent}%",
-                                color = batColor,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            if (dev.bluetoothBatteryPercent in 0..100) {
+                                val btColor = when {
+                                    dev.bluetoothBatteryPercent <= 20 -> Color(0xFFFF6B6B)
+                                    dev.bluetoothBatteryPercent <= 49 -> Color(0xFFFFB74D)
+                                    else -> Color(0xFF38BDF8)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(btColor.copy(alpha = 0.16f))
+                                        .border(1.dp, btColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            val label = dev.bluetoothName.ifBlank { "Bluetooth Device" }
+                                            Toast.makeText(
+                                                context,
+                                                "$label · ${dev.bluetoothBatteryPercent}%",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    BluetoothVectorIcon(
+                                        color = btColor,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = "${dev.bluetoothBatteryPercent}%",
+                                        color = btColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2353,6 +2399,29 @@ private fun MiniCallStatusBadge(callStatus: String) {
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun BluetoothVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.13f).coerceAtLeast(1.2f)
+        val top = Offset(w * 0.50f, h * 0.08f)
+        val bottom = Offset(w * 0.50f, h * 0.92f)
+        val rightTop = Offset(w * 0.80f, h * 0.30f)
+        val rightBottom = Offset(w * 0.80f, h * 0.70f)
+        val leftTop = Offset(w * 0.20f, h * 0.28f)
+        val leftBottom = Offset(w * 0.20f, h * 0.72f)
+        drawLine(color = color, start = top, end = bottom, strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = top, end = rightTop, strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = rightTop, end = leftBottom, strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = bottom, end = rightBottom, strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = rightBottom, end = leftTop, strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 

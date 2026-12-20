@@ -1,6 +1,12 @@
 package com.watchparty.app
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -10,6 +16,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -44,6 +51,8 @@ data class InstalledDeviceInfo(
     val lastSeenMs: Long,
     val batteryPercent: Int = -1,
     val isCharging: Boolean = false,
+    val bluetoothBatteryPercent: Int = -1,
+    val bluetoothName: String = "",
     val callStatus: String = "",
 )
 
@@ -63,6 +72,271 @@ class DeviceInstallTracker(private val appContext: Context) {
         const val ONLINE_WINDOW_MS = 5 * 60_000L
         const val MAX_ADMIN_LIST_LIMIT = 100L
         private val SEMVER_REGEX = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([\\-+][a-zA-Z0-9.]+)?$")
+        private const val ACTION_BT_BATTERY_LEVEL_CHANGED =
+            "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        private const val EXTRA_BT_BATTERY_LEVEL =
+            "android.bluetooth.device.extra.BATTERY_LEVEL"
+        private val CONTROL_CHARS_REGEX = Regex("[\\p{Cntrl}]")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+
+        private data class CachedBtBattery(
+            val address: String,
+            val name: String,
+            val batteryPercent: Int,
+            val isAudio: Boolean,
+            val updatedMs: Long,
+        )
+
+        private val btCacheLock = Any()
+        private val btBatteryCache = LinkedHashMap<String, CachedBtBattery>()
+
+        @Volatile
+        private var btReceiverRegistered = false
+
+        private fun hasBluetoothConnectPermission(appContext: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }
+
+        private fun sanitizeBluetoothName(raw: String?): String {
+            if (raw.isNullOrBlank()) return ""
+            return raw
+                .replace(CONTROL_CHARS_REGEX, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+                .take(40)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun extractBluetoothDevice(intent: Intent): BluetoothDevice? {
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun readDeviceBatteryViaReflection(device: BluetoothDevice): Int {
+            return try {
+                val method = device.javaClass.getMethod("getBatteryLevel")
+                val value = method.invoke(device) as? Int ?: -1
+                if (value in 0..100) value else -1
+            } catch (_: Throwable) {
+                -1
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun isBluetoothDeviceConnected(device: BluetoothDevice): Boolean {
+            return try {
+                val method = device.javaClass.getMethod("isConnected")
+                (method.invoke(device) as? Boolean) == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        fun registerBluetoothBatteryReceiver(context: Context) {
+            if (btReceiverRegistered) return
+            val appCtx = context.applicationContext ?: return
+            synchronized(btCacheLock) {
+                if (btReceiverRegistered) return
+                try {
+                    val filter = IntentFilter().apply {
+                        addAction(ACTION_BT_BATTERY_LEVEL_CHANGED)
+                        addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+                        addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                        addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                    }
+                    val receiver = object : BroadcastReceiver() {
+                        override fun onReceive(ctx: Context?, intent: Intent?) {
+                            if (ctx == null || intent == null) return
+                            try {
+                                when (intent.action) {
+                                    BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                                        val state = intent.getIntExtra(
+                                            BluetoothAdapter.EXTRA_STATE,
+                                            BluetoothAdapter.ERROR,
+                                        )
+                                        if (
+                                            state == BluetoothAdapter.STATE_OFF ||
+                                            state == BluetoothAdapter.STATE_TURNING_OFF
+                                        ) {
+                                            synchronized(btCacheLock) { btBatteryCache.clear() }
+                                        }
+                                    }
+
+                                    BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                                        val device = extractBluetoothDevice(intent) ?: return
+                                        val addr = runCatching { device.address }.getOrNull().orEmpty()
+                                        if (addr.isNotBlank()) {
+                                            synchronized(btCacheLock) { btBatteryCache.remove(addr) }
+                                        }
+                                    }
+
+                                    ACTION_BT_BATTERY_LEVEL_CHANGED -> {
+                                        if (!hasBluetoothConnectPermission(ctx)) return
+                                        val device = extractBluetoothDevice(intent) ?: return
+                                        val addr = runCatching { device.address }.getOrNull().orEmpty()
+                                        if (addr.isBlank()) return
+                                        val level = intent.getIntExtra(EXTRA_BT_BATTERY_LEVEL, -1)
+                                        if (level in 0..100) {
+                                            val name = runCatching { sanitizeBluetoothName(device.name) }.getOrDefault("")
+                                            val isAudio = runCatching {
+                                                device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+                                            }.getOrDefault(false)
+                                            synchronized(btCacheLock) {
+                                                btBatteryCache[addr] = CachedBtBattery(
+                                                    address = addr,
+                                                    name = name,
+                                                    batteryPercent = level,
+                                                    isAudio = isAudio,
+                                                    updatedMs = System.currentTimeMillis(),
+                                                )
+                                            }
+                                        } else {
+                                            synchronized(btCacheLock) { btBatteryCache.remove(addr) }
+                                        }
+                                    }
+
+                                    BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                                        if (!hasBluetoothConnectPermission(ctx)) return
+                                        val device = extractBluetoothDevice(intent) ?: return
+                                        val addr = runCatching { device.address }.getOrNull().orEmpty()
+                                        if (addr.isBlank()) return
+                                        val level = readDeviceBatteryViaReflection(device)
+                                        if (level in 0..100) {
+                                            val name = runCatching { sanitizeBluetoothName(device.name) }.getOrDefault("")
+                                            val isAudio = runCatching {
+                                                device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+                                            }.getOrDefault(false)
+                                            synchronized(btCacheLock) {
+                                                btBatteryCache[addr] = CachedBtBattery(
+                                                    address = addr,
+                                                    name = name,
+                                                    batteryPercent = level,
+                                                    isAudio = isAudio,
+                                                    updatedMs = System.currentTimeMillis(),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                    } else {
+                        appCtx.registerReceiver(receiver, filter)
+                    }
+                    btReceiverRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "BT battery receiver registration skipped: ${t.message}")
+                }
+            }
+        }
+
+        /** Reads connected Bluetooth device battery % (0..100, or -1 if unavailable) and sanitized name. */
+        @SuppressLint("MissingPermission")
+        private fun readBluetoothBatterySnapshotStatic(appContext: Context): Pair<Int, String> {
+            if (!hasBluetoothConnectPermission(appContext)) return -1 to ""
+            return try {
+                val manager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val adapter = manager?.adapter ?: return -1 to ""
+                if (!adapter.isEnabled) {
+                    synchronized(btCacheLock) { btBatteryCache.clear() }
+                    return -1 to ""
+                }
+                val bonded = try {
+                    adapter.bondedDevices
+                } catch (_: SecurityException) {
+                    return -1 to ""
+                } catch (_: Throwable) {
+                    null
+                } ?: return -1 to ""
+
+                val nowMs = System.currentTimeMillis()
+                val connectedAddrs = HashSet<String>()
+                var bestAudio: CachedBtBattery? = null
+                var bestOther: CachedBtBattery? = null
+
+                for (device in bonded) {
+                    val connected = isBluetoothDeviceConnected(device)
+                    if (!connected) continue
+                    val addr = runCatching { device.address }.getOrNull().orEmpty()
+                    if (addr.isBlank()) continue
+                    connectedAddrs.add(addr)
+
+                    val directLevel = readDeviceBatteryViaReflection(device)
+                    val devName = runCatching { sanitizeBluetoothName(device.name) }.getOrDefault("")
+                    val isAudio = runCatching {
+                        device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+                    }.getOrDefault(false)
+
+                    val candidate = if (directLevel in 0..100) {
+                        CachedBtBattery(
+                            address = addr,
+                            name = devName,
+                            batteryPercent = directLevel,
+                            isAudio = isAudio,
+                            updatedMs = nowMs,
+                        ).also { entry ->
+                            synchronized(btCacheLock) { btBatteryCache[addr] = entry }
+                        }
+                    } else {
+                        synchronized(btCacheLock) {
+                            btBatteryCache[addr]?.let { cached ->
+                                if (cached.name.isBlank() && devName.isNotBlank()) {
+                                    cached.copy(name = devName, isAudio = cached.isAudio || isAudio)
+                                } else {
+                                    cached
+                                }
+                            }
+                        }
+                    } ?: continue
+
+                    if (candidate.isAudio) {
+                        if (bestAudio == null || candidate.updatedMs >= bestAudio.updatedMs) {
+                            bestAudio = candidate
+                        }
+                    } else if (bestOther == null || candidate.updatedMs >= bestOther.updatedMs) {
+                        bestOther = candidate
+                    }
+                }
+
+                synchronized(btCacheLock) {
+                    if (connectedAddrs.isEmpty()) {
+                        btBatteryCache.clear()
+                    } else {
+                        val iter = btBatteryCache.keys.iterator()
+                        while (iter.hasNext()) {
+                            if (iter.next() !in connectedAddrs) iter.remove()
+                        }
+                    }
+                }
+
+                val chosen = bestAudio ?: bestOther ?: return -1 to ""
+                chosen.batteryPercent.coerceIn(0, 100) to chosen.name
+            } catch (_: SecurityException) {
+                -1 to ""
+            } catch (_: Throwable) {
+                -1 to ""
+            }
+        }
 
         private fun readAppVersionStatic(appContext: Context): Pair<Int, String> {
             return try {
@@ -199,6 +473,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val deviceModel = buildDeviceModelLabelStatic()
                 val androidVer = buildAndroidVersionLabelStatic()
                 val (batteryPct, isCharging) = readBatterySnapshotStatic(appContext)
+                val (btBatteryPct, btName) = readBluetoothBatterySnapshotStatic(appContext)
                 val callStatus = readCallStatusStatic(appContext)
                 val now = ServerClock.nowMs()
                 val localNow = System.currentTimeMillis()
@@ -251,7 +526,21 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["batteryPercent"] = batteryPct
                     updatePayload["isCharging"] = isCharging
                 }
-                val hasOptionalTelemetry = hasBatteryFields || callStatus.isNotEmpty()
+                val hasBtBattery = btBatteryPct in 0..100
+                if (hasBtBattery) {
+                    createPayload["bluetoothBatteryPercent"] = btBatteryPct
+                    updatePayload["bluetoothBatteryPercent"] = btBatteryPct
+                    if (btName.isNotEmpty()) {
+                        createPayload["bluetoothName"] = btName
+                        updatePayload["bluetoothName"] = btName
+                    } else {
+                        updatePayload["bluetoothName"] = FieldValue.delete()
+                    }
+                } else {
+                    updatePayload["bluetoothBatteryPercent"] = FieldValue.delete()
+                    updatePayload["bluetoothName"] = FieldValue.delete()
+                }
+                val hasOptionalTelemetry = hasBatteryFields || hasBtBattery || callStatus.isNotEmpty()
                 if (callStatus.isNotEmpty()) {
                     createPayload["callStatus"] = callStatus
                     updatePayload["callStatus"] = callStatus
@@ -325,6 +614,8 @@ class DeviceInstallTracker(private val appContext: Context) {
             val lastSeen = if (serverUpdatedMs > 0L) serverUpdatedMs else rawLastSeen
             val batteryPct = doc.getLong("batteryPercent")?.toInt()?.takeIf { it in 0..100 } ?: -1
             val isCharging = doc.getBoolean("isCharging") ?: false
+            val btBatteryPct = doc.getLong("bluetoothBatteryPercent")?.toInt()?.takeIf { it in 0..100 } ?: -1
+            val btName = sanitizeBluetoothName(doc.getString("bluetoothName"))
             val rawCallStatus = doc.getString("callStatus")?.trim()?.lowercase().orEmpty()
             val callStatus = if (rawCallStatus == "sim" || rawCallStatus == "voip" || rawCallStatus == "idle") rawCallStatus else ""
             InstalledDeviceInfo(
@@ -339,6 +630,8 @@ class DeviceInstallTracker(private val appContext: Context) {
                 lastSeenMs = lastSeen,
                 batteryPercent = batteryPct,
                 isCharging = isCharging,
+                bluetoothBatteryPercent = btBatteryPct,
+                bluetoothName = btName,
                 callStatus = callStatus,
             )
         }

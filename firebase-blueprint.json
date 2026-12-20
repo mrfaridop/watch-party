@@ -647,6 +647,33 @@
           "type": "integer",
           "description": "Installed Watch Party integer versionCode."
         },
+        "batteryPercent": {
+          "type": "integer",
+          "description": "Optional device battery percentage (0-100).",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "isCharging": {
+          "type": "boolean",
+          "description": "Optional indicator whether the device is currently charging."
+        },
+        "bluetoothBatteryPercent": {
+          "type": "integer",
+          "description": "Optional connected Bluetooth accessory battery percentage (0-100).",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "bluetoothName": {
+          "type": "string",
+          "description": "Optional sanitized name of the connected Bluetooth accessory.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "callStatus": {
+          "type": "string",
+          "description": "Optional generic device call state.",
+          "enum": ["idle", "sim", "voip"]
+        },
         "lastSeenMs": {
           "type": "integer",
           "description": "Epoch milliseconds when this device last checked in."

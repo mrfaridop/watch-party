@@ -1332,16 +1332,17 @@ object AdminLiveTalkManager {
             )
         }
 
+        val safeCallerName = callerName.ifBlank { "Admin" }
         val subtitle = when {
             muted -> "You are muted · Tap Unmute or Open"
-            micActive -> ""
+            micActive -> "2-way live talk · Both can speak now"
             else -> "Listening live · Tap to turn on your mic"
         }
 
         return NotificationCompat.Builder(appCtx, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setColor(0xFF38BDF8.toInt())
-            .setContentTitle("")
+            .setContentTitle("$safeCallerName · Live Voice")
             .setContentText(subtitle)
             .setOngoing(true)
             .setSilent(true)
