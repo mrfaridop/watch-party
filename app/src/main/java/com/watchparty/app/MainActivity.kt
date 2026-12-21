@@ -571,36 +571,9 @@ class MainActivity : FragmentActivity() {
                     vm.retryTargetLiveMic()
                 }
             }
-            val targetCamLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission(),
-            ) { granted ->
-                if (granted) {
-                    vm.toggleAdminLiveTalkVideo()
-                }
-            }
-            val requestToggleTargetVideo: () -> Unit = {
-                if (liveTalk.localVideoOn) {
-                    vm.toggleAdminLiveTalkVideo()
-                } else {
-                    val hasCam = ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.CAMERA,
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasCam) {
-                        vm.toggleAdminLiveTalkVideo()
-                    } else {
-                        targetCamLauncher.launch(Manifest.permission.CAMERA)
-                    }
-                }
-            }
             LaunchedEffect(liveTalk.active) {
                 if (liveTalk.active && controller?.voiceManager?.voiceEnabled == true) {
                     controller.voiceManager.setVoiceCallEnabled(false)
-                }
-            }
-            LaunchedEffect(isForeground, liveTalk.localVideoOn) {
-                if (!isForeground && liveTalk.localVideoOn) {
-                    vm.onAdminLiveTalkBackgrounded()
                 }
             }
             LaunchedEffect(isForeground, liveTalk.active, liveTalk.role, liveTalk.micBlockedInBackground) {
@@ -773,18 +746,9 @@ class MainActivity : FragmentActivity() {
                                 )
                             }
 
-                            val isLiveVideoMode = liveTalk.active && (
-                                liveTalk.localVideoOn ||
-                                    liveTalk.remoteVideoActive ||
-                                    liveTalk.peerVideoOn
-                                )
-                            val showFullScreenVideo = !inPipMode &&
-                                isLiveVideoMode &&
-                                !liveTalk.videoMinimized
                             val showLiveTalkBanner = !inPipMode &&
                                 liveTalk.active &&
                                 incomingInvite == null &&
-                                !showFullScreenVideo &&
                                 (screen !is Screen.Admin || liveTalk.role == AdminLiveTalkRole.TARGET)
                             AnimatedVisibility(
                                 visible = showLiveTalkBanner,
@@ -807,12 +771,9 @@ class MainActivity : FragmentActivity() {
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(if (resolvedDark) Color(0xF5141E22) else Color(0xFAFFFFFF))
                                         .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
-                                        .clickable(enabled = isLiveVideoMode) {
-                                            vm.setAdminLiveTalkVideoMinimized(false)
-                                        }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -821,21 +782,14 @@ class MainActivity : FragmentActivity() {
                                             .background(accent.copy(alpha = 0.18f)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (isLiveVideoMode) {
-                                            CameraVectorIcon(
-                                                color = accent,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        } else {
-                                            MicVectorIcon(
-                                                color = accent,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
+                                        MicVectorIcon(
+                                            color = accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "${liveTalk.peerName.ifBlank { "Admin" }} · ${if (isLiveVideoMode) "Live Video" else "Live Talk"}",
+                                            text = "${liveTalk.peerName.ifBlank { "Admin" }} · Live Talk",
                                             color = if (resolvedDark) Color.White else Wa.Ink,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
@@ -843,43 +797,13 @@ class MainActivity : FragmentActivity() {
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = if (isLiveVideoMode) {
-                                                "Tap to open full screen"
-                                            } else {
-                                                liveTalk.statusText.ifBlank { "2-way live voice" }
-                                            },
+                                            text = liveTalk.statusText.ifBlank { "2-way live voice" },
                                             color = if (liveTalk.remoteSpeaking) accent else if (resolvedDark) Wa.DarkMuted else Wa.Muted,
                                             fontSize = 11.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Text(
-                                        text = if (isLiveVideoMode) {
-                                            "Open"
-                                        } else if (liveTalk.localVideoOn) {
-                                            "Cam Off"
-                                        } else {
-                                            "Video"
-                                        },
-                                        color = if (isLiveVideoMode || liveTalk.localVideoOn) Color(0xFF25D366) else Color(0xFF38BDF8),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(
-                                                (if (isLiveVideoMode || liveTalk.localVideoOn) Color(0xFF25D366) else Color(0xFF38BDF8))
-                                                    .copy(alpha = 0.15f),
-                                            )
-                                            .clickable {
-                                                if (isLiveVideoMode) {
-                                                    vm.setAdminLiveTalkVideoMinimized(false)
-                                                } else {
-                                                    requestToggleTargetVideo()
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    )
                                     if (liveTalk.role == AdminLiveTalkRole.TARGET &&
                                         ContextCompat.checkSelfPermission(
                                             this@MainActivity,
@@ -925,24 +849,6 @@ class MainActivity : FragmentActivity() {
                                             .padding(horizontal = 8.dp, vertical = 5.dp),
                                     )
                                 }
-                            }
-
-                            AnimatedVisibility(
-                                visible = showFullScreenVideo,
-                                enter = fadeIn(),
-                                exit = fadeOut(),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                FullScreenVideoCallOverlay(
-                                    liveTalkState = liveTalk,
-                                    onMinimize = { vm.setAdminLiveTalkVideoMinimized(true) },
-                                    onToggleMute = { vm.toggleAdminLiveTalkMute() },
-                                    onToggleVideo = requestToggleTargetVideo,
-                                    onToggleSpeaker = { vm.toggleAdminLiveTalkSpeaker() },
-                                    onFlipCamera = { vm.switchAdminLiveTalkCamera() },
-                                    onSelectQuality = { vm.setAdminLiveVideoQuality(it) },
-                                    onEndCall = { vm.endAdminLiveTalk() },
-                                )
                             }
                         }
                     }

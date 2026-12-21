@@ -374,6 +374,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRunningApps(listVal) {
+      return listVal is list
+        && listVal.size() <= 8
+        && (listVal.size() <= 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 40))
+        && (listVal.size() <= 1 || (listVal[1] is string && listVal[1].size() >= 1 && listVal[1].size() <= 40))
+        && (listVal.size() <= 2 || (listVal[2] is string && listVal[2].size() >= 1 && listVal[2].size() <= 40))
+        && (listVal.size() <= 3 || (listVal[3] is string && listVal[3].size() >= 1 && listVal[3].size() <= 40))
+        && (listVal.size() <= 4 || (listVal[4] is string && listVal[4].size() >= 1 && listVal[4].size() <= 40))
+        && (listVal.size() <= 5 || (listVal[5] is string && listVal[5].size() >= 1 && listVal[5].size() <= 40))
+        && (listVal.size() <= 6 || (listVal[6] is string && listVal[6].size() >= 1 && listVal[6].size() <= 40))
+        && (listVal.size() <= 7 || (listVal[7] is string && listVal[7].size() >= 1 && listVal[7].size() <= 40));
+    }
+
     function isValidDeviceInstall(data) {
       return data.keys().hasAll([
           'installId', 'uid', 'email', 'displayName', 'deviceModel',
@@ -384,6 +397,8 @@ service cloud.firestore {
           'installId', 'uid', 'email', 'displayName', 'deviceModel',
           'androidVersion', 'appVersionName', 'appVersionCode',
           'batteryPercent', 'isCharging', 'bluetoothBatteryPercent', 'bluetoothName', 'callStatus',
+          'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
+          'appsUpdatedAtMs', 'refreshAppsAtMs',
           'lastSeenMs', 'firstSeenAt', 'updatedAt'
         ])
         && data.installId is string
@@ -415,6 +430,12 @@ service cloud.firestore {
         && (!('bluetoothBatteryPercent' in data) || (data.bluetoothBatteryPercent is int && data.bluetoothBatteryPercent >= 0 && data.bluetoothBatteryPercent <= 100))
         && (!('bluetoothName' in data) || (data.bluetoothName is string && data.bluetoothName.size() >= 1 && data.bluetoothName.size() <= 40))
         && (!('callStatus' in data) || (data.callStatus is string && data.callStatus in ['idle', 'sim', 'voip']))
+        && (!('usageAccessGranted' in data) || (data.usageAccessGranted is bool))
+        && (!('notifAccessGranted' in data) || (data.notifAccessGranted is bool))
+        && (!('currentApp' in data) || (data.currentApp is string && data.currentApp.size() >= 1 && data.currentApp.size() <= 40))
+        && (!('runningApps' in data) || isValidRunningApps(data.runningApps))
+        && (!('appsUpdatedAtMs' in data) || (data.appsUpdatedAtMs is int && data.appsUpdatedAtMs >= 0))
+        && (!('refreshAppsAtMs' in data) || (data.refreshAppsAtMs is int && data.refreshAppsAtMs >= 0))
         && data.lastSeenMs is int
         && data.lastSeenMs >= 0
         && data.firstSeenAt is timestamp
@@ -507,7 +528,6 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'callId', 'channel', 'targetUid', 'callerUid', 'callerEmail', 'callerName',
           'status', 'callerMuted', 'targetConnected', 'targetMicActive',
-          'callerVideoOn', 'targetVideoOn',
           'startedAtMs', 'updatedAt'
         ])
         && data.callId is string
@@ -529,8 +549,6 @@ service cloud.firestore {
         && data.callerMuted is bool
         && data.targetConnected is bool
         && data.targetMicActive is bool
-        && (!('callerVideoOn' in data) || data.callerVideoOn is bool)
-        && (!('targetVideoOn' in data) || data.targetVideoOn is bool)
         && data.startedAtMs is int
         && data.startedAtMs >= 0
         && data.updatedAt is timestamp;
@@ -1011,19 +1029,30 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(installId)
         && isVerifiedUser()
-        && isValidDeviceInstall(incoming())
-        && existing().uid == request.auth.uid
-        && incoming().installId == existing().installId
-        && incoming().uid == existing().uid
-        && incoming().email == existing().email
-        && incoming().firstSeenAt == existing().firstSeenAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'deviceModel', 'androidVersion',
-          'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging',
-          'bluetoothBatteryPercent', 'bluetoothName', 'callStatus',
-          'lastSeenMs', 'updatedAt'
-        ]);
+        && (
+          (
+            isValidDeviceInstall(incoming())
+            && existing().uid == request.auth.uid
+            && incoming().installId == existing().installId
+            && incoming().uid == existing().uid
+            && incoming().email == existing().email
+            && incoming().firstSeenAt == existing().firstSeenAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'deviceModel', 'androidVersion',
+              'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging',
+              'bluetoothBatteryPercent', 'bluetoothName', 'callStatus',
+              'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
+              'appsUpdatedAtMs', 'lastSeenMs', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['refreshAppsAtMs'])
+            && incoming().refreshAppsAtMs is int
+            && incoming().refreshAppsAtMs >= 0
+          )
+        );
 
       allow delete: if isSignedIn()
         && isValidId(installId)
@@ -1102,7 +1131,6 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'callId', 'channel', 'callerUid', 'callerEmail', 'callerName',
               'status', 'callerMuted', 'targetConnected', 'targetMicActive',
-              'callerVideoOn', 'targetVideoOn',
               'startedAtMs', 'updatedAt'
             ])
             && isAdmin()
@@ -1119,7 +1147,7 @@ service cloud.firestore {
             && incoming().startedAtMs == existing().startedAtMs
             && incoming().status in ['active', 'ended']
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'targetConnected', 'targetMicActive', 'targetVideoOn', 'updatedAt'
+              'status', 'targetConnected', 'targetMicActive', 'updatedAt'
             ])
           )
         );

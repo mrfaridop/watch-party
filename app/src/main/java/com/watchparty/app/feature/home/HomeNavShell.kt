@@ -1301,6 +1301,8 @@ fun HomeSettingsTab(
     readReceiptsEnabled: Boolean,
     typingIndicatorsEnabled: Boolean,
     shareCallStatusEnabled: Boolean = true,
+    usageAccessGranted: Boolean = false,
+    notifAccessGranted: Boolean = false,
     inviteRingtoneEnabled: Boolean,
     appLanguage: String = "",
     fcmStatus: String = "Initializing",
@@ -1323,6 +1325,8 @@ fun HomeSettingsTab(
     onToggleReadReceipts: (Boolean) -> Unit,
     onToggleTypingIndicators: (Boolean) -> Unit,
     onToggleShareCallStatus: (Boolean) -> Unit = {},
+    onOpenUsageAccess: () -> Unit = {},
+    onOpenNotifAccess: () -> Unit = {},
     onToggleInviteRingtone: (Boolean) -> Unit,
     onFlushOutbox: () -> Unit = {},
     onRetryFcm: () -> Unit = {},
@@ -1524,10 +1528,24 @@ fun HomeSettingsTab(
             HorizontalDivider(color = wp.line, modifier = Modifier.padding(vertical = 6.dp))
             SettingToggleRow(
                 title = "Share call status",
-                subtitle = "Show generic Busy / In Call status in Admin Devices (no app names)",
+                subtitle = "Show call status & live running apps in Admin Devices (requires Usage Access)",
                 checked = shareCallStatusEnabled,
                 onCheckedChange = onToggleShareCallStatus,
             )
+            if (shareCallStatusEnabled) {
+                SettingLinkRow(
+                    title = "Usage Access (On-screen app)",
+                    badge = if (usageAccessGranted) "Enabled" else "Action needed",
+                    good = usageAccessGranted,
+                    onClick = onOpenUsageAccess,
+                )
+                SettingLinkRow(
+                    title = "Background App Access (Live)",
+                    badge = if (notifAccessGranted) "Enabled" else "Optional",
+                    good = notifAccessGranted,
+                    onClick = onOpenNotifAccess,
+                )
+            }
             HorizontalDivider(color = wp.line, modifier = Modifier.padding(vertical = 6.dp))
             Row(
                 modifier = Modifier

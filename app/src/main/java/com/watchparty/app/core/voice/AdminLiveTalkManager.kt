@@ -17,7 +17,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import android.view.View
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.auth.FirebaseAuth
@@ -38,8 +37,6 @@ import io.agora.rtc2.Constants
 import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
-import io.agora.rtc2.video.VideoCanvas
-import io.agora.rtc2.video.VideoEncoderConfiguration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +51,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -62,69 +58,6 @@ enum class AdminLiveTalkRole {
     NONE,
     CALLER,
     TARGET,
-}
-
-enum class LiveVideoQuality(
-    val id: String,
-    val shortLabel: String,
-    val label: String,
-    val width: Int,
-    val height: Int,
-    val fps: VideoEncoderConfiguration.FRAME_RATE,
-    val tierHint: String,
-) {
-    SD_360(
-        id = "360p",
-        shortLabel = "360p",
-        label = "360p",
-        width = 640,
-        height = 360,
-        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_15,
-        tierHint = "HD tier · low data",
-    ),
-    HD_720(
-        id = "720p",
-        shortLabel = "720p",
-        label = "720p HD",
-        width = 1280,
-        height = 720,
-        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
-        tierHint = "HD tier · 30 fps",
-    ),
-    FHD_1080(
-        id = "1080p",
-        shortLabel = "FHD",
-        label = "FHD 1080p",
-        width = 1920,
-        height = 1080,
-        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
-        tierHint = "Full HD tier · 30 fps",
-    ),
-    QHD_2K(
-        id = "2k",
-        shortLabel = "2K",
-        label = "2K 1440p",
-        width = 2560,
-        height = 1440,
-        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
-        tierHint = "2K tier · 30 fps",
-    ),
-    UHD_4K(
-        id = "4k",
-        shortLabel = "4K",
-        label = "4K 2160p",
-        width = 3840,
-        height = 2160,
-        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_24,
-        tierHint = "2K+ tier · 24 fps",
-    );
-
-    companion object {
-        fun fromId(id: String?): LiveVideoQuality {
-            val clean = id?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.id == clean } ?: SD_360
-        }
-    }
 }
 
 data class AdminLiveTalkState(
@@ -145,14 +78,6 @@ data class AdminLiveTalkState(
     val targetConnected: Boolean = false,
     val targetMicActive: Boolean = false,
     val micBlockedInBackground: Boolean = false,
-    val localVideoOn: Boolean = false,
-    val peerVideoOn: Boolean = false,
-    val remoteVideoUid: Int = 0,
-    val remoteVideoActive: Boolean = false,
-    val frontCamera: Boolean = true,
-    val startedAtMs: Long = 0L,
-    val videoMinimized: Boolean = false,
-    val videoQuality: LiveVideoQuality = LiveVideoQuality.SD_360,
     val error: String? = null,
     val statusText: String = "",
 )
@@ -169,7 +94,6 @@ object AdminLiveTalkManager {
     private const val COLLECTION = "liveVoiceCalls"
     private const val PREFS_NAME = "wp_agora_cache"
     private const val PREF_WORKER_URL = "worker_url"
-    private const val PREF_VIDEO_QUALITY = "video_quality"
     private const val NOTIF_CHANNEL_ID = "watchparty_admin_live_talk_v1"
     private const val NOTIF_ID = PresenceService.NOTIF_ID
     private const val CALL_FRESHNESS_MS = 120_000L
@@ -205,13 +129,6 @@ object AdminLiveTalkManager {
     private var activeCallId: String = ""
     @Volatile
     private var activeChannel: String = ""
-    @Volatile
-    private var videoEngineEnabled: Boolean = false
-    private val videoInitLock = Any()
-    @Volatile
-    private var localVideoRef: WeakReference<View>? = null
-    @Volatile
-    private var remoteVideoRef: WeakReference<View>? = null
 
     private var tokenJob: Job? = null
     private var remoteSpeechWatchdogJob: Job? = null
@@ -222,72 +139,6 @@ object AdminLiveTalkManager {
     private var targetCallStartedAtWallMs: Long = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-
-    @Volatile
-    private var selectedVideoQuality: LiveVideoQuality = LiveVideoQuality.SD_360
-
-    private fun idleState(error: String? = null, statusText: String = ""): AdminLiveTalkState =
-        AdminLiveTalkState(
-            videoQuality = selectedVideoQuality,
-            error = error,
-            statusText = statusText,
-        )
-
-    fun loadVideoQuality(context: Context) {
-        val loaded = try {
-            val saved = context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(PREF_VIDEO_QUALITY, null)
-            LiveVideoQuality.fromId(saved)
-        } catch (_: Throwable) {
-            LiveVideoQuality.SD_360
-        }
-        selectedVideoQuality = loaded
-        val cur = _state.value
-        if (cur.videoQuality != loaded) {
-            _state.value = cur.copy(videoQuality = loaded)
-        }
-    }
-
-    fun setVideoQuality(context: Context, quality: LiveVideoQuality) {
-        selectedVideoQuality = quality
-        try {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(PREF_VIDEO_QUALITY, quality.id)
-                .apply()
-        } catch (_: Throwable) {
-        }
-        val cur = _state.value
-        if (cur.videoQuality != quality) {
-            _state.value = cur.copy(videoQuality = quality)
-        }
-        val engine = agoraEngine
-        if (engine != null && videoEngineEnabled) {
-            val genSnap = agoraGeneration
-            agoraExecutor.execute {
-                if (genSnap == agoraGeneration && agoraEngine === engine && videoEngineEnabled) {
-                    applyVideoEncoderConfig(engine, quality)
-                }
-            }
-        }
-    }
-
-    private fun applyVideoEncoderConfig(engine: RtcEngine, quality: LiveVideoQuality) {
-        try {
-            engine.setVideoEncoderConfiguration(
-                VideoEncoderConfiguration(
-                    VideoEncoderConfiguration.VideoDimensions(quality.width, quality.height),
-                    quality.fps,
-                    VideoEncoderConfiguration.STANDARD_BITRATE,
-                    VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_ADAPTIVE,
-                ),
-            )
-        } catch (t: Throwable) {
-            Log.w(TAG, "applyVideoEncoderConfig(${quality.id}) failed: ${t.message}")
-        }
-    }
 
     fun cacheWorkerEndpointIfConfigured(context: Context) {
         val url = AgoraTokenProvider.configuredEndpointUrl.trim()
@@ -360,7 +211,6 @@ object AdminLiveTalkManager {
     ) {
         val appCtx = context.applicationContext
         appContext = appCtx
-        loadVideoQuality(appCtx)
         cacheWorkerEndpointIfConfigured(appCtx)
         val cleanUid = myUid.trim()
         if (firestore == null || cleanUid.isBlank()) {
@@ -438,7 +288,6 @@ object AdminLiveTalkManager {
     ) {
         val appCtx = context.applicationContext
         appContext = appCtx
-        loadVideoQuality(appCtx)
         val actor = auth?.currentUser
         val cleanTargetUid = targetUid.trim()
         val cleanTargetName = targetName.trim().ifBlank { "Friend" }.take(48)
@@ -449,14 +298,14 @@ object AdminLiveTalkManager {
         val callerEmail = actor?.email?.trim()?.lowercase().orEmpty()
 
         if (firestore == null || actor == null || !actor.isEmailVerified || callerEmail.isBlank()) {
-            _state.value = idleState(
+            _state.value = AdminLiveTalkState(
                 error = "Verify your Google sign-in first.",
                 statusText = "Sign-in required",
             )
             return
         }
         if (cleanTargetUid.isBlank() || cleanTargetUid == actor.uid) {
-            _state.value = idleState(
+            _state.value = AdminLiveTalkState(
                 error = "Cannot call this device.",
                 statusText = "Invalid target device",
             )
@@ -465,7 +314,7 @@ object AdminLiveTalkManager {
         if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            _state.value = idleState(
+            _state.value = AdminLiveTalkState(
                 error = "Microphone permission is required.",
                 statusText = "Mic permission required",
             )
@@ -501,9 +350,6 @@ object AdminLiveTalkManager {
             speakerOn = !hasHeadsetConnected(appCtx),
             targetConnected = false,
             targetMicActive = false,
-            startedAtMs = System.currentTimeMillis(),
-            videoMinimized = false,
-            videoQuality = selectedVideoQuality,
             statusText = "Connecting live voice to $cleanTargetName…",
         )
 
@@ -532,8 +378,6 @@ object AdminLiveTalkManager {
                         "callerMuted" to false,
                         "targetConnected" to false,
                         "targetMicActive" to false,
-                        "callerVideoOn" to false,
-                        "targetVideoOn" to false,
                         "startedAtMs" to ServerClock.nowMs(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
@@ -598,33 +442,19 @@ object AdminLiveTalkManager {
                     if (docCallId != callId) {
                         // Superseded by another call
                         teardownSessionOnly(appCtx, stopFgs = true)
-                        _state.value = idleState()
+                        _state.value = AdminLiveTalkState()
                         return@addSnapshotListener
                     }
                     val status = snap.getString("status").orEmpty()
                     if (status == "ended") {
                         teardownSessionOnly(appCtx, stopFgs = true)
-                        _state.value = idleState()
+                        _state.value = AdminLiveTalkState()
                         return@addSnapshotListener
                     }
                     val tConn = snap.getBoolean("targetConnected") ?: false
                     val tMic = snap.getBoolean("targetMicActive") ?: false
-                    val tVideo = snap.getBoolean("targetVideoOn") ?: false
-                    if (tVideo) {
-                        val engine = agoraEngine
-                        if (engine != null && !videoEngineEnabled) {
-                            agoraExecutor.execute {
-                                if (gen == agoraGeneration && agoraEngine === engine) {
-                                    ensureVideoEnabled(engine)
-                                }
-                            }
-                        }
-                    }
                     val cur = _state.value
                     val nextStatus = when {
-                        cur.localVideoOn && (tVideo || cur.remoteVideoActive) -> "Live Video · ${cur.peerName}"
-                        tVideo || cur.remoteVideoActive -> "${cur.peerName}'s video is ON"
-                        cur.localVideoOn -> "Video ON · Waiting for ${cur.peerName}'s camera"
                         tConn && tMic -> "Live · ${cur.peerName}'s mic active"
                         tConn -> "${cur.peerName} listening · Friend mic off/tap notif"
                         cur.remoteJoined -> "Live · ${cur.peerName} connected"
@@ -634,7 +464,6 @@ object AdminLiveTalkManager {
                     _state.value = cur.copy(
                         targetConnected = tConn,
                         targetMicActive = tMic,
-                        peerVideoOn = tVideo || cur.remoteVideoActive,
                         statusText = nextStatus,
                     )
                 }
@@ -651,7 +480,7 @@ object AdminLiveTalkManager {
         if (!snap.exists()) {
             if (activeRole == AdminLiveTalkRole.TARGET) {
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = idleState()
+                _state.value = AdminLiveTalkState()
             }
             return
         }
@@ -669,7 +498,7 @@ object AdminLiveTalkManager {
             if (callId.isNotBlank()) lastHandledEndedCallId = callId
             if (activeRole == AdminLiveTalkRole.TARGET && (activeCallId == callId || callId.isBlank())) {
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = idleState()
+                _state.value = AdminLiveTalkState()
             }
             return
         }
@@ -679,41 +508,8 @@ object AdminLiveTalkManager {
         }
         if (callId == lastHandledEndedCallId) return
 
-        val callerVideoOn = snap.getBoolean("callerVideoOn") ?: false
-
-        // If already in this exact active call as TARGET, sync video request state and return.
+        // If already in this exact active call as TARGET, ignore duplicate snapshots.
         if (activeRole == AdminLiveTalkRole.TARGET && activeCallId == callId) {
-            val cur = _state.value
-            val nextPeerVideo = callerVideoOn || cur.remoteVideoActive
-            if (cur.peerVideoOn != nextPeerVideo) {
-                val nextStatus = when {
-                    cur.localVideoOn && nextPeerVideo -> "2-way live video with ${cur.peerName}"
-                    nextPeerVideo -> "${cur.peerName} started video · Tap Cam to share yours"
-                    cur.localVideoOn -> "Your camera is ON · ${cur.peerName}'s camera is off"
-                    cur.selfMuted || cur.micBlockedInBackground -> "${cur.peerName} speaking · Tap notif for your mic"
-                    else -> "2-way live voice with ${cur.peerName}"
-                }
-                _state.value = cur.copy(peerVideoOn = nextPeerVideo, statusText = nextStatus)
-                if (nextPeerVideo) {
-                    val engine = agoraEngine
-                    if (engine != null && !videoEngineEnabled) {
-                        val genSnap = agoraGeneration
-                        agoraExecutor.execute {
-                            if (genSnap == agoraGeneration && agoraEngine === engine) {
-                                ensureVideoEnabled(engine)
-                            }
-                        }
-                    }
-                }
-                updateTargetNotification(
-                    appCtx = appCtx,
-                    callerName = cur.peerName,
-                    micActive = cur.targetMicActive && !cur.micBlockedInBackground,
-                    muted = cur.selfMuted,
-                    remoteVideoOn = nextPeerVideo,
-                    localVideoOn = cur.localVideoOn,
-                )
-            }
             return
         }
 
@@ -738,7 +534,6 @@ object AdminLiveTalkManager {
             callerUid = callerUid,
             callerEmail = callerEmail,
             callerName = callerName,
-            callerVideoOn = callerVideoOn,
         )
     }
 
@@ -751,9 +546,7 @@ object AdminLiveTalkManager {
         callerUid: String,
         callerEmail: String,
         callerName: String,
-        callerVideoOn: Boolean = false,
     ) {
-        loadVideoQuality(appCtx)
         teardownSessionOnly(appCtx, stopFgs = false)
 
         val localUid = AgoraTokenProvider.deterministicUidFor("${myUid}_target")
@@ -769,7 +562,6 @@ object AdminLiveTalkManager {
         activeAgoraLocalUid = localUid
         targetCallStartedAtWallMs = System.currentTimeMillis()
 
-        // Camera ALWAYS starts OFF on the friend's phone until they explicitly tap Cam ON in the foreground UI.
         _state.value = AdminLiveTalkState(
             role = AdminLiveTalkRole.TARGET,
             active = true,
@@ -786,12 +578,7 @@ object AdminLiveTalkManager {
             targetConnected = false,
             targetMicActive = false,
             micBlockedInBackground = !hasMicPerm,
-            localVideoOn = false,
-            peerVideoOn = callerVideoOn,
-            startedAtMs = targetCallStartedAtWallMs,
-            videoMinimized = false,
-            videoQuality = selectedVideoQuality,
-            statusText = if (callerVideoOn) "$callerName video call · Tap to open" else "$callerName connecting live…",
+            statusText = "$callerName connecting live…",
         )
 
         acquireLocks(appCtx)
@@ -802,8 +589,6 @@ object AdminLiveTalkManager {
             callerName = callerName,
             micActive = hasMicPerm,
             muted = !hasMicPerm,
-            remoteVideoOn = callerVideoOn,
-            localVideoOn = false,
         )
 
         tokenJob = scope.launch {
@@ -812,7 +597,7 @@ object AdminLiveTalkManager {
             if (!workerReady) {
                 reportTargetDocState(firestore, myUid, connected = false, micActive = false)
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = idleState()
+                _state.value = AdminLiveTalkState()
                 return@launch
             }
             val bundle = AgoraTokenProvider.fetchToken(
@@ -823,7 +608,7 @@ object AdminLiveTalkManager {
             if (bundle == null) {
                 reportTargetDocState(firestore, myUid, connected = false, micActive = false)
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = idleState()
+                _state.value = AdminLiveTalkState()
                 return@launch
             }
             val joined = joinAgoraChannel(
@@ -839,7 +624,7 @@ object AdminLiveTalkManager {
             if (!joined) {
                 reportTargetDocState(firestore, myUid, connected = false, micActive = false)
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = idleState()
+                _state.value = AdminLiveTalkState()
             }
         }
     }
@@ -863,9 +648,7 @@ object AdminLiveTalkManager {
                 engine.muteLocalAudioStream(false)
                 val opts = ChannelMediaOptions().apply {
                     autoSubscribeAudio = true
-                    autoSubscribeVideo = true
                     publishMicrophoneTrack = true
-                    publishCameraTrack = cur.localVideoOn
                     clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
                 }
                 engine.updateChannelMediaOptions(opts)
@@ -948,184 +731,6 @@ object AdminLiveTalkManager {
         return next
     }
 
-    private fun ensureVideoEnabled(engine: RtcEngine) {
-        synchronized(videoInitLock) {
-            if (videoEngineEnabled) return
-            try {
-                engine.enableVideo()
-                applyVideoEncoderConfig(engine, selectedVideoQuality)
-                // Keep local camera OFF until explicitly enabled by user tap.
-                engine.enableLocalVideo(false)
-                engine.muteLocalVideoStream(true)
-                videoEngineEnabled = true
-            } catch (t: Throwable) {
-                Log.w(TAG, "ensureVideoEnabled failed: ${t.message}")
-            }
-        }
-    }
-
-    /**
-     * Explicitly toggles the local camera ON/OFF during an active Live Talk.
-     * Always requires foreground CAMERA runtime permission — never activated covertly.
-     */
-    fun toggleLocalVideo(
-        context: Context,
-        firestore: FirebaseFirestore?,
-    ): Boolean {
-        val cur = _state.value
-        if (!cur.active) return false
-        val appCtx = context.applicationContext
-        val nextOn = !cur.localVideoOn
-        if (nextOn && ContextCompat.checkSelfPermission(appCtx, Manifest.permission.CAMERA)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            return false
-        }
-        val engine = agoraEngine ?: return false
-        val genSnap = agoraGeneration
-
-        val nextStatus = when {
-            nextOn && (cur.remoteVideoActive || cur.peerVideoOn) ->
-                if (cur.role == AdminLiveTalkRole.CALLER) "Live Video · ${cur.peerName}" else "2-way live video with ${cur.peerName}"
-            nextOn ->
-                if (cur.role == AdminLiveTalkRole.CALLER) "Video ON · Waiting for ${cur.peerName}'s camera" else "Your camera is ON · 2-way live"
-            cur.remoteVideoActive || cur.peerVideoOn ->
-                if (cur.role == AdminLiveTalkRole.CALLER) "${cur.peerName}'s video is ON" else "${cur.peerName} started video · Tap Cam to share yours"
-            else ->
-                if (cur.role == AdminLiveTalkRole.CALLER) "Live · ${cur.peerName} connected" else "2-way live voice with ${cur.peerName}"
-        }
-
-        _state.value = cur.copy(
-            localVideoOn = nextOn,
-            videoMinimized = if (nextOn) false else cur.videoMinimized,
-            statusText = nextStatus,
-        )
-
-        agoraExecutor.execute {
-            if (genSnap != agoraGeneration || agoraEngine !== engine) return@execute
-            try {
-                if (nextOn) {
-                    ensureVideoEnabled(engine)
-                    engine.enableLocalVideo(true)
-                    engine.muteLocalVideoStream(false)
-                    localVideoRef?.get()?.let { view ->
-                        mainHandler.post {
-                            if (genSnap == agoraGeneration && agoraEngine === engine && _state.value.localVideoOn) {
-                                runCatching {
-                                    engine.setupLocalVideo(VideoCanvas(view, VideoCanvas.RENDER_MODE_HIDDEN, 0))
-                                }
-                            }
-                        }
-                    }
-                    engine.startPreview()
-                } else {
-                    runCatching { engine.stopPreview() }
-                    engine.enableLocalVideo(false)
-                    engine.muteLocalVideoStream(true)
-                }
-                val opts = ChannelMediaOptions().apply {
-                    autoSubscribeAudio = true
-                    autoSubscribeVideo = true
-                    publishMicrophoneTrack = !_state.value.selfMuted
-                    publishCameraTrack = nextOn
-                    clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
-                }
-                engine.updateChannelMediaOptions(opts)
-            } catch (t: Throwable) {
-                Log.w(TAG, "toggleLocalVideo failed: ${t.message}")
-            }
-        }
-
-        val docUid = activeCallDocTargetUid
-        if (firestore != null && docUid.isNotBlank()) {
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val field = if (cur.role == AdminLiveTalkRole.CALLER) "callerVideoOn" else "targetVideoOn"
-                    firestore.collection(COLLECTION).document(docUid).update(
-                        mapOf(
-                            field to nextOn,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    ).await()
-                } catch (_: Throwable) {
-                }
-            }
-        }
-
-        if (cur.role == AdminLiveTalkRole.TARGET) {
-            updateTargetNotification(
-                appCtx = appCtx,
-                callerName = cur.peerName,
-                micActive = cur.targetMicActive && !cur.micBlockedInBackground,
-                muted = cur.selfMuted,
-                remoteVideoOn = cur.peerVideoOn || cur.remoteVideoActive,
-                localVideoOn = nextOn,
-            )
-        }
-        return nextOn
-    }
-
-    /** Turns local camera OFF automatically when the app moves to background. */
-    fun turnOffLocalVideoIfBackgrounded(
-        context: Context,
-        firestore: FirebaseFirestore?,
-    ) {
-        val cur = _state.value
-        if (cur.active && cur.localVideoOn) {
-            toggleLocalVideo(context, firestore)
-        }
-    }
-
-    fun setVideoMinimized(minimized: Boolean) {
-        val cur = _state.value
-        if (cur.videoMinimized == minimized) return
-        _state.value = cur.copy(videoMinimized = minimized)
-    }
-
-    fun switchCamera() {
-        val cur = _state.value
-        if (!cur.active || !cur.localVideoOn) return
-        val engine = agoraEngine ?: return
-        val genSnap = agoraGeneration
-        _state.value = cur.copy(frontCamera = !cur.frontCamera)
-        agoraExecutor.execute {
-            if (genSnap == agoraGeneration && agoraEngine === engine) {
-                runCatching { engine.switchCamera() }
-            }
-        }
-    }
-
-    fun attachLocalVideoView(view: View?) {
-        localVideoRef = if (view != null) WeakReference(view) else null
-        val engine = agoraEngine ?: return
-        if (view != null && !_state.value.localVideoOn) return
-        try {
-            if (view != null && !videoEngineEnabled) {
-                ensureVideoEnabled(engine)
-            }
-            engine.setupLocalVideo(VideoCanvas(view, VideoCanvas.RENDER_MODE_HIDDEN, 0))
-            if (view != null && _state.value.localVideoOn) {
-                engine.startPreview()
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "attachLocalVideoView skipped: ${t.message}")
-        }
-    }
-
-    fun attachRemoteVideoView(view: View?, remoteUid: Int) {
-        remoteVideoRef = if (view != null && remoteUid != 0) WeakReference(view) else null
-        val engine = agoraEngine ?: return
-        if (remoteUid == 0) return
-        try {
-            if (view != null && !videoEngineEnabled) {
-                ensureVideoEnabled(engine)
-            }
-            engine.setupRemoteVideo(VideoCanvas(view, VideoCanvas.RENDER_MODE_HIDDEN, remoteUid))
-        } catch (t: Throwable) {
-            Log.w(TAG, "attachRemoteVideoView skipped: ${t.message}")
-        }
-    }
-
     fun endCall(
         context: Context,
         firestore: FirebaseFirestore?,
@@ -1139,7 +744,7 @@ object AdminLiveTalkManager {
             lastHandledEndedCallId = endedCallId
         }
         teardownSessionOnly(appCtx, stopFgs = true)
-        _state.value = idleState()
+        _state.value = AdminLiveTalkState()
 
         if (firestore != null && docUid.isNotBlank() && role != AdminLiveTalkRole.NONE) {
             scope.launch(Dispatchers.IO) {
@@ -1149,7 +754,6 @@ object AdminLiveTalkManager {
                             "status" to "ended",
                             "targetConnected" to false,
                             "targetMicActive" to false,
-                            "targetVideoOn" to false,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
                     } else {
@@ -1160,13 +764,11 @@ object AdminLiveTalkManager {
                                 "callerUid" to actor.uid,
                                 "callerEmail" to email,
                                 "status" to "ended",
-                                "callerVideoOn" to false,
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             )
                         } else {
                             mapOf(
                                 "status" to "ended",
-                                "callerVideoOn" to false,
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             )
                         }
@@ -1187,7 +789,8 @@ object AdminLiveTalkManager {
         val docUid = activeCallDocTargetUid
         val role = activeRole
         teardownSessionOnly(appCtx, stopFgs = true)
-        _state.value = idleState(
+        _state.value = AdminLiveTalkState(
+            active = false,
             error = message,
             statusText = message,
         )
@@ -1215,7 +818,7 @@ object AdminLiveTalkManager {
     fun dismissError() {
         val cur = _state.value
         if (!cur.active && cur.error != null) {
-            _state.value = idleState()
+            _state.value = AdminLiveTalkState()
         }
     }
 
@@ -1332,9 +935,6 @@ object AdminLiveTalkManager {
                             remoteJoined = false,
                             remoteSpeaking = false,
                             remoteAudioLevel = 0f,
-                            remoteVideoUid = 0,
-                            remoteVideoActive = false,
-                            peerVideoOn = false,
                             statusText = if (cur.role == AdminLiveTalkRole.CALLER) {
                                 "${cur.peerName} disconnected · Waiting…"
                             } else {
@@ -1351,90 +951,6 @@ object AdminLiveTalkManager {
                                 }
                             }
                         }
-                    }
-                }
-
-                override fun onRemoteVideoStateChanged(uid: Int, state: Int, reason: Int, elapsed: Int) {
-                    if (uid == 0 || uid == localUid) return
-                    val active = state == Constants.REMOTE_VIDEO_STATE_STARTING ||
-                        state == Constants.REMOTE_VIDEO_STATE_DECODING
-                    val stopped = state == Constants.REMOTE_VIDEO_STATE_STOPPED ||
-                        state == Constants.REMOTE_VIDEO_STATE_FAILED
-                    if (!active && !stopped) return
-                    mainHandler.post {
-                        if (gen != agoraGeneration || !_state.value.active) return@post
-                        val cur = _state.value
-                        if (active) {
-                            val engine = agoraEngine
-                            if (engine != null && !videoEngineEnabled) {
-                                agoraExecutor.execute {
-                                    if (gen == agoraGeneration && agoraEngine === engine) {
-                                        ensureVideoEnabled(engine)
-                                        remoteVideoRef?.get()?.let { view ->
-                                            mainHandler.post {
-                                                if (gen == agoraGeneration && agoraEngine === engine) {
-                                                    runCatching {
-                                                        engine.setupRemoteVideo(
-                                                            VideoCanvas(view, VideoCanvas.RENDER_MODE_HIDDEN, uid),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                remoteVideoRef?.get()?.let { view ->
-                                    runCatching {
-                                        agoraEngine?.setupRemoteVideo(
-                                            VideoCanvas(view, VideoCanvas.RENDER_MODE_HIDDEN, uid),
-                                        )
-                                    }
-                                }
-                            }
-                            val hadVideo = cur.remoteVideoActive || cur.localVideoOn || cur.peerVideoOn
-                            _state.value = cur.copy(
-                                remoteJoined = true,
-                                remoteVideoUid = uid,
-                                remoteVideoActive = true,
-                                peerVideoOn = true,
-                                videoMinimized = if (!hadVideo) false else cur.videoMinimized,
-                                statusText = if (cur.localVideoOn) {
-                                    "Live Video · ${cur.peerName}"
-                                } else {
-                                    "${cur.peerName}'s video is ON"
-                                },
-                            )
-                        } else {
-                            _state.value = cur.copy(
-                                remoteVideoActive = false,
-                                remoteVideoUid = if (cur.remoteVideoUid == uid) 0 else cur.remoteVideoUid,
-                                peerVideoOn = false,
-                            )
-                        }
-                        if (cur.role == AdminLiveTalkRole.TARGET) {
-                            updateTargetNotification(
-                                appCtx = appCtx,
-                                callerName = cur.peerName,
-                                micActive = cur.targetMicActive && !cur.micBlockedInBackground,
-                                muted = cur.selfMuted,
-                                remoteVideoOn = active,
-                                localVideoOn = cur.localVideoOn,
-                            )
-                        }
-                    }
-                }
-
-                override fun onUserMuteVideo(uid: Int, muted: Boolean) {
-                    if (uid == 0 || uid == localUid) return
-                    mainHandler.post {
-                        if (gen != agoraGeneration || !_state.value.active) return@post
-                        val cur = _state.value
-                        _state.value = cur.copy(
-                            remoteVideoActive = !muted,
-                            remoteVideoUid = if (!muted) uid else 0,
-                            peerVideoOn = if (!muted) true else cur.peerVideoOn,
-                        )
                     }
                 }
 
@@ -1597,12 +1113,9 @@ object AdminLiveTalkManager {
             engine.enableLocalAudio(publishMic)
             engine.muteLocalAudioStream(!publishMic)
 
-            videoEngineEnabled = false
             val mediaOpts = ChannelMediaOptions().apply {
                 autoSubscribeAudio = true
-                autoSubscribeVideo = true
                 publishMicrophoneTrack = publishMic
-                publishCameraTrack = false
                 clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
             }
             val rc = engine.joinChannel(bundle.token, bundle.channel, localUid, mediaOpts)
@@ -1659,16 +1172,9 @@ object AdminLiveTalkManager {
         targetCallStartedAtWallMs = 0L
         val engine = agoraEngine
         agoraEngine = null
-        videoEngineEnabled = false
-        localVideoRef = null
-        remoteVideoRef = null
         if (engine != null) {
             try {
                 agoraExecutor.execute {
-                    try {
-                        engine.stopPreview()
-                    } catch (_: Throwable) {
-                    }
                     try {
                         engine.leaveChannel()
                     } catch (_: Throwable) {
@@ -1773,8 +1279,6 @@ object AdminLiveTalkManager {
             callerName = cur.peerName.ifBlank { "Admin" },
             micActive = cur.targetMicActive && !cur.micBlockedInBackground,
             muted = cur.selfMuted,
-            remoteVideoOn = cur.peerVideoOn || cur.remoteVideoActive,
-            localVideoOn = cur.localVideoOn,
         )
     }
 
@@ -1783,8 +1287,6 @@ object AdminLiveTalkManager {
         callerName: String,
         micActive: Boolean,
         muted: Boolean,
-        remoteVideoOn: Boolean = false,
-        localVideoOn: Boolean = false,
     ): Notification {
         ensureTargetChannel(appCtx)
         val openIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -1836,11 +1338,7 @@ object AdminLiveTalkManager {
         }
 
         val safeCallerName = callerName.ifBlank { "Admin" }
-        val isVideoMode = remoteVideoOn || localVideoOn
         val subtitle = when {
-            localVideoOn && !muted -> "2-way live video · Camera & mic active"
-            localVideoOn && muted -> "Video ON · You are muted"
-            remoteVideoOn -> "Video call active · Tap to view & turn on camera"
             muted -> "You are muted · Tap Unmute or Open"
             micActive -> "2-way live talk · Both can speak now"
             else -> "Listening live · Tap to turn on your mic"
@@ -1849,7 +1347,7 @@ object AdminLiveTalkManager {
         return NotificationCompat.Builder(appCtx, NOTIF_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watchparty)
             .setColor(0xFF38BDF8.toInt())
-            .setContentTitle(if (isVideoMode) "$safeCallerName · Live Video" else "$safeCallerName · Live Voice")
+            .setContentTitle("$safeCallerName · Live Voice")
             .setContentText(subtitle)
             .setOngoing(true)
             .setSilent(true)
@@ -1868,8 +1366,6 @@ object AdminLiveTalkManager {
         callerName: String,
         micActive: Boolean,
         muted: Boolean,
-        remoteVideoOn: Boolean = false,
-        localVideoOn: Boolean = false,
     ) {
         try {
             val notif = buildTargetNotification(
@@ -1877,8 +1373,6 @@ object AdminLiveTalkManager {
                 callerName = callerName,
                 micActive = micActive,
                 muted = muted,
-                remoteVideoOn = remoteVideoOn,
-                localVideoOn = localVideoOn,
             )
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIF_ID, notif)

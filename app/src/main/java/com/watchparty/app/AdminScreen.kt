@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -75,7 +74,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -85,7 +83,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -101,7 +98,6 @@ import com.watchparty.app.core.keepalive.PresenceService
 import com.watchparty.app.core.voice.AdminLiveTalkManager
 import com.watchparty.app.core.voice.AdminLiveTalkRole
 import com.watchparty.app.core.voice.AdminLiveTalkState
-import com.watchparty.app.core.voice.LiveVideoQuality
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -311,6 +307,9 @@ fun AdminScreen(
     var blockTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
     var blockReasonDraft by remember { mutableStateOf("Policy violation") }
     var deleteTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
+    var callStatusTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
+    var liveRefreshPingMs by remember { mutableLongStateOf(0L) }
+    var liveRefreshTimedOut by remember { mutableStateOf(false) }
     var pendingMicTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
     var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
     var pingingOnline by remember { mutableStateOf(false) }
@@ -324,32 +323,6 @@ fun AdminScreen(
             vm.startAdminLiveTalk(pending)
         } else if (!granted) {
             Toast.makeText(context, "Microphone permission required to talk.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val camPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            vm.toggleAdminLiveTalkVideo()
-        } else {
-            Toast.makeText(context, "Camera permission required for video call.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val requestToggleLiveVideo: () -> Unit = {
-        if (liveTalkState.localVideoOn) {
-            vm.toggleAdminLiveTalkVideo()
-        } else {
-            val hasCam = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CAMERA,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasCam) {
-                vm.toggleAdminLiveTalkVideo()
-            } else {
-                camPermLauncher.launch(Manifest.permission.CAMERA)
-            }
         }
     }
 
@@ -372,6 +345,14 @@ fun AdminScreen(
 
     LaunchedEffect(Unit) {
         vm.refreshAllAdminData()
+    }
+
+    LaunchedEffect(callStatusTarget?.installId, liveRefreshPingMs) {
+        if (callStatusTarget != null && liveRefreshPingMs > 0L) {
+            liveRefreshTimedOut = false
+            delay(9_000L)
+            liveRefreshTimedOut = true
+        }
     }
 
     DisposableEffect(Unit) {
@@ -601,6 +582,16 @@ fun AdminScreen(
                             deleteTarget = dev
                         },
                         liveTalkState = liveTalkState,
+                        onCallStatusClick = { dev ->
+                            callStatusTarget = dev
+                            liveRefreshPingMs = ServerClock.nowMs()
+                            liveRefreshTimedOut = false
+                            if (dev.uid == googleAccount.uid) {
+                                vm.forcePresenceHeartbeatNow()
+                            } else {
+                                vm.requestDeviceLiveAppsRefresh(dev.installId)
+                            }
+                        },
                         onMicClick = { dev ->
                             requestLiveTalkFor(dev)
                         },
@@ -620,8 +611,6 @@ fun AdminScreen(
                         currentSettings = adminState.remoteSettings,
                         saving = adminState.savingSettings,
                         currentBuildCode = updateState.currentVersionCode,
-                        videoQuality = liveTalkState.videoQuality,
-                        onVideoQualityChange = { vm.setAdminLiveVideoQuality(it) },
                         onSave = { draft, regenBroadcast ->
                             vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
                                 Toast.makeText(
@@ -747,31 +736,17 @@ fun AdminScreen(
         )
     }
 
-    // ---- Admin 2-Way Live Voice & Video Talk Dialog ----
-    val isLiveVideoActive = liveTalkState.active && (
-        liveTalkState.localVideoOn ||
-            liveTalkState.remoteVideoActive ||
-            liveTalkState.peerVideoOn
-        )
-    val showAdminTalkDialog = liveTalkState.error != null || (
-        liveTalkState.active &&
-            liveTalkState.role == AdminLiveTalkRole.CALLER &&
-            (!isLiveVideoActive || liveTalkState.videoMinimized)
-        )
-    if (showAdminTalkDialog) {
+    // ---- Admin 2-Way Live Voice Talk Dialog ----
+    if (liveTalkState.error != null || (liveTalkState.active && liveTalkState.role == AdminLiveTalkRole.CALLER)) {
         val isError = !liveTalkState.active && liveTalkState.error != null
-        val showVideoStage = !isError && isLiveVideoActive
         val badgeColor = when {
             isError -> Color(0xFFFF6B6B)
-            liveTalkState.localVideoOn && liveTalkState.remoteVideoActive -> Color(0xFF25D366)
             liveTalkState.targetConnected && liveTalkState.targetMicActive -> Color(0xFF25D366)
-            showVideoStage || liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
+            liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
             else -> Color(0xFFFFB74D)
         }
         val badgeLabel = when {
             isError -> "Error"
-            liveTalkState.localVideoOn && liveTalkState.remoteVideoActive -> "2-Way Video"
-            showVideoStage -> "Video Call"
             liveTalkState.targetConnected && liveTalkState.targetMicActive -> "2-Way Live"
             liveTalkState.targetConnected || liveTalkState.remoteJoined -> "Connected"
             else -> "Calling…"
@@ -796,25 +771,14 @@ fun AdminScreen(
                             .background(badgeColor.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (showVideoStage) {
-                            CameraVectorIcon(
-                                color = badgeColor,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            MicVectorIcon(
-                                color = badgeColor,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                        MicVectorIcon(
+                            color = badgeColor,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = when {
-                                isError -> "Live Talk Error"
-                                showVideoStage -> "Live Video · ${liveTalkState.peerName}"
-                                else -> "Live Talk · ${liveTalkState.peerName}"
-                            },
+                            text = if (isError) "Live Talk Error" else "Live Talk · ${liveTalkState.peerName}",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -845,29 +809,13 @@ fun AdminScreen(
                         textAlign = TextAlign.Center,
                     )
                     if (!isError) {
-                        if (showVideoStage) {
-                            MiniActionButton(
-                                text = "Full Screen Video",
-                                tint = Color(0xFF38BDF8),
-                                enabled = true,
-                                onClick = { vm.setAdminLiveTalkVideoMinimized(false) },
-                            )
-                        } else {
-                            Text(
-                                text = "Voice connect hota hai; Video button tap karne par friend ko alert milta hai aur dono side apna camera ON kar sakte hain.",
-                                color = Wa.DarkMuted,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Wa.DarkCard)
                                 .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -892,33 +840,31 @@ fun AdminScreen(
                                     color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF25D366),
                                 )
                             }
-                            if (!showVideoStage) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(22.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
-                                    for (idx in 0 until 16) {
-                                        val factor = ((idx % 4) + 1) * 0.25f
-                                        val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height((18f * barFrac).dp)
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(
-                                                    if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
-                                                ),
-                                        )
-                                    }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
+                                for (idx in 0 until 16) {
+                                    val factor = ((idx % 4) + 1) * 0.25f
+                                    val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height((18f * barFrac).dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(
+                                                if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
+                                            ),
+                                    )
                                 }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                     MiniActionButton(
@@ -926,14 +872,6 @@ fun AdminScreen(
                                         tint = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
                                         enabled = true,
                                         onClick = { vm.toggleAdminLiveTalkMute() },
-                                    )
-                                }
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    MiniActionButton(
-                                        text = if (liveTalkState.localVideoOn) "Cam Off" else "Video",
-                                        tint = if (liveTalkState.localVideoOn) Color(0xFF25D366) else Color(0xFF38BDF8),
-                                        enabled = liveTalkState.connected || liveTalkState.remoteJoined,
-                                        onClick = requestToggleLiveVideo,
                                     )
                                 }
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -956,7 +894,7 @@ fun AdminScreen(
                     },
                 ) {
                     Text(
-                        text = if (isError) "Close" else if (showVideoStage) "End Call" else "End Talk",
+                        text = if (isError) "Close" else "End Talk",
                         color = if (isError) Wa.Green else Color(0xFFFF6B6B),
                         fontWeight = FontWeight.Bold,
                     )
@@ -964,180 +902,335 @@ fun AdminScreen(
             },
         )
     }
-}
 
-@Composable
-internal fun LiveTalkVideoStage(
-    liveTalkState: AdminLiveTalkState,
-    onFlipCamera: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val accent = if (liveTalkState.localVideoOn && liveTalkState.remoteVideoActive) {
-        Color(0xFF25D366)
-    } else {
-        Color(0xFF38BDF8)
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF0A1216))
-            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp)),
-    ) {
-        if (liveTalkState.remoteVideoActive && liveTalkState.remoteVideoUid != 0) {
-            val remoteUid = liveTalkState.remoteVideoUid
-            DisposableEffect(remoteUid) {
-                onDispose {
-                    AdminLiveTalkManager.attachRemoteVideoView(null, remoteUid)
-                }
-            }
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).also { tv ->
-                        AdminLiveTalkManager.attachRemoteVideoView(tv, remoteUid)
-                    }
-                },
-                update = { tv ->
-                    AdminLiveTalkManager.attachRemoteVideoView(tv, remoteUid)
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1A2A32)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CameraVectorIcon(
-                        color = Color(0xFF8FB4BE),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Text(
-                    text = if (liveTalkState.peerVideoOn) {
-                        "Connecting ${liveTalkState.peerName}'s video…"
-                    } else {
-                        "Waiting for ${liveTalkState.peerName}'s camera…"
-                    },
-                    color = Color(0xFFB5CDD3),
-                    fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center,
-                )
-            }
+    // ---- Device Call Status & Real-Time Running Apps Dialog ----
+    val activeCallTarget = callStatusTarget
+    if (activeCallTarget != null) {
+        val freshDev = devicesState.devices.firstOrNull { it.installId == activeCallTarget.installId }
+            ?: activeCallTarget
+        val statusColor = when (freshDev.callStatus) {
+            "sim" -> Color(0xFFFF6B6B)
+            "voip" -> Color(0xFFFFB74D)
+            else -> Color(0xFF25D366)
         }
-
-        if (liveTalkState.localVideoOn) {
-            DisposableEffect(Unit) {
-                onDispose {
-                    AdminLiveTalkManager.attachLocalVideoView(null)
+        val statusLabel = when (freshDev.callStatus) {
+            "sim" -> "On Call"
+            "voip" -> "Busy"
+            else -> "Free"
+        }
+        val isOwnTarget = freshDev.uid == googleAccount.uid
+        val usageGranted = if (isOwnTarget) {
+            DeviceInstallTracker.hasUsageAccessPermission(context)
+        } else {
+            freshDev.usageAccessGranted
+        }
+        val notifGranted = if (isOwnTarget) {
+            com.watchparty.app.core.keepalive.LiveAppMonitorService.isAccessGranted(context)
+        } else {
+            freshDev.notifAccessGranted
+        }
+        val awaitingReply = liveRefreshPingMs > 0L &&
+            freshDev.appsUpdatedAtMs < liveRefreshPingMs &&
+            !liveRefreshTimedOut
+        val syncAgeSec = if (freshDev.appsUpdatedAtMs > 0L) {
+            ((nowTs - freshDev.appsUpdatedAtMs) / 1000L).coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+        AlertDialog(
+            onDismissRequest = {
+                callStatusTarget = null
+                liveRefreshPingMs = 0L
+            },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = Color(0xEB101B21),
+            titleContentColor = Color.White,
+            textContentColor = Wa.DarkText,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(statusColor.copy(alpha = 0.18f))
+                            .border(1.dp, statusColor.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Call,
+                            contentDescription = statusLabel,
+                            tint = statusColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = freshDev.displayName,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (awaitingReply) {
+                                CircularProgressIndicator(
+                                    color = GlassCyan,
+                                    strokeWidth = 1.6.dp,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                                Text(
+                                    text = "Checking live…",
+                                    color = GlassCyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                val syncLabel = when {
+                                    syncAgeSec in 0..10 -> "Live · just now"
+                                    syncAgeSec in 11..59 -> "Live · ${syncAgeSec}s ago"
+                                    freshDev.appsUpdatedAtMs > 0L -> "Synced ${formatAdminRelativeSeen(freshDev.appsUpdatedAtMs, nowTs)}"
+                                    else -> "${formatCleanDeviceModel(freshDev.deviceModel)} · ${freshDev.androidVersion}"
+                                }
+                                Text(
+                                    text = syncLabel,
+                                    color = if (syncAgeSec in 0..59) GlassEmerald else Wa.DarkMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (syncAgeSec in 0..59) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    MiniBadge(text = statusLabel, color = statusColor)
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(width = 76.dp, height = 104.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0E1A20))
-                    .border(1.5.dp, Color(0xFF25D366).copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).also { tv ->
-                            AdminLiveTalkManager.attachLocalVideoView(tv)
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (usageGranted) {
+                        Text(
+                            text = "On Screen Right Now",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (freshDev.currentApp.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(GlassEmerald.copy(alpha = 0.16f))
+                                    .border(1.dp, GlassEmerald.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(GlassEmerald),
+                                )
+                                Text(
+                                    text = freshDev.currentApp,
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MiniBadge(text = "LIVE", color = GlassEmerald)
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x14FFFFFF))
+                                    .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "No app open (Home screen / Screen off)",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    if (usageGranted || notifGranted) {
+                        Text(
+                            text = "Running in Background Now",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (freshDev.runningApps.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                freshDev.runningApps.forEachIndexed { idx, appName ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0x18FFFFFF))
+                                            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(GlassCyan.copy(alpha = 0.20f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                color = GlassCyan,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Text(
+                                            text = appName,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x14FFFFFF))
+                                    .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "No background apps running right now.",
+                                    color = Wa.DarkMuted,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    if (!usageGranted) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0x14FFB74D))
+                                .border(1.dp, Color(0x40FFB74D), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Usage Access permission not enabled on this phone.",
+                                color = Color(0xFFFFB74D),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 16.sp,
+                            )
+                            Text(
+                                text = "Enable Settings → Usage Access (and Share call status) on that phone to see the exact app open right now.",
+                                color = Wa.DarkMuted,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            )
+                            if (isOwnTarget) {
+                                Spacer(Modifier.height(2.dp))
+                                MiniActionButton(
+                                    text = "Enable Usage Access",
+                                    tint = Color(0xFF38BDF8),
+                                    enabled = true,
+                                    onClick = { DeviceInstallTracker.openUsageAccessSettings(context) },
+                                )
+                            }
+                        }
+                    } else if (!notifGranted) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x1238BDF8))
+                                .border(1.dp, Color(0x3338BDF8), RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Tip: Enable Background App Access (optional) on that phone for 100% live calls, music, navigation & downloads.",
+                                color = Color(0xFFB7E5FA),
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                            )
+                            if (isOwnTarget) {
+                                MiniActionButton(
+                                    text = "Enable Live Access",
+                                    tint = Color(0xFF38BDF8),
+                                    enabled = true,
+                                    onClick = {
+                                        com.watchparty.app.core.keepalive.LiveAppMonitorService.openSettings(context)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        liveRefreshPingMs = ServerClock.nowMs()
+                        liveRefreshTimedOut = false
+                        if (isOwnTarget) {
+                            vm.forcePresenceHeartbeatNow {
+                                vm.loadInstalledDevices()
+                            }
+                        } else {
+                            vm.requestDeviceLiveAppsRefresh(freshDev.installId)
                         }
                     },
-                    update = { tv ->
-                        AdminLiveTalkManager.attachLocalVideoView(tv)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB8091216))
-                        .clickable { onFlipCamera() },
-                    contentAlignment = Alignment.Center,
                 ) {
-                    FlipCameraVectorIcon(
-                        color = Color.White,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    Text("Refresh", color = GlassCyan, fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun CameraVectorIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.3f)
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.08f, h * 0.24f),
-            size = Size(w * 0.58f, h * 0.52f),
-            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-            style = Stroke(width = stroke),
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        callStatusTarget = null
+                        liveRefreshPingMs = 0L
+                    },
+                ) {
+                    Text("Close", color = Wa.Green, fontWeight = FontWeight.Bold)
+                }
+            },
         )
-        val lens = Path().apply {
-            moveTo(w * 0.68f, h * 0.40f)
-            lineTo(w * 0.92f, h * 0.26f)
-            lineTo(w * 0.92f, h * 0.74f)
-            lineTo(w * 0.68f, h * 0.60f)
-            close()
-        }
-        drawPath(path = lens, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-    }
-}
-
-@Composable
-internal fun FlipCameraVectorIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.2f)
-        drawArc(
-            color = color,
-            startAngle = -150f,
-            sweepAngle = 125f,
-            useCenter = false,
-            topLeft = Offset(w * 0.14f, h * 0.16f),
-            size = Size(w * 0.72f, h * 0.68f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawArc(
-            color = color,
-            startAngle = 30f,
-            sweepAngle = 125f,
-            useCenter = false,
-            topLeft = Offset(w * 0.14f, h * 0.16f),
-            size = Size(w * 0.72f, h * 0.68f),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawLine(color = color, start = Offset(w * 0.78f, h * 0.24f), end = Offset(w * 0.86f, h * 0.42f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(color = color, start = Offset(w * 0.86f, h * 0.42f), end = Offset(w * 0.66f, h * 0.40f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(color = color, start = Offset(w * 0.22f, h * 0.76f), end = Offset(w * 0.14f, h * 0.58f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(color = color, start = Offset(w * 0.14f, h * 0.58f), end = Offset(w * 0.34f, h * 0.60f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -1348,6 +1441,7 @@ private fun AdminDevicesTab(
     onRemoveCoAdmin: (String) -> Unit,
     onDeleteDevice: (InstalledDeviceInfo) -> Unit,
     liveTalkState: AdminLiveTalkState,
+    onCallStatusClick: (InstalledDeviceInfo) -> Unit,
     onMicClick: (InstalledDeviceInfo) -> Unit,
     onCleanDuplicates: () -> Unit,
 ) {
@@ -1739,7 +1833,10 @@ private fun AdminDevicesTab(
                         MiniBadge("Primary Owner", Wa.Green)
                         Spacer(Modifier.weight(1f))
                         if (!isSelf) {
-                            MiniCallStatusBadge(callStatus = dev.callStatus)
+                            MiniCallStatusBadge(
+                                callStatus = dev.callStatus,
+                                onClick = { onCallStatusClick(dev) },
+                            )
                             MiniMicButton(
                                 active = isTalkingWithDev,
                                 enabled = !busy,
@@ -1755,7 +1852,10 @@ private fun AdminDevicesTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                MiniCallStatusBadge(callStatus = dev.callStatus)
+                                MiniCallStatusBadge(
+                                    callStatus = dev.callStatus,
+                                    onClick = { onCallStatusClick(dev) },
+                                )
                                 MiniMicButton(
                                     active = isTalkingWithDev,
                                     enabled = !busy,
@@ -1818,8 +1918,6 @@ private fun AdminControlsTab(
     currentSettings: AdminRemoteSettings,
     saving: Boolean,
     currentBuildCode: Int,
-    videoQuality: LiveVideoQuality,
-    onVideoQualityChange: (LiveVideoQuality) -> Unit,
     onSave: (AdminRemoteSettings, Boolean) -> Unit,
 ) {
     var controlsDirty by remember { mutableStateOf(false) }
@@ -2028,65 +2126,6 @@ private fun AdminControlsTab(
             fontSize = 11.sp,
             lineHeight = 16.sp,
         )
-        HorizontalDivider(color = Wa.DarkLine)
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Video Call Quality",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = videoQuality.tierHint,
-                    color = Color(0xFF38BDF8),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                LiveVideoQuality.entries.forEach { q ->
-                    val chosen = videoQuality == q
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (chosen) Wa.Green else Wa.DarkHeader)
-                            .border(1.dp, if (chosen) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
-                            .hyperClickable(
-                                onClick = {
-                                    onVideoQualityChange(q)
-                                },
-                            )
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = q.label,
-                            color = if (chosen) Color.White else Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            Text(
-                text = "Auto-saved & switches live mid-call. Higher tiers consume more Agora minutes, data & battery; unsupported cameras auto-fallback.",
-                color = Wa.DarkMuted,
-                fontSize = 10.5.sp,
-                lineHeight = 14.sp,
-            )
-        }
         WaTextField(
             value = turnEndpoint,
             onValueChange = {
@@ -2681,7 +2720,10 @@ private fun MiniMicButton(
 }
 
 @Composable
-private fun MiniCallStatusBadge(callStatus: String) {
+private fun MiniCallStatusBadge(
+    callStatus: String,
+    onClick: () -> Unit = {},
+) {
     if (callStatus != "sim" && callStatus != "voip" && callStatus != "idle") return
     val tint = when (callStatus) {
         "sim" -> Color(0xFFFF6B6B)
@@ -2698,6 +2740,7 @@ private fun MiniCallStatusBadge(callStatus: String) {
             .clip(RoundedCornerShape(999.dp))
             .background(tint.copy(alpha = if (callStatus == "idle") 0.14f else 0.20f))
             .border(1.dp, tint.copy(alpha = if (callStatus == "idle") 0.36f else 0.55f), RoundedCornerShape(999.dp))
+            .hyperClickable(enabled = true, onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 5.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),

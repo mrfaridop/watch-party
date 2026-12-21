@@ -291,6 +291,6 @@ dependencies {
     implementation("androidx.credentials:credentials:1.2.2")
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
-    // Agora Full RTC SDK for ultra-low-latency APAC/India voice & 2-way video calls
-    implementation("io.agora.rtc:full-sdk:4.6.4")
+    // Agora Voice SDK for ultra-low-latency APAC/India live voice calls
+    implementation("io.agora.rtc:voice-sdk:4.6.4")
 }

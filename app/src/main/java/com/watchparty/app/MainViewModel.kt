@@ -809,6 +809,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun requestDeviceLiveAppsRefresh(installId: String) {
+        deviceTracker.requestLiveAppsRefresh(
+            firestore = googleSync.firestore,
+            auth = googleSync.firebaseAuth,
+            installId = installId,
+        )
+    }
+
     fun openAdminDashboard() {
         if (updateState.value.isAdmin || adminControls.state.value.isAdmin) {
             _screen.value = Screen.Admin
@@ -860,35 +868,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleAdminLiveTalkSpeaker() {
         com.watchparty.app.core.voice.AdminLiveTalkManager.toggleSpeaker()
-    }
-
-    fun toggleAdminLiveTalkVideo(): Boolean {
-        return com.watchparty.app.core.voice.AdminLiveTalkManager.toggleLocalVideo(
-            context = appContext,
-            firestore = googleSync.firestore,
-        )
-    }
-
-    fun switchAdminLiveTalkCamera() {
-        com.watchparty.app.core.voice.AdminLiveTalkManager.switchCamera()
-    }
-
-    fun onAdminLiveTalkBackgrounded() {
-        com.watchparty.app.core.voice.AdminLiveTalkManager.turnOffLocalVideoIfBackgrounded(
-            context = appContext,
-            firestore = googleSync.firestore,
-        )
-    }
-
-    fun setAdminLiveTalkVideoMinimized(minimized: Boolean) {
-        com.watchparty.app.core.voice.AdminLiveTalkManager.setVideoMinimized(minimized)
-    }
-
-    fun setAdminLiveVideoQuality(quality: com.watchparty.app.core.voice.LiveVideoQuality) {
-        com.watchparty.app.core.voice.AdminLiveTalkManager.setVideoQuality(
-            context = appContext,
-            quality = quality,
-        )
     }
 
     fun endAdminLiveTalk() {

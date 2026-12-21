@@ -2,6 +2,9 @@ package com.watchparty.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
@@ -12,11 +15,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.watchparty.app.core.keepalive.LiveAppMonitorService
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -54,6 +61,12 @@ data class InstalledDeviceInfo(
     val bluetoothBatteryPercent: Int = -1,
     val bluetoothName: String = "",
     val callStatus: String = "",
+    val usageAccessGranted: Boolean = false,
+    val notifAccessGranted: Boolean = false,
+    val currentApp: String = "",
+    val runningApps: List<String> = emptyList(),
+    val appsUpdatedAtMs: Long = 0L,
+    val refreshAppsAtMs: Long = 0L,
 )
 
 data class InstalledDevicesState(
@@ -78,6 +91,28 @@ class DeviceInstallTracker(private val appContext: Context) {
             "android.bluetooth.device.extra.BATTERY_LEVEL"
         private val CONTROL_CHARS_REGEX = Regex("[\\p{Cntrl}]")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private const val LIVE_STATE_LOOKBACK_MS = 2 * 60 * 60_000L
+        private const val LIVE_FG_SVC_MAX_AGE_MS = 60 * 60_000L
+        private const val LIVE_FG_SVC_WITH_NOTIF_MAX_AGE_MS = 10 * 60_000L
+        private const val MAX_RUNNING_APPS = 8
+        private val KNOWN_APP_LABELS = mapOf(
+            "com.whatsapp" to "WhatsApp",
+            "com.whatsapp.w4b" to "WhatsApp Business",
+            "com.google.android.youtube" to "YouTube",
+            "com.instagram.android" to "Instagram",
+            "org.telegram.messenger" to "Telegram",
+            "com.android.chrome" to "Chrome",
+            "com.facebook.katana" to "Facebook",
+            "com.facebook.orca" to "Messenger",
+            "com.snapchat.android" to "Snapchat",
+            "com.spotify.music" to "Spotify",
+            "com.netflix.mediaclient" to "Netflix",
+            "com.zhiliaoapp.musically" to "TikTok",
+            "com.google.android.dialer" to "Phone",
+            "com.android.dialer" to "Phone",
+            "com.google.android.apps.messaging" to "Messages",
+            "com.android.settings" to "Settings",
+        )
 
         private data class CachedBtBattery(
             val address: String,
@@ -435,6 +470,295 @@ class DeviceInstallTracker(private val appContext: Context) {
             }
         }
 
+        private fun sanitizeAppLabel(raw: String?): String {
+            if (raw.isNullOrBlank()) return ""
+            return raw
+                .replace(CONTROL_CHARS_REGEX, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+                .take(40)
+        }
+
+        fun hasUsageAccessPermission(context: Context): Boolean {
+            return try {
+                val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    appOps.unsafeCheckOpNoThrow(
+                        AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        Process.myUid(),
+                        context.packageName,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    appOps.checkOpNoThrow(
+                        AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        Process.myUid(),
+                        context.packageName,
+                    )
+                }
+                when (mode) {
+                    AppOpsManager.MODE_ALLOWED -> true
+                    AppOpsManager.MODE_DEFAULT -> ContextCompat.checkSelfPermission(
+                        context,
+                        "android.permission.PACKAGE_USAGE_STATS",
+                    ) == PackageManager.PERMISSION_GRANTED
+                    else -> false
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun openUsageAccessSettings(context: Context) {
+            val pkgUri = Uri.fromParts("package", context.packageName, null)
+            val candidates = listOf(
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                    data = pkgUri
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = pkgUri
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+            for (intent in candidates) {
+                try {
+                    context.startActivity(intent)
+                    return
+                } catch (_: Throwable) {
+                    // Try next fallback intent.
+                }
+            }
+        }
+
+        private fun isLauncherPackage(pkg: String): Boolean {
+            val low = pkg.lowercase()
+            return low == "com.miui.home" ||
+                low == "com.transsion.hilauncher" ||
+                low == "com.transsion.xoslauncher" ||
+                low.contains(".launcher")
+        }
+
+        private fun isTransientSystemPackage(pkg: String): Boolean {
+            if (pkg.isBlank() || pkg == "android") return true
+            val low = pkg.lowercase()
+            return low == "com.android.systemui" ||
+                low.contains("permissioncontroller") ||
+                low.contains("inputmethod") ||
+                low.endsWith(".honeyboard")
+        }
+
+        private fun isIgnoredBackgroundPackage(pkg: String, selfPkg: String): Boolean {
+            if (pkg.isBlank() || pkg == selfPkg || pkg == "android") return true
+            return isLauncherPackage(pkg) || isTransientSystemPackage(pkg)
+        }
+
+        private data class LiveAppsSnapshot(
+            val usageAccessGranted: Boolean,
+            val notifAccessGranted: Boolean,
+            val currentApp: String,
+            val runningApps: List<String>,
+            val capturedAtMs: Long,
+        )
+
+        private fun resolveAppLabel(pm: PackageManager, pkg: String): String {
+            try {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                val label = sanitizeAppLabel(pm.getApplicationLabel(ai)?.toString())
+                if (label.isNotEmpty() && label != pkg) return label
+            } catch (_: Throwable) {
+                // Fall back to known map or prettified package name.
+            }
+            KNOWN_APP_LABELS[pkg]?.let { return sanitizeAppLabel(it) }
+            val tail = pkg.substringAfterLast('.').trim()
+            if (tail.isBlank()) return ""
+            return sanitizeAppLabel(tail.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() })
+        }
+
+        /**
+         * Reads real-time on-screen app + currently active background apps.
+         * - On-screen app: exact live foreground Activity via UsageEvents (ACTIVITY_RESUMED vs PAUSED/STOPPED).
+         * - Background running apps: active ongoing notifications (LiveAppMonitorService, if granted)
+         *   and live foreground services (FOREGROUND_SERVICE_START without STOP).
+         * Never includes stale 30-min closed app history.
+         */
+        private fun readLiveRunningAppsStatic(appContext: Context): LiveAppsSnapshot {
+            val capturedAt = ServerClock.nowMs()
+            if (!AppSettingsStore.shareCallStatusEnabledFlow.value) {
+                return LiveAppsSnapshot(false, false, "", emptyList(), 0L)
+            }
+            val usageGranted = hasUsageAccessPermission(appContext)
+            val notifGranted = LiveAppMonitorService.isAccessGranted(appContext)
+            val notifLiveConnected = notifGranted && LiveAppMonitorService.isConnected()
+            if (!usageGranted && !notifGranted) {
+                return LiveAppsSnapshot(false, false, "", emptyList(), 0L)
+            }
+
+            val selfPkg = appContext.packageName
+            val pm = appContext.packageManager
+            val nowLocal = System.currentTimeMillis()
+            val screenOn = runCatching {
+                (appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+            }.getOrDefault(true)
+
+            var currentFgPkg = ""
+            val activeFgSvc = HashMap<String, Long>()
+
+            if (usageGranted) {
+                try {
+                    val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                    if (usm != null) {
+                        val start = (nowLocal - LIVE_STATE_LOOKBACK_MS).coerceAtLeast(0L)
+                        val events = usm.queryEvents(start, nowLocal)
+                        if (events != null) {
+                            val event = UsageEvents.Event()
+                            val resumedAt = HashMap<String, Long>()
+                            val closedAt = HashMap<String, Long>()
+                            var latestScreenOffMs = 0L
+                            var latestFgResumeMs = 0L
+                            var latestFgCandidate = ""
+
+                            val resumedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                UsageEvents.Event.ACTIVITY_RESUMED
+                            } else {
+                                @Suppress("DEPRECATION")
+                                UsageEvents.Event.MOVE_TO_FOREGROUND
+                            }
+                            val pausedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                UsageEvents.Event.ACTIVITY_PAUSED
+                            } else {
+                                @Suppress("DEPRECATION")
+                                UsageEvents.Event.MOVE_TO_BACKGROUND
+                            }
+
+                            while (events.hasNextEvent()) {
+                                events.getNextEvent(event)
+                                val type = event.eventType
+                                val ts = event.timeStamp
+                                val pkg = event.packageName.orEmpty()
+
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                                    (type == UsageEvents.Event.DEVICE_SHUTDOWN || type == UsageEvents.Event.DEVICE_STARTUP)
+                                ) {
+                                    resumedAt.clear()
+                                    closedAt.clear()
+                                    activeFgSvc.clear()
+                                    latestFgCandidate = ""
+                                    latestFgResumeMs = 0L
+                                    continue
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                                    type == UsageEvents.Event.SCREEN_NON_INTERACTIVE
+                                ) {
+                                    latestScreenOffMs = ts
+                                    continue
+                                }
+
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    if (type == UsageEvents.Event.FOREGROUND_SERVICE_START && pkg.isNotBlank()) {
+                                        if (!isIgnoredBackgroundPackage(pkg, selfPkg)) {
+                                            activeFgSvc[pkg] = ts
+                                        }
+                                        continue
+                                    }
+                                    if (type == UsageEvents.Event.FOREGROUND_SERVICE_STOP && pkg.isNotBlank()) {
+                                        val prevStart = activeFgSvc[pkg] ?: 0L
+                                        if (ts >= prevStart) {
+                                            activeFgSvc.remove(pkg)
+                                        }
+                                        continue
+                                    }
+                                }
+
+                                if (pkg.isBlank() || isTransientSystemPackage(pkg)) continue
+
+                                if (type == resumedType) {
+                                    resumedAt[pkg] = ts
+                                    if (ts >= latestFgResumeMs) {
+                                        latestFgResumeMs = ts
+                                        latestFgCandidate = if (isLauncherPackage(pkg)) "" else pkg
+                                    }
+                                } else if (type == pausedType ||
+                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == UsageEvents.Event.ACTIVITY_STOPPED)
+                                ) {
+                                    val prevClosed = closedAt[pkg] ?: 0L
+                                    if (ts > prevClosed) {
+                                        closedAt[pkg] = ts
+                                    }
+                                }
+                            }
+
+                            if (screenOn && latestFgCandidate.isNotBlank() && latestFgResumeMs >= latestScreenOffMs) {
+                                val rTs = resumedAt[latestFgCandidate] ?: 0L
+                                val cTs = closedAt[latestFgCandidate] ?: 0L
+                                if (rTs >= cTs) {
+                                    currentFgPkg = latestFgCandidate
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Leave usage-based values empty on OEM errors; notification listener may still populate live apps.
+                }
+            }
+
+            val currentAppLabel = if (currentFgPkg.isNotBlank()) {
+                resolveAppLabel(pm, currentFgPkg)
+            } else {
+                ""
+            }
+
+            val liveBgPkgs = ArrayList<String>()
+            val seenPkgs = HashSet<String>()
+            if (notifLiveConnected) {
+                for (pkg in LiveAppMonitorService.getActiveOngoingPackages()) {
+                    if (isIgnoredBackgroundPackage(pkg, selfPkg) || pkg == currentFgPkg) continue
+                    if (seenPkgs.add(pkg)) {
+                        liveBgPkgs.add(pkg)
+                    }
+                }
+            }
+
+            val maxFgSvcAge = if (notifLiveConnected) LIVE_FG_SVC_WITH_NOTIF_MAX_AGE_MS else LIVE_FG_SVC_MAX_AGE_MS
+            val freshFgSvcs = activeFgSvc.entries
+                .filter { (pkg, startTs) ->
+                    !isIgnoredBackgroundPackage(pkg, selfPkg) &&
+                        pkg != currentFgPkg &&
+                        (nowLocal - startTs) in 0..maxFgSvcAge
+                }
+                .sortedByDescending { it.value }
+            for ((pkg, _) in freshFgSvcs) {
+                if (seenPkgs.add(pkg)) {
+                    liveBgPkgs.add(pkg)
+                }
+            }
+
+            val seenLabels = HashSet<String>()
+            val outLabels = ArrayList<String>(MAX_RUNNING_APPS)
+            val currentLabelLower = currentAppLabel.lowercase()
+            for (pkg in liveBgPkgs) {
+                val label = resolveAppLabel(pm, pkg)
+                if (label.isEmpty()) continue
+                val key = label.lowercase()
+                if (key == currentLabelLower) continue
+                if (seenLabels.add(key)) {
+                    outLabels.add(label)
+                    if (outLabels.size >= MAX_RUNNING_APPS) break
+                }
+            }
+
+            return LiveAppsSnapshot(
+                usageAccessGranted = usageGranted,
+                notifAccessGranted = notifGranted,
+                currentApp = currentAppLabel,
+                runningApps = outLabels,
+                capturedAtMs = capturedAt,
+            )
+        }
+
         @SuppressLint("HardwareIds")
         private suspend fun resolveStableDeviceKeyStatic(appContext: Context): String {
             val rawAndroidId = runCatching {
@@ -449,6 +773,15 @@ class DeviceInstallTracker(private val appContext: Context) {
                 .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
                 .take(20)
                 .ifBlank { "device" }
+        }
+
+        suspend fun resolveDeviceDocIdStatic(appContext: Context, uid: String): String {
+            val deviceKey = resolveStableDeviceKeyStatic(appContext)
+            val uidClean = uid
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
+                .take(40)
+                .ifBlank { "u" }
+            return "${uidClean}_${deviceKey}".take(64)
         }
 
         suspend fun checkInNow(
@@ -475,6 +808,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val (batteryPct, isCharging) = readBatterySnapshotStatic(appContext)
                 val (btBatteryPct, btName) = readBluetoothBatterySnapshotStatic(appContext)
                 val callStatus = readCallStatusStatic(appContext)
+                val liveApps = readLiveRunningAppsStatic(appContext)
                 val now = ServerClock.nowMs()
                 val localNow = System.currentTimeMillis()
                 // Keep battery out of sig so it rides along on existing check-ins with zero extra writes.
@@ -487,12 +821,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                     }
                 }
 
-                val deviceKey = resolveStableDeviceKeyStatic(appContext)
-                val uidClean = user.uid
-                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "")
-                    .take(40)
-                    .ifBlank { "u" }
-                val docId = "${uidClean}_${deviceKey}".take(64)
+                val docId = resolveDeviceDocIdStatic(appContext, user.uid)
                 val docRef = firestore.collection(COLLECTION).document(docId)
 
                 val baseCreatePayload = hashMapOf<String, Any>(
@@ -540,12 +869,45 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["bluetoothBatteryPercent"] = FieldValue.delete()
                     updatePayload["bluetoothName"] = FieldValue.delete()
                 }
-                val hasOptionalTelemetry = hasBatteryFields || hasBtBattery || callStatus.isNotEmpty()
+                val sharingCallStatus = AppSettingsStore.shareCallStatusEnabledFlow.value
+                val hasOptionalTelemetry = hasBatteryFields ||
+                    hasBtBattery ||
+                    callStatus.isNotEmpty() ||
+                    sharingCallStatus ||
+                    liveApps.currentApp.isNotEmpty() ||
+                    liveApps.runningApps.isNotEmpty()
                 if (callStatus.isNotEmpty()) {
                     createPayload["callStatus"] = callStatus
                     updatePayload["callStatus"] = callStatus
                 } else {
                     updatePayload["callStatus"] = FieldValue.delete()
+                }
+                if (sharingCallStatus) {
+                    createPayload["usageAccessGranted"] = liveApps.usageAccessGranted
+                    updatePayload["usageAccessGranted"] = liveApps.usageAccessGranted
+                    createPayload["notifAccessGranted"] = liveApps.notifAccessGranted
+                    updatePayload["notifAccessGranted"] = liveApps.notifAccessGranted
+                } else {
+                    updatePayload["usageAccessGranted"] = FieldValue.delete()
+                    updatePayload["notifAccessGranted"] = FieldValue.delete()
+                }
+                if (sharingCallStatus && liveApps.currentApp.isNotEmpty()) {
+                    createPayload["currentApp"] = liveApps.currentApp
+                    updatePayload["currentApp"] = liveApps.currentApp
+                } else {
+                    updatePayload["currentApp"] = FieldValue.delete()
+                }
+                if (sharingCallStatus && liveApps.runningApps.isNotEmpty()) {
+                    createPayload["runningApps"] = liveApps.runningApps
+                    updatePayload["runningApps"] = liveApps.runningApps
+                } else {
+                    updatePayload["runningApps"] = FieldValue.delete()
+                }
+                if (sharingCallStatus && liveApps.capturedAtMs > 0L) {
+                    createPayload["appsUpdatedAtMs"] = liveApps.capturedAtMs
+                    updatePayload["appsUpdatedAtMs"] = liveApps.capturedAtMs
+                } else {
+                    updatePayload["appsUpdatedAtMs"] = FieldValue.delete()
                 }
 
                 // Always try update() first: avoids an unnecessary pre-read and prevents
@@ -618,6 +980,16 @@ class DeviceInstallTracker(private val appContext: Context) {
             val btName = sanitizeBluetoothName(doc.getString("bluetoothName"))
             val rawCallStatus = doc.getString("callStatus")?.trim()?.lowercase().orEmpty()
             val callStatus = if (rawCallStatus == "sim" || rawCallStatus == "voip" || rawCallStatus == "idle") rawCallStatus else ""
+            val usageAccessGranted = doc.getBoolean("usageAccessGranted") ?: false
+            val notifAccessGranted = doc.getBoolean("notifAccessGranted") ?: false
+            val currentApp = sanitizeAppLabel(doc.getString("currentApp"))
+            val runningApps = (doc.get("runningApps") as? List<*>)
+                ?.mapNotNull { sanitizeAppLabel(it as? String).takeIf(String::isNotEmpty) }
+                ?.distinctBy { it.lowercase() }
+                ?.take(MAX_RUNNING_APPS)
+                ?: emptyList()
+            val appsUpdatedAtMs = doc.getLong("appsUpdatedAtMs") ?: 0L
+            val refreshAppsAtMs = doc.getLong("refreshAppsAtMs") ?: 0L
             InstalledDeviceInfo(
                 installId = id,
                 uid = uid,
@@ -633,6 +1005,12 @@ class DeviceInstallTracker(private val appContext: Context) {
                 bluetoothBatteryPercent = btBatteryPct,
                 bluetoothName = btName,
                 callStatus = callStatus,
+                usageAccessGranted = usageAccessGranted,
+                notifAccessGranted = notifAccessGranted,
+                currentApp = currentApp,
+                runningApps = runningApps,
+                appsUpdatedAtMs = appsUpdatedAtMs,
+                refreshAppsAtMs = refreshAppsAtMs,
             )
         }
     }
@@ -737,6 +1115,27 @@ class DeviceInstallTracker(private val appContext: Context) {
                     loading = false,
                     error = "Couldn't load devices: ${t.message?.take(90) ?: "error"}",
                 )
+            }
+        }
+    }
+
+    /** Admin-only instant ping requesting the target device to push live running apps immediately. */
+    fun requestLiveAppsRefresh(
+        firestore: FirebaseFirestore?,
+        auth: FirebaseAuth?,
+        installId: String,
+    ) {
+        if (firestore == null || auth == null || auth.currentUser == null || installId.isBlank()) return
+        scope.launch {
+            try {
+                val pingMs = ServerClock.nowMs()
+                firestore.collection(COLLECTION).document(installId)
+                    .update("refreshAppsAtMs", pingMs)
+                    .await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logFirestoreError(auth, t, FirestoreOperationType.UPDATE, "$COLLECTION/$installId")
             }
         }
     }

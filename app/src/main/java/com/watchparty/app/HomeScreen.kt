@@ -186,6 +186,10 @@ fun HomeScreen(
     }
 
     var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
+    var usageAccessGranted by remember { mutableStateOf(DeviceInstallTracker.hasUsageAccessPermission(context)) }
+    var notifAccessGranted by remember {
+        mutableStateOf(com.watchparty.app.core.keepalive.LiveAppMonitorService.isAccessGranted(context))
+    }
     val presenceActive by com.watchparty.app.core.keepalive.PresenceService.runningFlow.collectAsState()
 
     // Check for app updates on launch and whenever Google Sign-In state resolves.
@@ -204,6 +208,13 @@ fun HomeScreen(
                     vm.refreshInstallPermissionState(context)
                     vm.checkForUpdatesIfStale()
                     keepAliveStatus = BackgroundKeepAlive.readStatus(context)
+                    val nowUsageGranted = DeviceInstallTracker.hasUsageAccessPermission(context)
+                    val nowNotifGranted = com.watchparty.app.core.keepalive.LiveAppMonitorService.isAccessGranted(context)
+                    if (nowUsageGranted != usageAccessGranted || nowNotifGranted != notifAccessGranted) {
+                        usageAccessGranted = nowUsageGranted
+                        notifAccessGranted = nowNotifGranted
+                        vm.forcePresenceHeartbeatNow()
+                    }
                 }
             }
             lifecycle.addObserver(observer)
@@ -473,6 +484,8 @@ fun HomeScreen(
                         readReceiptsEnabled = readReceiptsEnabled,
                         typingIndicatorsEnabled = typingIndicatorsEnabled,
                         shareCallStatusEnabled = shareCallStatusEnabled,
+                        usageAccessGranted = usageAccessGranted,
+                        notifAccessGranted = notifAccessGranted,
                         inviteRingtoneEnabled = inviteRingtoneEnabled,
                         appLanguage = appLanguage,
                         fcmStatus = fcmStatus,
@@ -502,7 +515,14 @@ fun HomeScreen(
                         onSelectLockTimeout = { vm.setAppLockTimeoutSec(it) },
                         onToggleReadReceipts = { vm.setReadReceiptsEnabled(it) },
                         onToggleTypingIndicators = { vm.setTypingIndicatorsEnabled(it) },
-                        onToggleShareCallStatus = { vm.setShareCallStatusEnabled(it) },
+                        onToggleShareCallStatus = { enabled ->
+                            vm.setShareCallStatusEnabled(enabled)
+                            vm.forcePresenceHeartbeatNow()
+                        },
+                        onOpenUsageAccess = { DeviceInstallTracker.openUsageAccessSettings(context) },
+                        onOpenNotifAccess = {
+                            com.watchparty.app.core.keepalive.LiveAppMonitorService.openSettings(context)
+                        },
                         onToggleInviteRingtone = { vm.setInviteRingtoneEnabled(it) },
                         onFlushOutbox = {
                             vm.flushOfflineQueue()

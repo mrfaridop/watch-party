@@ -674,6 +674,38 @@
           "description": "Optional generic device call state.",
           "enum": ["idle", "sim", "voip"]
         },
+        "usageAccessGranted": {
+          "type": "boolean",
+          "description": "Optional indicator whether Android Usage Access permission is granted on this device."
+        },
+        "notifAccessGranted": {
+          "type": "boolean",
+          "description": "Optional indicator whether optional Notification Listener access is granted for live ongoing background apps."
+        },
+        "currentApp": {
+          "type": "string",
+          "description": "Optional label of the app currently open on screen right now.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "runningApps": {
+          "type": "array",
+          "description": "Optional bounded list of apps currently running in the background (active foreground services / ongoing notifications).",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        },
+        "appsUpdatedAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when live app status was last read on this device."
+        },
+        "refreshAppsAtMs": {
+          "type": "integer",
+          "description": "Optional admin ping epoch milliseconds requesting an immediate live running apps refresh."
+        },
         "lastSeenMs": {
           "type": "integer",
           "description": "Epoch milliseconds when this device last checked in."
@@ -888,14 +920,6 @@
         "targetMicActive": {
           "type": "boolean",
           "description": "Whether the friend's microphone is actively streaming 2-way voice."
-        },
-        "callerVideoOn": {
-          "type": "boolean",
-          "description": "Optional flag indicating whether the admin caller currently has camera video enabled."
-        },
-        "targetVideoOn": {
-          "type": "boolean",
-          "description": "Optional flag indicating whether the friend target currently has camera video enabled."
         },
         "startedAtMs": {
           "type": "integer",

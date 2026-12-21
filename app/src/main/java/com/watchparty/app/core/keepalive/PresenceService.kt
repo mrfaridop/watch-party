@@ -191,6 +191,11 @@ class PresenceService : Service() {
     private var heartbeatJob: Job? = null
     private var pairListener: ListenerRegistration? = null
     private var listeningEmail: String = ""
+    private var liveRefreshListener: ListenerRegistration? = null
+    private var listeningDeviceDocId: String = ""
+    private var liveRefreshPrimed: Boolean = false
+    private var lastHandledRefreshAtMs: Long = 0L
+    private var lastInstantReplyElapsedMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkRegisteredAtMs: Long = 0L
     private var userPresentReceiverRegistered = false
@@ -440,6 +445,7 @@ class PresenceService : Service() {
                 }
                 if (user.uid.isNotBlank()) {
                     AdminLiveTalkManager.startListening(appCtx, firestore, user.uid)
+                    ensureLiveRefreshListener(appCtx, firestore, auth, user.uid, forceReattach = reattachListeners)
                     if (pollServerNow) {
                         AdminLiveTalkManager.pollServerCall(appCtx, firestore, user.uid)
                     }
@@ -452,6 +458,7 @@ class PresenceService : Service() {
                 )
             } else {
                 detachPairListener()
+                detachLiveRefreshListener()
                 AdminLiveTalkManager.stopListening()
             }
             if (refreshExtras) {
@@ -543,6 +550,60 @@ class PresenceService : Service() {
         listeningEmail = ""
     }
 
+    private suspend fun ensureLiveRefreshListener(
+        appCtx: Context,
+        firestore: com.google.firebase.firestore.FirebaseFirestore,
+        auth: com.google.firebase.auth.FirebaseAuth,
+        uid: String,
+        forceReattach: Boolean = false,
+    ) {
+        val docId = DeviceInstallTracker.resolveDeviceDocIdStatic(appCtx, uid)
+        if (!forceReattach && listeningDeviceDocId == docId && liveRefreshListener != null) return
+        detachLiveRefreshListener()
+        listeningDeviceDocId = docId
+        liveRefreshPrimed = false
+        try {
+            liveRefreshListener = firestore.collection("deviceInstalls")
+                .document(docId)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null || !snap.exists()) return@addSnapshotListener
+                    val pingMs = snap.getLong("refreshAppsAtMs") ?: 0L
+                    if (!liveRefreshPrimed) {
+                        liveRefreshPrimed = true
+                        lastHandledRefreshAtMs = pingMs
+                        return@addSnapshotListener
+                    }
+                    if (pingMs <= lastHandledRefreshAtMs) return@addSnapshotListener
+                    lastHandledRefreshAtMs = pingMs
+                    val ageMs = kotlin.math.abs(ServerClock.nowMs() - pingMs)
+                    if (ageMs > 90_000L) return@addSnapshotListener
+                    val elapsed = SystemClock.elapsedRealtime()
+                    if (elapsed - lastInstantReplyElapsedMs < 1_500L) return@addSnapshotListener
+                    lastInstantReplyElapsedMs = elapsed
+                    scope.launch {
+                        DeviceInstallTracker.checkInNow(
+                            appContext = appCtx,
+                            firestore = firestore,
+                            auth = auth,
+                            force = true,
+                        )
+                    }
+                }
+        } catch (t: Throwable) {
+            Log.w(TAG, "deviceInstalls live refresh listener skipped: ${t.message}")
+        }
+    }
+
+    private fun detachLiveRefreshListener() {
+        try {
+            liveRefreshListener?.remove()
+        } catch (_: Throwable) {
+        }
+        liveRefreshListener = null
+        listeningDeviceDocId = ""
+        liveRefreshPrimed = false
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Stay alive after Recents swipe: arm quick 1.5s restart alarm, expedited worker, and JobScheduler.
         KeepAliveJobService.schedule(this)
@@ -558,6 +619,7 @@ class PresenceService : Service() {
         heartbeatJob?.cancel()
         heartbeatJob = null
         detachPairListener()
+        detachLiveRefreshListener()
         scope.cancel()
         try {
             DeviceHeartbeatWorker.runExpeditedNow(this)
