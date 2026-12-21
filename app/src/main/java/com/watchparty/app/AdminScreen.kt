@@ -745,13 +745,19 @@ fun AdminScreen(
     }
 
     // ---- Admin 2-Way Live Voice & Video Talk Dialog ----
-    if ((liveTalkState.active && liveTalkState.role == AdminLiveTalkRole.CALLER) || liveTalkState.error != null) {
+    val isLiveVideoActive = liveTalkState.active && (
+        liveTalkState.localVideoOn ||
+            liveTalkState.remoteVideoActive ||
+            liveTalkState.peerVideoOn
+        )
+    val showAdminTalkDialog = liveTalkState.error != null || (
+        liveTalkState.active &&
+            liveTalkState.role == AdminLiveTalkRole.CALLER &&
+            (!isLiveVideoActive || liveTalkState.videoMinimized)
+        )
+    if (showAdminTalkDialog) {
         val isError = !liveTalkState.active && liveTalkState.error != null
-        val showVideoStage = !isError && (
-            liveTalkState.localVideoOn ||
-                liveTalkState.remoteVideoActive ||
-                liveTalkState.peerVideoOn
-            )
+        val showVideoStage = !isError && isLiveVideoActive
         val badgeColor = when {
             isError -> Color(0xFFFF6B6B)
             liveTalkState.localVideoOn && liveTalkState.remoteVideoActive -> Color(0xFF25D366)
@@ -837,12 +843,11 @@ fun AdminScreen(
                     )
                     if (!isError) {
                         if (showVideoStage) {
-                            LiveTalkVideoStage(
-                                liveTalkState = liveTalkState,
-                                onFlipCamera = { vm.switchAdminLiveTalkCamera() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(225.dp),
+                            MiniActionButton(
+                                text = "Full Screen Video",
+                                tint = Color(0xFF38BDF8),
+                                enabled = true,
+                                onClick = { vm.setAdminLiveTalkVideoMinimized(false) },
                             )
                         } else {
                             Text(

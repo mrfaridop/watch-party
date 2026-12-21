@@ -880,6 +880,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun setAdminLiveTalkVideoMinimized(minimized: Boolean) {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.setVideoMinimized(minimized)
+    }
+
     fun endAdminLiveTalk() {
         com.watchparty.app.core.voice.AdminLiveTalkManager.endCall(
             context = appContext,

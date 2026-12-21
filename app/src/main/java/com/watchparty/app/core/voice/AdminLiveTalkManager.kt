@@ -87,6 +87,8 @@ data class AdminLiveTalkState(
     val remoteVideoUid: Int = 0,
     val remoteVideoActive: Boolean = false,
     val frontCamera: Boolean = true,
+    val startedAtMs: Long = 0L,
+    val videoMinimized: Boolean = false,
     val error: String? = null,
     val statusText: String = "",
 )
@@ -366,6 +368,8 @@ object AdminLiveTalkManager {
             speakerOn = !hasHeadsetConnected(appCtx),
             targetConnected = false,
             targetMicActive = false,
+            startedAtMs = System.currentTimeMillis(),
+            videoMinimized = false,
             statusText = "Connecting live voice to $cleanTargetName…",
         )
 
@@ -649,6 +653,8 @@ object AdminLiveTalkManager {
             micBlockedInBackground = !hasMicPerm,
             localVideoOn = false,
             peerVideoOn = callerVideoOn,
+            startedAtMs = targetCallStartedAtWallMs,
+            videoMinimized = false,
             statusText = if (callerVideoOn) "$callerName video call · Tap to open" else "$callerName connecting live…",
         )
 
@@ -862,6 +868,7 @@ object AdminLiveTalkManager {
 
         _state.value = cur.copy(
             localVideoOn = nextOn,
+            videoMinimized = if (nextOn) false else cur.videoMinimized,
             statusText = nextStatus,
         )
 
@@ -938,6 +945,12 @@ object AdminLiveTalkManager {
         if (cur.active && cur.localVideoOn) {
             toggleLocalVideo(context, firestore)
         }
+    }
+
+    fun setVideoMinimized(minimized: Boolean) {
+        val cur = _state.value
+        if (cur.videoMinimized == minimized) return
+        _state.value = cur.copy(videoMinimized = minimized)
     }
 
     fun switchCamera() {
@@ -1251,11 +1264,13 @@ object AdminLiveTalkManager {
                                     }
                                 }
                             }
+                            val hadVideo = cur.remoteVideoActive || cur.localVideoOn || cur.peerVideoOn
                             _state.value = cur.copy(
                                 remoteJoined = true,
                                 remoteVideoUid = uid,
                                 remoteVideoActive = true,
                                 peerVideoOn = true,
+                                videoMinimized = if (!hadVideo) false else cur.videoMinimized,
                                 statusText = if (cur.localVideoOn) {
                                     "Live Video · ${cur.peerName}"
                                 } else {
