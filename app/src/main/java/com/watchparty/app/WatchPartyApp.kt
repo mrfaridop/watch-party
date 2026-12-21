@@ -16,6 +16,7 @@ class WatchPartyApp : Application() {
         super.onCreate()
         AppSettingsStore.init(this)
         DeviceInstallTracker.registerBluetoothBatteryReceiver(this)
+        com.watchparty.app.core.voice.AdminLiveTalkManager.loadVideoQuality(this)
         CrashReporter.init(this)
         com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(this)
         com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)

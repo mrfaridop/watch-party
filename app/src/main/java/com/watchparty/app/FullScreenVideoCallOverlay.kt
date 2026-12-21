@@ -15,12 +15,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -65,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.watchparty.app.core.voice.AdminLiveTalkManager
 import com.watchparty.app.core.voice.AdminLiveTalkState
+import com.watchparty.app.core.voice.LiveVideoQuality
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -83,11 +87,16 @@ internal fun FullScreenVideoCallOverlay(
     onToggleVideo: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onFlipCamera: () -> Unit,
+    onSelectQuality: (LiveVideoQuality) -> Unit,
     onEndCall: () -> Unit,
 ) {
     BackHandler { onMinimize() }
 
     var controlsVisible by remember { mutableStateOf(true) }
+    var showQualityPicker by remember { mutableStateOf(false) }
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) showQualityPicker = false
+    }
     var elapsedSec by remember(liveTalkState.callId, liveTalkState.startedAtMs) {
         mutableLongStateOf(
             if (liveTalkState.startedAtMs > 0L) {
@@ -216,7 +225,7 @@ internal fun FullScreenVideoCallOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(140.dp)
+                    .height(if (showQualityPicker) 190.dp else 145.dp)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(Color(0xB8000000), Color.Transparent),
@@ -329,68 +338,148 @@ internal fun FullScreenVideoCallOverlay(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Minimize / collapse button
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x9E192226))
-                        .clickable { onMinimize() },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    MinimizeArrowsIcon(
-                        color = Color.White,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-
-                // Peer name & live duration timer
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = liveTalkState.peerName.ifBlank { "Friend" },
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = formatCallDuration(elapsedSec),
-                        color = Color(0xE0FFFFFF),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Normal,
-                    )
-                }
-
-                // Flip camera button (visible when local camera is ON; keep slot balanced otherwise)
-                if (liveTalkState.localVideoOn) {
+                    // Minimize / collapse button
                     Box(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
                             .background(Color(0x9E192226))
-                            .clickable { onFlipCamera() },
+                            .clickable { onMinimize() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        FlipCameraVectorIcon(
+                        MinimizeArrowsIcon(
                             color = Color.White,
                             modifier = Modifier.size(21.dp),
                         )
                     }
-                } else {
-                    Box(modifier = Modifier.size(44.dp))
+
+                    // Peer name, live duration timer, and mid-call quality chip
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = liveTalkState.peerName.ifBlank { "Friend" },
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = formatCallDuration(elapsedSec),
+                                color = Color(0xE0FFFFFF),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Normal,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (showQualityPicker) Color.White else Color(0x99192226))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (showQualityPicker) Color.White else Color(0x3DFFFFFF),
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { showQualityPicker = !showQualityPicker }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${liveTalkState.videoQuality.shortLabel} ▾",
+                                    color = if (showQualityPicker) Color(0xFF10191D) else Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Flip camera button (visible when local camera is ON; keep slot balanced otherwise)
+                    if (liveTalkState.localVideoOn) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x9E192226))
+                                .clickable { onFlipCamera() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FlipCameraVectorIcon(
+                                color = Color.White,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    } else {
+                        Box(modifier = Modifier.size(44.dp))
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showQualityPicker,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color(0xDE141D21))
+                                .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(22.dp))
+                                .horizontalScroll(rememberScrollState())
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {}
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LiveVideoQuality.entries.forEach { q ->
+                                val selected = liveTalkState.videoQuality == q
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (selected) Color.White else Color(0xFF283338))
+                                        .clickable {
+                                            onSelectQuality(q)
+                                            showQualityPicker = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = q.shortLabel,
+                                        color = if (selected) Color(0xFF10191D) else Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

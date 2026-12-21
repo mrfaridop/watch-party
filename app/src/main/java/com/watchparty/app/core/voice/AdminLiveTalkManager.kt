@@ -64,6 +64,69 @@ enum class AdminLiveTalkRole {
     TARGET,
 }
 
+enum class LiveVideoQuality(
+    val id: String,
+    val shortLabel: String,
+    val label: String,
+    val width: Int,
+    val height: Int,
+    val fps: VideoEncoderConfiguration.FRAME_RATE,
+    val tierHint: String,
+) {
+    SD_360(
+        id = "360p",
+        shortLabel = "360p",
+        label = "360p",
+        width = 640,
+        height = 360,
+        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_15,
+        tierHint = "HD tier · low data",
+    ),
+    HD_720(
+        id = "720p",
+        shortLabel = "720p",
+        label = "720p HD",
+        width = 1280,
+        height = 720,
+        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+        tierHint = "HD tier · 30 fps",
+    ),
+    FHD_1080(
+        id = "1080p",
+        shortLabel = "FHD",
+        label = "FHD 1080p",
+        width = 1920,
+        height = 1080,
+        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+        tierHint = "Full HD tier · 30 fps",
+    ),
+    QHD_2K(
+        id = "2k",
+        shortLabel = "2K",
+        label = "2K 1440p",
+        width = 2560,
+        height = 1440,
+        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_30,
+        tierHint = "2K tier · 30 fps",
+    ),
+    UHD_4K(
+        id = "4k",
+        shortLabel = "4K",
+        label = "4K 2160p",
+        width = 3840,
+        height = 2160,
+        fps = VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_24,
+        tierHint = "2K+ tier · 24 fps",
+    );
+
+    companion object {
+        fun fromId(id: String?): LiveVideoQuality {
+            val clean = id?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == clean } ?: SD_360
+        }
+    }
+}
+
 data class AdminLiveTalkState(
     val role: AdminLiveTalkRole = AdminLiveTalkRole.NONE,
     val active: Boolean = false,
@@ -89,6 +152,7 @@ data class AdminLiveTalkState(
     val frontCamera: Boolean = true,
     val startedAtMs: Long = 0L,
     val videoMinimized: Boolean = false,
+    val videoQuality: LiveVideoQuality = LiveVideoQuality.SD_360,
     val error: String? = null,
     val statusText: String = "",
 )
@@ -105,6 +169,7 @@ object AdminLiveTalkManager {
     private const val COLLECTION = "liveVoiceCalls"
     private const val PREFS_NAME = "wp_agora_cache"
     private const val PREF_WORKER_URL = "worker_url"
+    private const val PREF_VIDEO_QUALITY = "video_quality"
     private const val NOTIF_CHANNEL_ID = "watchparty_admin_live_talk_v1"
     private const val NOTIF_ID = PresenceService.NOTIF_ID
     private const val CALL_FRESHNESS_MS = 120_000L
@@ -157,6 +222,72 @@ object AdminLiveTalkManager {
     private var targetCallStartedAtWallMs: Long = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+
+    @Volatile
+    private var selectedVideoQuality: LiveVideoQuality = LiveVideoQuality.SD_360
+
+    private fun idleState(error: String? = null, statusText: String = ""): AdminLiveTalkState =
+        AdminLiveTalkState(
+            videoQuality = selectedVideoQuality,
+            error = error,
+            statusText = statusText,
+        )
+
+    fun loadVideoQuality(context: Context) {
+        val loaded = try {
+            val saved = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(PREF_VIDEO_QUALITY, null)
+            LiveVideoQuality.fromId(saved)
+        } catch (_: Throwable) {
+            LiveVideoQuality.SD_360
+        }
+        selectedVideoQuality = loaded
+        val cur = _state.value
+        if (cur.videoQuality != loaded) {
+            _state.value = cur.copy(videoQuality = loaded)
+        }
+    }
+
+    fun setVideoQuality(context: Context, quality: LiveVideoQuality) {
+        selectedVideoQuality = quality
+        try {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_VIDEO_QUALITY, quality.id)
+                .apply()
+        } catch (_: Throwable) {
+        }
+        val cur = _state.value
+        if (cur.videoQuality != quality) {
+            _state.value = cur.copy(videoQuality = quality)
+        }
+        val engine = agoraEngine
+        if (engine != null && videoEngineEnabled) {
+            val genSnap = agoraGeneration
+            agoraExecutor.execute {
+                if (genSnap == agoraGeneration && agoraEngine === engine && videoEngineEnabled) {
+                    applyVideoEncoderConfig(engine, quality)
+                }
+            }
+        }
+    }
+
+    private fun applyVideoEncoderConfig(engine: RtcEngine, quality: LiveVideoQuality) {
+        try {
+            engine.setVideoEncoderConfiguration(
+                VideoEncoderConfiguration(
+                    VideoEncoderConfiguration.VideoDimensions(quality.width, quality.height),
+                    quality.fps,
+                    VideoEncoderConfiguration.STANDARD_BITRATE,
+                    VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_ADAPTIVE,
+                ),
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "applyVideoEncoderConfig(${quality.id}) failed: ${t.message}")
+        }
+    }
 
     fun cacheWorkerEndpointIfConfigured(context: Context) {
         val url = AgoraTokenProvider.configuredEndpointUrl.trim()
@@ -229,6 +360,7 @@ object AdminLiveTalkManager {
     ) {
         val appCtx = context.applicationContext
         appContext = appCtx
+        loadVideoQuality(appCtx)
         cacheWorkerEndpointIfConfigured(appCtx)
         val cleanUid = myUid.trim()
         if (firestore == null || cleanUid.isBlank()) {
@@ -306,6 +438,7 @@ object AdminLiveTalkManager {
     ) {
         val appCtx = context.applicationContext
         appContext = appCtx
+        loadVideoQuality(appCtx)
         val actor = auth?.currentUser
         val cleanTargetUid = targetUid.trim()
         val cleanTargetName = targetName.trim().ifBlank { "Friend" }.take(48)
@@ -316,14 +449,14 @@ object AdminLiveTalkManager {
         val callerEmail = actor?.email?.trim()?.lowercase().orEmpty()
 
         if (firestore == null || actor == null || !actor.isEmailVerified || callerEmail.isBlank()) {
-            _state.value = AdminLiveTalkState(
+            _state.value = idleState(
                 error = "Verify your Google sign-in first.",
                 statusText = "Sign-in required",
             )
             return
         }
         if (cleanTargetUid.isBlank() || cleanTargetUid == actor.uid) {
-            _state.value = AdminLiveTalkState(
+            _state.value = idleState(
                 error = "Cannot call this device.",
                 statusText = "Invalid target device",
             )
@@ -332,7 +465,7 @@ object AdminLiveTalkManager {
         if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            _state.value = AdminLiveTalkState(
+            _state.value = idleState(
                 error = "Microphone permission is required.",
                 statusText = "Mic permission required",
             )
@@ -370,6 +503,7 @@ object AdminLiveTalkManager {
             targetMicActive = false,
             startedAtMs = System.currentTimeMillis(),
             videoMinimized = false,
+            videoQuality = selectedVideoQuality,
             statusText = "Connecting live voice to $cleanTargetName…",
         )
 
@@ -464,13 +598,13 @@ object AdminLiveTalkManager {
                     if (docCallId != callId) {
                         // Superseded by another call
                         teardownSessionOnly(appCtx, stopFgs = true)
-                        _state.value = AdminLiveTalkState()
+                        _state.value = idleState()
                         return@addSnapshotListener
                     }
                     val status = snap.getString("status").orEmpty()
                     if (status == "ended") {
                         teardownSessionOnly(appCtx, stopFgs = true)
-                        _state.value = AdminLiveTalkState()
+                        _state.value = idleState()
                         return@addSnapshotListener
                     }
                     val tConn = snap.getBoolean("targetConnected") ?: false
@@ -517,7 +651,7 @@ object AdminLiveTalkManager {
         if (!snap.exists()) {
             if (activeRole == AdminLiveTalkRole.TARGET) {
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = AdminLiveTalkState()
+                _state.value = idleState()
             }
             return
         }
@@ -535,7 +669,7 @@ object AdminLiveTalkManager {
             if (callId.isNotBlank()) lastHandledEndedCallId = callId
             if (activeRole == AdminLiveTalkRole.TARGET && (activeCallId == callId || callId.isBlank())) {
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = AdminLiveTalkState()
+                _state.value = idleState()
             }
             return
         }
@@ -619,6 +753,7 @@ object AdminLiveTalkManager {
         callerName: String,
         callerVideoOn: Boolean = false,
     ) {
+        loadVideoQuality(appCtx)
         teardownSessionOnly(appCtx, stopFgs = false)
 
         val localUid = AgoraTokenProvider.deterministicUidFor("${myUid}_target")
@@ -655,6 +790,7 @@ object AdminLiveTalkManager {
             peerVideoOn = callerVideoOn,
             startedAtMs = targetCallStartedAtWallMs,
             videoMinimized = false,
+            videoQuality = selectedVideoQuality,
             statusText = if (callerVideoOn) "$callerName video call · Tap to open" else "$callerName connecting live…",
         )
 
@@ -676,7 +812,7 @@ object AdminLiveTalkManager {
             if (!workerReady) {
                 reportTargetDocState(firestore, myUid, connected = false, micActive = false)
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = AdminLiveTalkState()
+                _state.value = idleState()
                 return@launch
             }
             val bundle = AgoraTokenProvider.fetchToken(
@@ -687,7 +823,7 @@ object AdminLiveTalkManager {
             if (bundle == null) {
                 reportTargetDocState(firestore, myUid, connected = false, micActive = false)
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = AdminLiveTalkState()
+                _state.value = idleState()
                 return@launch
             }
             val joined = joinAgoraChannel(
@@ -703,7 +839,7 @@ object AdminLiveTalkManager {
             if (!joined) {
                 reportTargetDocState(firestore, myUid, connected = false, micActive = false)
                 teardownSessionOnly(appCtx, stopFgs = true)
-                _state.value = AdminLiveTalkState()
+                _state.value = idleState()
             }
         }
     }
@@ -817,14 +953,7 @@ object AdminLiveTalkManager {
             if (videoEngineEnabled) return
             try {
                 engine.enableVideo()
-                engine.setVideoEncoderConfiguration(
-                    VideoEncoderConfiguration(
-                        VideoEncoderConfiguration.VD_640x360,
-                        VideoEncoderConfiguration.FRAME_RATE.FRAME_RATE_FPS_15,
-                        VideoEncoderConfiguration.STANDARD_BITRATE,
-                        VideoEncoderConfiguration.ORIENTATION_MODE.ORIENTATION_MODE_ADAPTIVE,
-                    ),
-                )
+                applyVideoEncoderConfig(engine, selectedVideoQuality)
                 // Keep local camera OFF until explicitly enabled by user tap.
                 engine.enableLocalVideo(false)
                 engine.muteLocalVideoStream(true)
@@ -1010,7 +1139,7 @@ object AdminLiveTalkManager {
             lastHandledEndedCallId = endedCallId
         }
         teardownSessionOnly(appCtx, stopFgs = true)
-        _state.value = AdminLiveTalkState()
+        _state.value = idleState()
 
         if (firestore != null && docUid.isNotBlank() && role != AdminLiveTalkRole.NONE) {
             scope.launch(Dispatchers.IO) {
@@ -1058,8 +1187,7 @@ object AdminLiveTalkManager {
         val docUid = activeCallDocTargetUid
         val role = activeRole
         teardownSessionOnly(appCtx, stopFgs = true)
-        _state.value = AdminLiveTalkState(
-            active = false,
+        _state.value = idleState(
             error = message,
             statusText = message,
         )
@@ -1087,7 +1215,7 @@ object AdminLiveTalkManager {
     fun dismissError() {
         val cur = _state.value
         if (!cur.active && cur.error != null) {
-            _state.value = AdminLiveTalkState()
+            _state.value = idleState()
         }
     }
 

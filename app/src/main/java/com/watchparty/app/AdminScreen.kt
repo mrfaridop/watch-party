@@ -101,6 +101,7 @@ import com.watchparty.app.core.keepalive.PresenceService
 import com.watchparty.app.core.voice.AdminLiveTalkManager
 import com.watchparty.app.core.voice.AdminLiveTalkRole
 import com.watchparty.app.core.voice.AdminLiveTalkState
+import com.watchparty.app.core.voice.LiveVideoQuality
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -619,6 +620,8 @@ fun AdminScreen(
                         currentSettings = adminState.remoteSettings,
                         saving = adminState.savingSettings,
                         currentBuildCode = updateState.currentVersionCode,
+                        videoQuality = liveTalkState.videoQuality,
+                        onVideoQualityChange = { vm.setAdminLiveVideoQuality(it) },
                         onSave = { draft, regenBroadcast ->
                             vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
                                 Toast.makeText(
@@ -1815,6 +1818,8 @@ private fun AdminControlsTab(
     currentSettings: AdminRemoteSettings,
     saving: Boolean,
     currentBuildCode: Int,
+    videoQuality: LiveVideoQuality,
+    onVideoQualityChange: (LiveVideoQuality) -> Unit,
     onSave: (AdminRemoteSettings, Boolean) -> Unit,
 ) {
     var controlsDirty by remember { mutableStateOf(false) }
@@ -2023,6 +2028,65 @@ private fun AdminControlsTab(
             fontSize = 11.sp,
             lineHeight = 16.sp,
         )
+        HorizontalDivider(color = Wa.DarkLine)
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Video Call Quality",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = videoQuality.tierHint,
+                    color = Color(0xFF38BDF8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                LiveVideoQuality.entries.forEach { q ->
+                    val chosen = videoQuality == q
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (chosen) Wa.Green else Wa.DarkHeader)
+                            .border(1.dp, if (chosen) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
+                            .hyperClickable(
+                                onClick = {
+                                    onVideoQualityChange(q)
+                                },
+                            )
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = q.label,
+                            color = if (chosen) Color.White else Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "Auto-saved & switches live mid-call. Higher tiers consume more Agora minutes, data & battery; unsupported cameras auto-fallback.",
+                color = Wa.DarkMuted,
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+            )
+        }
         WaTextField(
             value = turnEndpoint,
             onValueChange = {

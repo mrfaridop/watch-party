@@ -940,6 +940,7 @@ class MainActivity : FragmentActivity() {
                                     onToggleVideo = requestToggleTargetVideo,
                                     onToggleSpeaker = { vm.toggleAdminLiveTalkSpeaker() },
                                     onFlipCamera = { vm.switchAdminLiveTalkCamera() },
+                                    onSelectQuality = { vm.setAdminLiveVideoQuality(it) },
                                     onEndCall = { vm.endAdminLiveTalk() },
                                 )
                             }
