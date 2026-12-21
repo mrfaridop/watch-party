@@ -24,6 +24,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
 import com.watchparty.app.AgoraTokenProvider
@@ -376,7 +377,7 @@ object AdminLiveTalkManager {
             }
 
             // Write active call document so friend's background PresenceService joins immediately.
-            val docWriteOk = withContext(Dispatchers.IO) {
+            val docWriteError = withContext(Dispatchers.IO) {
                 try {
                     val payload = hashMapOf<String, Any>(
                         "callId" to callId,
@@ -393,17 +394,28 @@ object AdminLiveTalkManager {
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                     firestore.collection(COLLECTION).document(cleanTargetUid).set(payload).await()
-                    true
+                    null
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (fe: FirebaseFirestoreException) {
+                    Log.w(TAG, "Failed writing liveVoiceCall (${fe.code}): ${fe.message}")
+                    when (fe.code) {
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                            "Permission denied (PERMISSION_DENIED). Update app or check admin access."
+                        FirebaseFirestoreException.Code.UNAVAILABLE,
+                        FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                            "Couldn't reach friend's device. Check connection."
+                        else ->
+                            "Couldn't start call (${fe.code.name})."
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "Failed writing liveVoiceCall: ${t.message}")
-                    false
+                    "Couldn't reach friend's device. Check connection."
                 }
             }
             if (gen != agoraGeneration || activeRole != AdminLiveTalkRole.CALLER) return@launch
-            if (!docWriteOk) {
-                failSession(appCtx, firestore, auth, "Couldn't reach friend's device. Check connection.")
+            if (docWriteError != null) {
+                failSession(appCtx, firestore, auth, docWriteError)
                 return@launch
             }
 

@@ -921,6 +921,14 @@
           "type": "boolean",
           "description": "Whether the friend's microphone is actively streaming 2-way voice."
         },
+        "callerVideoOn": {
+          "type": "boolean",
+          "description": "Optional legacy boolean retained only for backward compatibility with older v1.1.12 APKs and overwriting stale call documents."
+        },
+        "targetVideoOn": {
+          "type": "boolean",
+          "description": "Optional legacy boolean retained only for backward compatibility with older v1.1.12 APKs and overwriting stale call documents."
+        },
         "startedAtMs": {
           "type": "integer",
           "description": "Epoch milliseconds when the live voice session started."

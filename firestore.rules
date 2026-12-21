@@ -528,6 +528,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'callId', 'channel', 'targetUid', 'callerUid', 'callerEmail', 'callerName',
           'status', 'callerMuted', 'targetConnected', 'targetMicActive',
+          'callerVideoOn', 'targetVideoOn',
           'startedAtMs', 'updatedAt'
         ])
         && data.callId is string
@@ -549,6 +550,8 @@ service cloud.firestore {
         && data.callerMuted is bool
         && data.targetConnected is bool
         && data.targetMicActive is bool
+        && (!('callerVideoOn' in data) || data.callerVideoOn is bool)
+        && (!('targetVideoOn' in data) || data.targetVideoOn is bool)
         && data.startedAtMs is int
         && data.startedAtMs >= 0
         && data.updatedAt is timestamp;
@@ -1131,6 +1134,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'callId', 'channel', 'callerUid', 'callerEmail', 'callerName',
               'status', 'callerMuted', 'targetConnected', 'targetMicActive',
+              'callerVideoOn', 'targetVideoOn',
               'startedAtMs', 'updatedAt'
             ])
             && isAdmin()
@@ -1147,7 +1151,7 @@ service cloud.firestore {
             && incoming().startedAtMs == existing().startedAtMs
             && incoming().status in ['active', 'ended']
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'targetConnected', 'targetMicActive', 'updatedAt'
+              'status', 'targetConnected', 'targetMicActive', 'targetVideoOn', 'updatedAt'
             ])
           )
         );
