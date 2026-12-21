@@ -12,6 +12,8 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.watchparty.app.core.voice.AdaptiveVoiceQualityController
+import com.watchparty.app.core.voice.VoiceQualityTier
 import io.agora.rtc2.ChannelMediaOptions
 import io.agora.rtc2.Constants
 import io.agora.rtc2.IRtcEngineEventHandler
@@ -104,6 +106,10 @@ class VoiceCallManager(
     private var agoraConnecting: Boolean = false
     private var agoraTokenJob: Job? = null
     private var agoraPrefetchJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt: Int = 0
+    private val maxAutoReconnectAttempts = 4
+    private val qualityController = AdaptiveVoiceQualityController(VoiceQualityTier.BALANCED)
     private var remoteSpeechWatchdogJob: Job? = null
     private var audioDeviceDebounceJob: Job? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -290,6 +296,9 @@ class VoiceCallManager(
 
         val gen = ++agoraGeneration
         agoraTokenJob?.cancel()
+        reconnectJob?.cancel(); reconnectJob = null
+        reconnectAttempt = 0
+        qualityController.reset(VoiceQualityTier.BALANCED)
         agoraActive = false
         agoraConnecting = true
         remoteAgoraUid = 0
@@ -315,20 +324,67 @@ class VoiceCallManager(
             )
             if (!voiceEnabled || gen != agoraGeneration) return@launch
             if (bundle == null) {
-                failVoice("Token error · Tap to retry")
+                scheduleAutoReconnect("Token error", forceRefreshToken = true)
                 return@launch
             }
             val joined = startAgoraEngineSuspend(bundle, gen)
             if (!voiceEnabled || gen != agoraGeneration) return@launch
             if (!joined) {
-                failVoice("Couldn't connect voice · Retry")
+                scheduleAutoReconnect("Voice connect failed", forceRefreshToken = true)
+            }
+        }
+    }
+
+    private fun scheduleAutoReconnect(reason: String, forceRefreshToken: Boolean = true) {
+        if (!voiceEnabled) return
+        if (reconnectAttempt >= maxAutoReconnectAttempts) {
+            failVoice("Connection lost · Tap to retry")
+            return
+        }
+        val attempt = ++reconnectAttempt
+        val delayMs = when (attempt) {
+            1 -> 1_200L
+            2 -> 2_500L
+            3 -> 4_500L
+            else -> 7_000L
+        }
+        Log.w(TAG, "Auto-reconnecting Agora voice ($attempt/$maxAutoReconnectAttempts) after: $reason")
+        clearRemoteSpeaking()
+        teardownAgoraEngineAsync(cancelReconnect = false)
+        val gen = agoraGeneration
+        agoraConnecting = true
+        voiceStatus = VoiceStatus.CONNECTING
+        statusMessage = "Reconnecting ($attempt/$maxAutoReconnectAttempts)…"
+        if (forceRefreshToken) {
+            AgoraTokenProvider.invalidateCache()
+        }
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (!voiceEnabled || gen != agoraGeneration) return@launch
+            val bundle = AgoraTokenProvider.fetchToken(
+                channel = roomCode,
+                uid = agoraLocalUid,
+                forceRefresh = forceRefreshToken,
+            )
+            if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (bundle == null) {
+                scheduleAutoReconnect("Token refresh failed", forceRefreshToken = true)
+                return@launch
+            }
+            val joined = startAgoraEngineSuspend(bundle, gen)
+            if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!joined) {
+                scheduleAutoReconnect("Rejoin failed", forceRefreshToken = true)
             }
         }
     }
 
     private fun failVoice(message: String) {
+        reconnectJob?.cancel(); reconnectJob = null
+        reconnectAttempt = 0
         remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
-        teardownAgoraEngineAsync()
+        teardownAgoraEngineAsync(cancelReconnect = true)
         stopSystemCallbacks()
         voiceEnabled = false
         selfMuted = false
@@ -345,8 +401,10 @@ class VoiceCallManager(
     }
 
     private fun stopVoiceMode(stopForegroundService: Boolean = true) {
+        reconnectJob?.cancel(); reconnectJob = null
+        reconnectAttempt = 0
         remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
-        teardownAgoraEngineAsync()
+        teardownAgoraEngineAsync(cancelReconnect = true)
         stopSystemCallbacks()
         voiceEnabled = false
         selfMuted = false
@@ -386,6 +444,8 @@ class VoiceCallManager(
                 override fun onJoinChannelSuccess(channel: String?, uid: Int, elapsed: Int) {
                     mainHandler.post {
                         if (!voiceEnabled || gen != agoraGeneration) return@post
+                        reconnectJob?.cancel(); reconnectJob = null
+                        reconnectAttempt = 0
                         agoraConnecting = false
                         agoraActive = true
                         if (remoteAgoraUid != 0) {
@@ -462,12 +522,28 @@ class VoiceCallManager(
                     }
                 }
 
-                override fun onRtcStats(stats: RtcStats?) {
-                    val rtt = stats?.lastmileDelay ?: return
-                    if (rtt <= 0) return
+                override fun onNetworkQuality(uid: Int, txQuality: Int, rxQuality: Int) {
+                    if (uid != 0) return
                     mainHandler.post {
-                        if (voiceEnabled && gen == agoraGeneration && agoraActive) {
+                        if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        val next = qualityController.onNetworkQuality(txQuality, rxQuality)
+                        if (next != null) {
+                            applyAdaptiveQualityTier(next)
+                        }
+                    }
+                }
+
+                override fun onRtcStats(stats: RtcStats?) {
+                    val s = stats ?: return
+                    val rtt = s.lastmileDelay
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        if (rtt > 0) {
                             voicePingMs = rtt.coerceIn(1, 2000)
+                        }
+                        val next = qualityController.onRtcStats(rtt, s.txPacketLossRate, s.rxPacketLossRate)
+                        if (next != null) {
+                            applyAdaptiveQualityTier(next)
                         }
                     }
                 }
@@ -501,6 +577,8 @@ class VoiceCallManager(
                                 statusMessage = "Reconnecting Agora HD…"
                             }
                             Constants.CONNECTION_STATE_CONNECTED -> {
+                                reconnectJob?.cancel(); reconnectJob = null
+                                reconnectAttempt = 0
                                 applyLocalMicState()
                                 if (remoteAgoraUid != 0) {
                                     voiceStatus = VoiceStatus.CONNECTED
@@ -508,7 +586,7 @@ class VoiceCallManager(
                                 }
                             }
                             Constants.CONNECTION_STATE_FAILED -> {
-                                failVoice("Connection lost · Tap to retry")
+                                scheduleAutoReconnect("Connection failed", forceRefreshToken = true)
                             }
                         }
                     }
@@ -518,15 +596,17 @@ class VoiceCallManager(
                     mainHandler.post {
                         if (!voiceEnabled || gen != agoraGeneration) return@post
                         Log.w(TAG, "Agora RTC error code=$err")
-                        if (err == Constants.ERR_INVALID_APP_ID ||
+                        if (err == Constants.ERR_INVALID_APP_ID) {
+                            AgoraTokenProvider.invalidateCache()
+                            failVoice("Voice error ($err) · Retry")
+                        } else if (
                             err == Constants.ERR_INVALID_TOKEN ||
                             err == Constants.ERR_TOKEN_EXPIRED ||
                             err == Constants.ERR_NOT_INITIALIZED ||
                             err == Constants.ERR_JOIN_CHANNEL_REJECTED ||
                             err == Constants.ERR_LOAD_MEDIA_ENGINE
                         ) {
-                            AgoraTokenProvider.invalidateCache()
-                            failVoice("Voice error ($err) · Retry")
+                            scheduleAutoReconnect("Voice error ($err)", forceRefreshToken = true)
                         }
                     }
                 }
@@ -548,11 +628,11 @@ class VoiceCallManager(
             // quality intact instead of forcing VOICE_COMMUNICATION narrowband DSP onto YouTube music.
             engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
             engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
-            engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD)
+            engine.setAudioProfile(qualityController.currentTier.agoraProfile)
             engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
             try {
-                engine.setAINSMode(true, 0)
+                engine.setAINSMode(true, 1)
             } catch (_: Throwable) {
             }
             for (param in arrayOf(
@@ -560,6 +640,7 @@ class VoiceCallManager(
                 "{\"che.audio.enable.aec\":true}",
                 "{\"che.audio.enable.agc\":true}",
                 "{\"che.audio.opus.fec\":true}",
+                "{\"che.audio.opus.dtx\":true}",
             )) {
                 try {
                     engine.setParameters(param)
@@ -626,9 +707,12 @@ class VoiceCallManager(
         }
     }
 
-    private fun teardownAgoraEngineAsync() {
+    private fun teardownAgoraEngineAsync(cancelReconnect: Boolean = true) {
         agoraGeneration++
         agoraTokenJob?.cancel(); agoraTokenJob = null
+        if (cancelReconnect) {
+            reconnectJob?.cancel(); reconnectJob = null
+        }
         agoraActive = false
         agoraConnecting = false
         remoteAgoraUid = 0
@@ -695,9 +779,20 @@ class VoiceCallManager(
         onMusicDuckChanged(factor)
     }
 
+    private fun applyAdaptiveQualityTier(tier: VoiceQualityTier) {
+        try {
+            agoraEngine?.setAudioProfile(tier.agoraProfile)
+            Log.i(TAG, "Adaptive voice quality -> ${tier.label} (~${tier.approxKbps} kbps)")
+        } catch (_: Throwable) {
+        }
+        if (voiceStatus == VoiceStatus.CONNECTED && !pausedForExternalCall) {
+            statusMessage = formatConnectedStatus()
+        }
+    }
+
     private fun formatConnectedStatus(): String {
         val friend = remoteVoiceName.ifBlank { "Friend" }
-        return "Agora HD · $friend"
+        return "Agora ${qualityController.currentTier.label} · $friend"
     }
 
     private fun startSystemCallbacks() {

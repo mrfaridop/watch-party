@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.wifi.WifiManager
@@ -131,6 +132,16 @@ object AdminLiveTalkManager {
     private var activeChannel: String = ""
 
     private var tokenJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt: Int = 0
+    private val maxAutoReconnectAttempts = 4
+    private val qualityController = AdaptiveVoiceQualityController(VoiceQualityTier.BALANCED)
+    @Volatile
+    private var activePublishMic: Boolean = false
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var audioDeviceDebounceJob: Job? = null
+    private var lastHeadsetConnected: Boolean = false
+    private var userManualSpeakerOverride: Boolean? = null
     private var remoteSpeechWatchdogJob: Job? = null
     private var remoteDisconnectWatchdogJob: Job? = null
     private var lastRemoteSpeechElapsedMs: Long = 0L
@@ -649,7 +660,6 @@ object AdminLiveTalkManager {
                 val opts = ChannelMediaOptions().apply {
                     autoSubscribeAudio = true
                     publishMicrophoneTrack = true
-                    clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
                 }
                 engine.updateChannelMediaOptions(opts)
                 val docUid = activeCallDocTargetUid
@@ -723,6 +733,7 @@ object AdminLiveTalkManager {
         val cur = _state.value
         if (!cur.active) return true
         val next = !cur.speakerOn
+        userManualSpeakerOverride = next
         _state.value = cur.copy(speakerOn = next)
         try {
             agoraEngine?.setEnableSpeakerphone(next)
@@ -849,6 +860,7 @@ object AdminLiveTalkManager {
         speakerDefault: Boolean,
         gen: Long,
     ): Boolean = withContext(agoraDispatcher) {
+        activePublishMic = publishMic
         var created: RtcEngine? = null
         try {
             try {
@@ -867,6 +879,10 @@ object AdminLiveTalkManager {
                 override fun onJoinChannelSuccess(channel: String?, uid: Int, elapsed: Int) {
                     mainHandler.post {
                         if (gen != agoraGeneration || !_state.value.active) return@post
+                        reconnectJob?.cancel(); reconnectJob = null
+                        reconnectAttempt = 0
+                        qualityController.reset(VoiceQualityTier.BALANCED)
+                        startAudioDeviceCallback(appCtx)
                         val cur = _state.value
                         val status = if (cur.role == AdminLiveTalkRole.CALLER) {
                             when {
@@ -1035,6 +1051,28 @@ object AdminLiveTalkManager {
                     }
                 }
 
+                override fun onNetworkQuality(uid: Int, txQuality: Int, rxQuality: Int) {
+                    if (uid != 0) return
+                    mainHandler.post {
+                        if (gen != agoraGeneration || !_state.value.active) return@post
+                        val next = qualityController.onNetworkQuality(txQuality, rxQuality)
+                        if (next != null) {
+                            applyAdaptiveQualityTier(next)
+                        }
+                    }
+                }
+
+                override fun onRtcStats(stats: RtcStats?) {
+                    val s = stats ?: return
+                    mainHandler.post {
+                        if (gen != agoraGeneration || !_state.value.active) return@post
+                        val next = qualityController.onRtcStats(s.lastmileDelay, s.txPacketLossRate, s.rxPacketLossRate)
+                        if (next != null) {
+                            applyAdaptiveQualityTier(next)
+                        }
+                    }
+                }
+
                 override fun onTokenPrivilegeWillExpire(token: String?) {
                     mainHandler.post {
                         if (gen != agoraGeneration || !_state.value.active) return@post
@@ -1054,22 +1092,57 @@ object AdminLiveTalkManager {
                     }
                 }
 
+                override fun onConnectionStateChanged(state: Int, reason: Int) {
+                    mainHandler.post {
+                        if (gen != agoraGeneration || !_state.value.active) return@post
+                        when (state) {
+                            Constants.CONNECTION_STATE_RECONNECTING -> {
+                                _state.value = _state.value.copy(statusText = "Reconnecting live voice…")
+                            }
+                            Constants.CONNECTION_STATE_CONNECTED -> {
+                                reconnectJob?.cancel(); reconnectJob = null
+                                reconnectAttempt = 0
+                                val cur = _state.value
+                                val status = if (cur.role == AdminLiveTalkRole.CALLER) {
+                                    when {
+                                        cur.targetMicActive -> "Live · ${cur.peerName}'s mic active"
+                                        cur.targetConnected -> "${cur.peerName} listening…"
+                                        else -> "Calling ${cur.peerName}'s phone…"
+                                    }
+                                } else {
+                                    if (cur.selfMuted || cur.micBlockedInBackground) {
+                                        "${cur.peerName} speaking · Tap notif for your mic"
+                                    } else {
+                                        "2-way live voice with ${cur.peerName}"
+                                    }
+                                }
+                                _state.value = cur.copy(connecting = false, connected = true, statusText = status)
+                            }
+                            Constants.CONNECTION_STATE_FAILED -> {
+                                scheduleAutoReconnect(appCtx, firestore, "Connection failed", forceRefreshToken = true)
+                            }
+                        }
+                    }
+                }
+
                 override fun onError(err: Int) {
                     mainHandler.post {
                         if (gen != agoraGeneration || !_state.value.active) return@post
                         Log.w(TAG, "Agora LiveTalk error=$err")
-                        if (err == Constants.ERR_INVALID_APP_ID ||
-                            err == Constants.ERR_INVALID_TOKEN ||
-                            err == Constants.ERR_TOKEN_EXPIRED ||
-                            err == Constants.ERR_JOIN_CHANNEL_REJECTED ||
-                            err == Constants.ERR_LOAD_MEDIA_ENGINE
-                        ) {
+                        if (err == Constants.ERR_INVALID_APP_ID) {
                             AgoraTokenProvider.invalidateCache()
                             if (_state.value.role == AdminLiveTalkRole.CALLER) {
                                 failSession(appCtx, firestore, WatchPartyFirebase.auth(appCtx), "Voice error ($err)")
                             } else {
                                 endCall(appCtx, firestore, WatchPartyFirebase.auth(appCtx))
                             }
+                        } else if (
+                            err == Constants.ERR_INVALID_TOKEN ||
+                            err == Constants.ERR_TOKEN_EXPIRED ||
+                            err == Constants.ERR_JOIN_CHANNEL_REJECTED ||
+                            err == Constants.ERR_LOAD_MEDIA_ENGINE
+                        ) {
+                            scheduleAutoReconnect(appCtx, firestore, "Voice error ($err)", forceRefreshToken = true)
                         }
                     }
                 }
@@ -1079,20 +1152,21 @@ object AdminLiveTalkManager {
                 mContext = appCtx
                 mAppId = bundle.appId
                 mAreaCode = RtcEngineConfig.AreaCode.AREA_CODE_IN
-                mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
+                mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
                 mEventHandler = handler
             }
             val engine = RtcEngine.create(config) ?: return@withContext false
             created = engine
             agoraEngine = engine
 
-            engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
-            engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
-            engine.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD)
-            engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
+            // 1-to-1 voice talk: COMMUNICATION profile + DEFAULT scenario gives tighter hardware AEC
+            // and cleaner earpiece/speaker/Bluetooth SCO routing than GAME_STREAMING.
+            engine.setChannelProfile(Constants.CHANNEL_PROFILE_COMMUNICATION)
+            engine.setAudioProfile(qualityController.currentTier.agoraProfile)
+            engine.setAudioScenario(Constants.AUDIO_SCENARIO_DEFAULT)
             engine.enableAudio()
             try {
-                engine.setAINSMode(true, 0)
+                engine.setAINSMode(true, 1)
             } catch (_: Throwable) {
             }
             for (param in arrayOf(
@@ -1100,6 +1174,7 @@ object AdminLiveTalkManager {
                 "{\"che.audio.enable.aec\":true}",
                 "{\"che.audio.enable.agc\":true}",
                 "{\"che.audio.opus.fec\":true}",
+                "{\"che.audio.opus.dtx\":true}",
                 "{\"che.audio.force_bluetooth_a2dp\":false}",
             )) {
                 try {
@@ -1109,14 +1184,13 @@ object AdminLiveTalkManager {
             }
             engine.enableAudioVolumeIndication(250, 3, true)
             engine.setDefaultAudioRoutetoSpeakerphone(speakerDefault)
-            engine.adjustPlaybackSignalVolume(150)
+            engine.adjustPlaybackSignalVolume(110)
             engine.enableLocalAudio(publishMic)
             engine.muteLocalAudioStream(!publishMic)
 
             val mediaOpts = ChannelMediaOptions().apply {
                 autoSubscribeAudio = true
                 publishMicrophoneTrack = publishMic
-                clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
             }
             val rc = engine.joinChannel(bundle.token, bundle.channel, localUid, mediaOpts)
             if (rc != 0) {
@@ -1162,6 +1236,12 @@ object AdminLiveTalkManager {
         agoraGeneration++
         tokenJob?.cancel(); tokenJob = null
         remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
+        reconnectJob?.cancel(); reconnectJob = null
+        reconnectAttempt = 0
+        qualityController.reset(VoiceQualityTier.BALANCED)
+        stopAudioDeviceCallback()
+        userManualSpeakerOverride = null
+        activePublishMic = false
         remoteDisconnectWatchdogJob?.cancel(); remoteDisconnectWatchdogJob = null
         stopOutgoingListenerOnly()
         activeRole = AdminLiveTalkRole.NONE
@@ -1192,6 +1272,152 @@ object AdminLiveTalkManager {
         }
         cancelTargetNotification(appCtx)
         releaseLocks()
+    }
+
+    private fun scheduleAutoReconnect(
+        appCtx: Context,
+        firestore: FirebaseFirestore?,
+        reason: String,
+        forceRefreshToken: Boolean = true,
+    ) {
+        if (!_state.value.active || activeChannel.isBlank() || activeAgoraLocalUid == 0) return
+        if (reconnectAttempt >= maxAutoReconnectAttempts) {
+            if (_state.value.role == AdminLiveTalkRole.CALLER) {
+                failSession(appCtx, firestore, WatchPartyFirebase.auth(appCtx), "Connection lost")
+            } else {
+                endCall(appCtx, firestore, WatchPartyFirebase.auth(appCtx))
+            }
+            return
+        }
+        val attempt = ++reconnectAttempt
+        val delayMs = when (attempt) {
+            1 -> 1_200L
+            2 -> 2_500L
+            3 -> 4_500L
+            else -> 7_000L
+        }
+        val channel = activeChannel
+        val localUid = activeAgoraLocalUid
+        val publishMic = activePublishMic && !_state.value.selfMuted
+        val speakerNow = _state.value.speakerOn
+        val gen = ++agoraGeneration
+        Log.w(TAG, "Auto-reconnecting LiveTalk ($attempt/$maxAutoReconnectAttempts) after: $reason")
+        _state.value = _state.value.copy(
+            connecting = true,
+            statusText = "Reconnecting ($attempt/$maxAutoReconnectAttempts)…",
+        )
+        if (forceRefreshToken) {
+            AgoraTokenProvider.invalidateCache()
+        }
+        val deadEngine = agoraEngine
+        agoraEngine = null
+        if (deadEngine != null) {
+            try {
+                agoraExecutor.execute {
+                    try {
+                        deadEngine.leaveChannel()
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        RtcEngine.destroy()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (gen != agoraGeneration || !_state.value.active) return@launch
+            val bundle = AgoraTokenProvider.fetchToken(
+                channel = channel,
+                uid = localUid,
+                forceRefresh = forceRefreshToken,
+            )
+            if (gen != agoraGeneration || !_state.value.active) return@launch
+            if (bundle == null) {
+                scheduleAutoReconnect(appCtx, firestore, "Token refresh failed", forceRefreshToken = true)
+                return@launch
+            }
+            val joined = joinAgoraChannel(
+                appCtx = appCtx,
+                firestore = firestore,
+                bundle = bundle,
+                localUid = localUid,
+                publishMic = publishMic,
+                speakerDefault = speakerNow,
+                gen = gen,
+            )
+            if (gen != agoraGeneration || !_state.value.active) return@launch
+            if (!joined) {
+                scheduleAutoReconnect(appCtx, firestore, "Rejoin failed", forceRefreshToken = true)
+            }
+        }
+    }
+
+    private fun applyAdaptiveQualityTier(tier: VoiceQualityTier) {
+        try {
+            agoraEngine?.setAudioProfile(tier.agoraProfile)
+            Log.i(TAG, "LiveTalk adaptive voice quality -> ${tier.label} (~${tier.approxKbps} kbps)")
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startAudioDeviceCallback(appCtx: Context) {
+        if (audioDeviceCallback != null) return
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        lastHeadsetConnected = hasHeadsetConnected(appCtx)
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                if (!addedDevices.isNullOrEmpty()) scheduleAudioRoutingRefresh(appCtx)
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                if (!removedDevices.isNullOrEmpty()) scheduleAudioRoutingRefresh(appCtx)
+            }
+        }
+        try {
+            am.registerAudioDeviceCallback(cb, mainHandler)
+            audioDeviceCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun stopAudioDeviceCallback() {
+        audioDeviceDebounceJob?.cancel(); audioDeviceDebounceJob = null
+        val cb = audioDeviceCallback ?: return
+        audioDeviceCallback = null
+        try {
+            val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.unregisterAudioDeviceCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun scheduleAudioRoutingRefresh(appCtx: Context) {
+        audioDeviceDebounceJob?.cancel()
+        audioDeviceDebounceJob = scope.launch {
+            delay(250L)
+            if (!_state.value.active) return@launch
+            val connected = hasHeadsetConnected(appCtx)
+            if (connected == lastHeadsetConnected) return@launch
+            lastHeadsetConnected = connected
+            val engine = agoraEngine ?: return@launch
+            try {
+                if (connected) {
+                    userManualSpeakerOverride = null
+                    _state.value = _state.value.copy(speakerOn = false)
+                    engine.setParameters("{\"che.audio.force_bluetooth_a2dp\":false}")
+                    engine.setEnableSpeakerphone(false)
+                } else {
+                    val targetSpeaker = userManualSpeakerOverride ?: true
+                    _state.value = _state.value.copy(speakerOn = targetSpeaker)
+                    engine.setEnableSpeakerphone(targetSpeaker)
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun hasHeadsetConnected(appCtx: Context): Boolean = try {
