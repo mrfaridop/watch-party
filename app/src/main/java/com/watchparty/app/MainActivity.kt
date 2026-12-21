@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -571,9 +572,36 @@ class MainActivity : FragmentActivity() {
                     vm.retryTargetLiveMic()
                 }
             }
+            val targetCamLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                if (granted) {
+                    vm.toggleAdminLiveTalkVideo()
+                }
+            }
+            val requestToggleTargetVideo: () -> Unit = {
+                if (liveTalk.localVideoOn) {
+                    vm.toggleAdminLiveTalkVideo()
+                } else {
+                    val hasCam = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasCam) {
+                        vm.toggleAdminLiveTalkVideo()
+                    } else {
+                        targetCamLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+            }
             LaunchedEffect(liveTalk.active) {
                 if (liveTalk.active && controller?.voiceManager?.voiceEnabled == true) {
                     controller.voiceManager.setVoiceCallEnabled(false)
+                }
+            }
+            LaunchedEffect(isForeground, liveTalk.localVideoOn) {
+                if (!isForeground && liveTalk.localVideoOn) {
+                    vm.onAdminLiveTalkBackgrounded()
                 }
             }
             LaunchedEffect(isForeground, liveTalk.active, liveTalk.role, liveTalk.micBlockedInBackground) {
@@ -760,94 +788,132 @@ class MainActivity : FragmentActivity() {
                                     .statusBarsPadding()
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                             ) {
+                                val showBannerVideo = liveTalk.localVideoOn ||
+                                    liveTalk.remoteVideoActive ||
+                                    liveTalk.peerVideoOn
                                 val accent = if (liveTalk.remoteJoined || liveTalk.connected) {
                                     Color(0xFF25D366)
                                 } else {
                                     Color(0xFF38BDF8)
                                 }
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(if (resolvedDark) Color(0xF5141E22) else Color(0xFAFFFFFF))
                                         .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(accent.copy(alpha = 0.18f)),
-                                        contentAlignment = Alignment.Center,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        MicVectorIcon(
-                                            color = accent,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${liveTalk.peerName.ifBlank { "Admin" }} · Live Talk",
-                                            color = if (resolvedDark) Color.White else Wa.Ink,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = liveTalk.statusText.ifBlank { "2-way live voice" },
-                                            color = if (liveTalk.remoteSpeaking) accent else if (resolvedDark) Wa.DarkMuted else Wa.Muted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (liveTalk.role == AdminLiveTalkRole.TARGET &&
-                                        ContextCompat.checkSelfPermission(
-                                            this@MainActivity,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        Text(
-                                            text = "Allow Mic",
-                                            color = Color(0xFF38BDF8),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
+                                        Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFF38BDF8).copy(alpha = 0.15f))
-                                                .clickable { targetMicLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-                                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                                        )
-                                    } else {
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(accent.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (showBannerVideo) {
+                                                CameraVectorIcon(
+                                                    color = accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            } else {
+                                                MicVectorIcon(
+                                                    color = accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${liveTalk.peerName.ifBlank { "Admin" }} · ${if (showBannerVideo) "Live Video" else "Live Talk"}",
+                                                color = if (resolvedDark) Color.White else Wa.Ink,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = liveTalk.statusText.ifBlank { "2-way live voice" },
+                                                color = if (liveTalk.remoteSpeaking) accent else if (resolvedDark) Wa.DarkMuted else Wa.Muted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         Text(
-                                            text = if (liveTalk.selfMuted) "Unmute" else "Mute",
-                                            color = if (liveTalk.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
-                                            fontSize = 11.5.sp,
+                                            text = if (liveTalk.localVideoOn) "Cam Off" else "Video",
+                                            color = if (liveTalk.localVideoOn) Color(0xFF25D366) else Color(0xFF38BDF8),
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(
-                                                    (if (liveTalk.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8))
+                                                    (if (liveTalk.localVideoOn) Color(0xFF25D366) else Color(0xFF38BDF8))
                                                         .copy(alpha = 0.15f),
                                                 )
-                                                .clickable { vm.toggleAdminLiveTalkMute() }
+                                                .clickable { requestToggleTargetVideo() }
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        )
+                                        if (liveTalk.role == AdminLiveTalkRole.TARGET &&
+                                            ContextCompat.checkSelfPermission(
+                                                this@MainActivity,
+                                                Manifest.permission.RECORD_AUDIO,
+                                            ) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            Text(
+                                                text = "Allow Mic",
+                                                color = Color(0xFF38BDF8),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0xFF38BDF8).copy(alpha = 0.15f))
+                                                    .clickable { targetMicLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (liveTalk.selfMuted) "Unmute" else "Mute",
+                                                color = if (liveTalk.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        (if (liveTalk.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8))
+                                                            .copy(alpha = 0.15f),
+                                                    )
+                                                    .clickable { vm.toggleAdminLiveTalkMute() }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = "End",
+                                            color = Color(0xFFFF6B6B),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFFFF6B6B).copy(alpha = 0.15f))
+                                                .clickable { vm.endAdminLiveTalk() }
                                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                                         )
                                     }
-                                    Text(
-                                        text = "End",
-                                        color = Color(0xFFFF6B6B),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFFFF6B6B).copy(alpha = 0.15f))
-                                            .clickable { vm.endAdminLiveTalk() }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    )
+                                    if (showBannerVideo) {
+                                        LiveTalkVideoStage(
+                                            liveTalkState = liveTalk,
+                                            onFlipCamera = { vm.switchAdminLiveTalkCamera() },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(250.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

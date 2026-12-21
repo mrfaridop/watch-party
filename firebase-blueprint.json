@@ -889,6 +889,14 @@
           "type": "boolean",
           "description": "Whether the friend's microphone is actively streaming 2-way voice."
         },
+        "callerVideoOn": {
+          "type": "boolean",
+          "description": "Optional flag indicating whether the admin caller currently has camera video enabled."
+        },
+        "targetVideoOn": {
+          "type": "boolean",
+          "description": "Optional flag indicating whether the friend target currently has camera video enabled."
+        },
         "startedAtMs": {
           "type": "integer",
           "description": "Epoch milliseconds when the live voice session started."

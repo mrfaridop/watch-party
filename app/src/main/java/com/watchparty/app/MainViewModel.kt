@@ -862,6 +862,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.watchparty.app.core.voice.AdminLiveTalkManager.toggleSpeaker()
     }
 
+    fun toggleAdminLiveTalkVideo(): Boolean {
+        return com.watchparty.app.core.voice.AdminLiveTalkManager.toggleLocalVideo(
+            context = appContext,
+            firestore = googleSync.firestore,
+        )
+    }
+
+    fun switchAdminLiveTalkCamera() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.switchCamera()
+    }
+
+    fun onAdminLiveTalkBackgrounded() {
+        com.watchparty.app.core.voice.AdminLiveTalkManager.turnOffLocalVideoIfBackgrounded(
+            context = appContext,
+            firestore = googleSync.firestore,
+        )
+    }
+
     fun endAdminLiveTalk() {
         com.watchparty.app.core.voice.AdminLiveTalkManager.endCall(
             context = appContext,

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -74,12 +75,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,6 +98,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.watchparty.app.core.keepalive.PresenceService
+import com.watchparty.app.core.voice.AdminLiveTalkManager
 import com.watchparty.app.core.voice.AdminLiveTalkRole
 import com.watchparty.app.core.voice.AdminLiveTalkState
 import kotlinx.coroutines.delay
@@ -316,6 +323,32 @@ fun AdminScreen(
             vm.startAdminLiveTalk(pending)
         } else if (!granted) {
             Toast.makeText(context, "Microphone permission required to talk.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val camPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            vm.toggleAdminLiveTalkVideo()
+        } else {
+            Toast.makeText(context, "Camera permission required for video call.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val requestToggleLiveVideo: () -> Unit = {
+        if (liveTalkState.localVideoOn) {
+            vm.toggleAdminLiveTalkVideo()
+        } else {
+            val hasCam = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) {
+                vm.toggleAdminLiveTalkVideo()
+            } else {
+                camPermLauncher.launch(Manifest.permission.CAMERA)
+            }
         }
     }
 
@@ -711,17 +744,25 @@ fun AdminScreen(
         )
     }
 
-    // ---- Admin 2-Way Live Voice Talk Dialog ----
+    // ---- Admin 2-Way Live Voice & Video Talk Dialog ----
     if ((liveTalkState.active && liveTalkState.role == AdminLiveTalkRole.CALLER) || liveTalkState.error != null) {
         val isError = !liveTalkState.active && liveTalkState.error != null
+        val showVideoStage = !isError && (
+            liveTalkState.localVideoOn ||
+                liveTalkState.remoteVideoActive ||
+                liveTalkState.peerVideoOn
+            )
         val badgeColor = when {
             isError -> Color(0xFFFF6B6B)
+            liveTalkState.localVideoOn && liveTalkState.remoteVideoActive -> Color(0xFF25D366)
             liveTalkState.targetConnected && liveTalkState.targetMicActive -> Color(0xFF25D366)
-            liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
+            showVideoStage || liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
             else -> Color(0xFFFFB74D)
         }
         val badgeLabel = when {
             isError -> "Error"
+            liveTalkState.localVideoOn && liveTalkState.remoteVideoActive -> "2-Way Video"
+            showVideoStage -> "Video Call"
             liveTalkState.targetConnected && liveTalkState.targetMicActive -> "2-Way Live"
             liveTalkState.targetConnected || liveTalkState.remoteJoined -> "Connected"
             else -> "Calling…"
@@ -746,14 +787,25 @@ fun AdminScreen(
                             .background(badgeColor.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        MicVectorIcon(
-                            color = badgeColor,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (showVideoStage) {
+                            CameraVectorIcon(
+                                color = badgeColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            MicVectorIcon(
+                                color = badgeColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isError) "Live Talk Error" else "Live Talk · ${liveTalkState.peerName}",
+                            text = when {
+                                isError -> "Live Talk Error"
+                                showVideoStage -> "Live Video · ${liveTalkState.peerName}"
+                                else -> "Live Talk · ${liveTalkState.peerName}"
+                            },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -784,20 +836,30 @@ fun AdminScreen(
                         textAlign = TextAlign.Center,
                     )
                     if (!isError) {
-                        Text(
-                            text = "Bina app open kiye friend ke phone se direct 2-way voice talk — dono side bol aur sun sakte hain.",
-                            color = Wa.DarkMuted,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            textAlign = TextAlign.Center,
-                        )
+                        if (showVideoStage) {
+                            LiveTalkVideoStage(
+                                liveTalkState = liveTalkState,
+                                onFlipCamera = { vm.switchAdminLiveTalkCamera() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(225.dp),
+                            )
+                        } else {
+                            Text(
+                                text = "Voice connect hota hai; Video button tap karne par friend ko alert milta hai aur dono side apna camera ON kar sakte hain.",
+                                color = Wa.DarkMuted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Wa.DarkCard)
                                 .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -818,39 +880,41 @@ fun AdminScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 MiniBadge(
-                                    text = if (liveTalkState.selfMuted) "You Muted" else "Mic Live",
+                                    text = if (liveTalkState.selfMuted) "Muted" else "Mic Live",
                                     color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF25D366),
                                 )
                             }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(24.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
-                                for (idx in 0 until 16) {
-                                    val factor = ((idx % 4) + 1) * 0.25f
-                                    val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height((20f * barFrac).dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(
-                                                if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
-                                            ),
-                                    )
+                            if (!showVideoStage) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(22.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
+                                    for (idx in 0 until 16) {
+                                        val factor = ((idx % 4) + 1) * 0.25f
+                                        val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height((18f * barFrac).dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(
+                                                    if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
+                                                ),
+                                        )
+                                    }
                                 }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                     MiniActionButton(
-                                        text = if (liveTalkState.selfMuted) "Unmute Mic" else "Mute Mic",
+                                        text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
                                         tint = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
                                         enabled = true,
                                         onClick = { vm.toggleAdminLiveTalkMute() },
@@ -858,7 +922,15 @@ fun AdminScreen(
                                 }
                                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                     MiniActionButton(
-                                        text = if (liveTalkState.speakerOn) "Speaker ON" else "Earpiece",
+                                        text = if (liveTalkState.localVideoOn) "Cam Off" else "Video",
+                                        tint = if (liveTalkState.localVideoOn) Color(0xFF25D366) else Color(0xFF38BDF8),
+                                        enabled = liveTalkState.connected || liveTalkState.remoteJoined,
+                                        onClick = requestToggleLiveVideo,
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    MiniActionButton(
+                                        text = if (liveTalkState.speakerOn) "Speaker" else "Earpiece",
                                         tint = Wa.Green,
                                         enabled = true,
                                         onClick = { vm.toggleAdminLiveTalkSpeaker() },
@@ -876,13 +948,188 @@ fun AdminScreen(
                     },
                 ) {
                     Text(
-                        text = if (isError) "Close" else "End Talk",
+                        text = if (isError) "Close" else if (showVideoStage) "End Call" else "End Talk",
                         color = if (isError) Wa.Green else Color(0xFFFF6B6B),
                         fontWeight = FontWeight.Bold,
                     )
                 }
             },
         )
+    }
+}
+
+@Composable
+internal fun LiveTalkVideoStage(
+    liveTalkState: AdminLiveTalkState,
+    onFlipCamera: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = if (liveTalkState.localVideoOn && liveTalkState.remoteVideoActive) {
+        Color(0xFF25D366)
+    } else {
+        Color(0xFF38BDF8)
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF0A1216))
+            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp)),
+    ) {
+        if (liveTalkState.remoteVideoActive && liveTalkState.remoteVideoUid != 0) {
+            val remoteUid = liveTalkState.remoteVideoUid
+            DisposableEffect(remoteUid) {
+                onDispose {
+                    AdminLiveTalkManager.attachRemoteVideoView(null, remoteUid)
+                }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).also { tv ->
+                        AdminLiveTalkManager.attachRemoteVideoView(tv, remoteUid)
+                    }
+                },
+                update = { tv ->
+                    AdminLiveTalkManager.attachRemoteVideoView(tv, remoteUid)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1A2A32)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CameraVectorIcon(
+                        color = Color(0xFF8FB4BE),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    text = if (liveTalkState.peerVideoOn) {
+                        "Connecting ${liveTalkState.peerName}'s video…"
+                    } else {
+                        "Waiting for ${liveTalkState.peerName}'s camera…"
+                    },
+                    color = Color(0xFFB5CDD3),
+                    fontSize = 11.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        if (liveTalkState.localVideoOn) {
+            DisposableEffect(Unit) {
+                onDispose {
+                    AdminLiveTalkManager.attachLocalVideoView(null)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(width = 76.dp, height = 104.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0E1A20))
+                    .border(1.5.dp, Color(0xFF25D366).copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).also { tv ->
+                            AdminLiveTalkManager.attachLocalVideoView(tv)
+                        }
+                    },
+                    update = { tv ->
+                        AdminLiveTalkManager.attachLocalVideoView(tv)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB8091216))
+                        .clickable { onFlipCamera() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FlipCameraVectorIcon(
+                        color = Color.White,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CameraVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.3f)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.08f, h * 0.24f),
+            size = Size(w * 0.58f, h * 0.52f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = Stroke(width = stroke),
+        )
+        val lens = Path().apply {
+            moveTo(w * 0.68f, h * 0.40f)
+            lineTo(w * 0.92f, h * 0.26f)
+            lineTo(w * 0.92f, h * 0.74f)
+            lineTo(w * 0.68f, h * 0.60f)
+            close()
+        }
+        drawPath(path = lens, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+internal fun FlipCameraVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.2f)
+        drawArc(
+            color = color,
+            startAngle = -150f,
+            sweepAngle = 125f,
+            useCenter = false,
+            topLeft = Offset(w * 0.14f, h * 0.16f),
+            size = Size(w * 0.72f, h * 0.68f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = color,
+            startAngle = 30f,
+            sweepAngle = 125f,
+            useCenter = false,
+            topLeft = Offset(w * 0.14f, h * 0.16f),
+            size = Size(w * 0.72f, h * 0.68f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(color = color, start = Offset(w * 0.78f, h * 0.24f), end = Offset(w * 0.86f, h * 0.42f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = Offset(w * 0.86f, h * 0.42f), end = Offset(w * 0.66f, h * 0.40f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = Offset(w * 0.22f, h * 0.76f), end = Offset(w * 0.14f, h * 0.58f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color = color, start = Offset(w * 0.14f, h * 0.58f), end = Offset(w * 0.34f, h * 0.60f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
