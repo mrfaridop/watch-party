@@ -1294,7 +1294,7 @@ class ExoYoutubePlayer(context: Context) {
             style = manualMixStyle,
             outDj = mainDjProcessor,
             inDj = standbyDjProcessor,
-            allowBrake = false,
+            useBrake = false,
         )
         manualGainA = gainA
         manualGainB = gainB

@@ -592,7 +592,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             controller.lastPaused = false
             controller.intendedPlaying = true
             controller.refPlaying = true
-            controller.refTime = ((player.exoPlayer?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
+            controller.refT = ((player.exoPlayer?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
             controller.refAt = controller.nowMs()
             controller.showReplay = false
             vm.playFromQueue(vid)
