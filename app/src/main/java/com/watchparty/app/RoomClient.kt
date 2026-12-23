@@ -312,7 +312,7 @@ class RoomClient(
         val play: PendingPlayback?
         val queue: List<String>?
         val vol: Float?
-        val cf: Pair<Int, Int>?
+        val cf: Triple<Int, Int, Int>?
         val chats: List<PendingChat>
         val voiceNotes: List<PendingVoiceNote>
         synchronized(pendingLock) {
