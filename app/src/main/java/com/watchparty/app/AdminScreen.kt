@@ -21,6 +21,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +67,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -82,14 +86,20 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -638,6 +648,19 @@ fun AdminScreen(
             }
         }
     }
+        if (liveTalkState.active && liveTalkState.role == AdminLiveTalkRole.CALLER) {
+            FloatingLiveTalkOverlay(
+                liveTalkState = liveTalkState,
+                onToggleMute = { vm.toggleAdminLiveTalkMute() },
+                onToggleSpeaker = { vm.toggleAdminLiveTalkSpeaker() },
+                onEndTalk = { vm.endAdminLiveTalk() },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .zIndex(20f),
+            )
+        }
     }
 
     // ---- Confirm Block Dialog ----
@@ -736,27 +759,12 @@ fun AdminScreen(
         )
     }
 
-    // ---- Admin 2-Way Live Voice Talk Dialog ----
-    if (liveTalkState.error != null || (liveTalkState.active && liveTalkState.role == AdminLiveTalkRole.CALLER)) {
-        val isError = !liveTalkState.active && liveTalkState.error != null
-        val badgeColor = when {
-            isError -> Color(0xFFFF6B6B)
-            liveTalkState.targetConnected && liveTalkState.targetMicActive -> Color(0xFF25D366)
-            liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
-            else -> Color(0xFFFFB74D)
-        }
-        val badgeLabel = when {
-            isError -> "Error"
-            liveTalkState.targetConnected && liveTalkState.targetMicActive -> "2-Way Live"
-            liveTalkState.targetConnected || liveTalkState.remoteJoined -> "Connected"
-            else -> "Calling…"
-        }
+    // ---- Admin Live Talk Error Dialog (active call uses draggable floating overlay above) ----
+    if (!liveTalkState.active && liveTalkState.error != null) {
         AlertDialog(
-            onDismissRequest = {
-                if (isError) vm.dismissAdminLiveTalkError()
-            },
+            onDismissRequest = { vm.dismissAdminLiveTalkError() },
             shape = RoundedCornerShape(28.dp),
-            containerColor = Color(0xEB101B21),
+            containerColor = Color(0xF2101B21),
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = {
@@ -768,25 +776,25 @@ fun AdminScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(badgeColor.copy(alpha = 0.18f)),
+                            .background(Color(0xFFFF6B6B).copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         MicVectorIcon(
-                            color = badgeColor,
+                            color = Color(0xFFFF6B6B),
                             modifier = Modifier.size(18.dp),
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isError) "Live Talk Error" else "Live Talk · ${liveTalkState.peerName}",
+                            text = "Live Talk Error",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = badgeLabel,
-                            color = badgeColor,
+                            text = "Error",
+                            color = Color(0xFFFF6B6B),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -794,108 +802,21 @@ fun AdminScreen(
                 }
             },
             text = {
-                Column(
+                Text(
+                    text = liveTalkState.error.orEmpty(),
+                    color = Color(0xFFFFB4B4),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 18.sp,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = liveTalkState.error
-                            ?: liveTalkState.statusText.ifBlank { "Connecting live audio…" },
-                        color = if (isError) Color(0xFFFFB4B4) else Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 18.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                    if (!isError) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Wa.DarkCard)
-                                .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = when {
-                                        liveTalkState.remoteSpeaking -> "${liveTalkState.peerName} speaking…"
-                                        liveTalkState.targetMicActive -> "${liveTalkState.peerName}'s mic ready"
-                                        liveTalkState.targetConnected -> "${liveTalkState.peerName} listening"
-                                        else -> "Ringing ${liveTalkState.peerName}'s phone…"
-                                    },
-                                    color = if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkMuted,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                MiniBadge(
-                                    text = if (liveTalkState.selfMuted) "Muted" else "Mic Live",
-                                    color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF25D366),
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(22.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
-                                for (idx in 0 until 16) {
-                                    val factor = ((idx % 4) + 1) * 0.25f
-                                    val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height((18f * barFrac).dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(
-                                                if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
-                                            ),
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    MiniActionButton(
-                                        text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
-                                        tint = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
-                                        enabled = true,
-                                        onClick = { vm.toggleAdminLiveTalkMute() },
-                                    )
-                                }
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    MiniActionButton(
-                                        text = if (liveTalkState.speakerOn) "Speaker" else "Earpiece",
-                                        tint = Wa.Green,
-                                        enabled = true,
-                                        onClick = { vm.toggleAdminLiveTalkSpeaker() },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (isError) vm.dismissAdminLiveTalkError() else vm.endAdminLiveTalk()
-                    },
-                ) {
+                TextButton(onClick = { vm.dismissAdminLiveTalkError() }) {
                     Text(
-                        text = if (isError) "Close" else "End Talk",
-                        color = if (isError) Wa.Green else Color(0xFFFF6B6B),
+                        text = "Close",
+                        color = Wa.Green,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -1231,6 +1152,331 @@ fun AdminScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun FloatingLiveTalkOverlay(
+    liveTalkState: AdminLiveTalkState,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onEndTalk: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val badgeColor = when {
+        liveTalkState.targetConnected && liveTalkState.targetMicActive -> Color(0xFF25D366)
+        liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
+        else -> Color(0xFFFFB74D)
+    }
+    val badgeLabel = when {
+        liveTalkState.targetConnected && liveTalkState.targetMicActive -> "2-Way Live"
+        liveTalkState.targetConnected || liveTalkState.remoteJoined -> "Connected"
+        else -> "Calling…"
+    }
+    var minimized by remember { mutableStateOf(false) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var initialized by remember { mutableStateOf(false) }
+    var overlaySize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+
+    LaunchedEffect(liveTalkState.callId) {
+        minimized = false
+    }
+
+    BoxWithConstraints(modifier = modifier) {
+        val maxW = with(density) { maxWidth.toPx() }
+        val maxH = with(density) { maxHeight.toPx() }
+        val padPx = with(density) { 12.dp.toPx() }
+        val maxOffsetX = (maxW - overlaySize.width - padPx).coerceAtLeast(padPx)
+        val maxOffsetY = (maxH - overlaySize.height - padPx).coerceAtLeast(padPx)
+
+        // Default position: centered-bottom when expanded, bottom-right when minimized.
+        LaunchedEffect(overlaySize, maxW, maxH) {
+            if (overlaySize.width > 0 && overlaySize.height > 0) {
+                if (!initialized) {
+                    offsetX = ((maxW - overlaySize.width) / 2f).coerceIn(padPx, maxOffsetX)
+                    offsetY = (maxH - overlaySize.height - with(density) { 36.dp.toPx() }).coerceIn(padPx, maxOffsetY)
+                    initialized = true
+                } else {
+                    offsetX = offsetX.coerceIn(padPx, maxOffsetX)
+                    offsetY = offsetY.coerceIn(padPx, maxOffsetY)
+                }
+            }
+        }
+
+        val dragModifier = Modifier.pointerInput(maxOffsetX, maxOffsetY, padPx) {
+            detectDragGestures { change, dragAmount ->
+                change.consume()
+                offsetX = (offsetX + dragAmount.x).coerceIn(padPx, maxOffsetX)
+                offsetY = (offsetY + dragAmount.y).coerceIn(padPx, maxOffsetY)
+            }
+        }
+
+        if (minimized) {
+            // Compact draggable floating pill so Admin can scroll/use dashboard freely
+            Row(
+                modifier = Modifier
+                    .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                    .onSizeChanged { overlaySize = it }
+                    .shadow(14.dp, RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xF50E191F))
+                    .border(1.dp, badgeColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                    .then(dragModifier)
+                    .clickable { minimized = false }
+                    .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MicVectorIcon(color = badgeColor, modifier = Modifier.size(15.dp))
+                }
+                Column(modifier = Modifier.widthIn(max = 152.dp).padding(end = 2.dp)) {
+                    Text(
+                        text = liveTalkState.peerName.ifBlank { "Live Talk" },
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (liveTalkState.selfMuted) "Muted · Tap to open" else "$badgeLabel · Drag",
+                        color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else badgeColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            (if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8)).copy(alpha = 0.2f),
+                        )
+                        .border(
+                            1.dp,
+                            (if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8)).copy(alpha = 0.5f),
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { onToggleMute() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
+                        color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFF6B6B).copy(alpha = 0.22f))
+                        .border(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.55f), CircleShape)
+                        .clickable { onEndTalk() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "End Talk",
+                        tint = Color(0xFFFF6B6B),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        } else {
+            // Draggable full floating glass card (no blocking dim backdrop)
+            Column(
+                modifier = Modifier
+                    .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                    .onSizeChanged { overlaySize = it }
+                    .width((maxWidth - 28.dp).coerceAtMost(332.dp))
+                    .shadow(18.dp, RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xF5101B21))
+                    .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                    .then(dragModifier)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Drag handle indicator
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.22f)),
+                )
+                // Header with Minimize button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MicVectorIcon(color = badgeColor, modifier = Modifier.size(18.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Live Talk · ${liveTalkState.peerName}",
+                            color = Color.White,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "$badgeLabel · Drag to move",
+                            color = badgeColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable { minimized = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // Crisp minimize dash glyph
+                        Box(
+                            modifier = Modifier
+                                .width(12.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(Color.White),
+                        )
+                    }
+                }
+
+                Text(
+                    text = liveTalkState.statusText.ifBlank { "Connecting live audio…" },
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center,
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Wa.DarkCard)
+                        .border(1.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = when {
+                                liveTalkState.remoteSpeaking -> "${liveTalkState.peerName} speaking…"
+                                liveTalkState.targetMicActive -> "${liveTalkState.peerName}'s mic ready"
+                                liveTalkState.targetConnected -> "${liveTalkState.peerName} listening"
+                                else -> "Ringing ${liveTalkState.peerName}'s phone…"
+                            },
+                            color = if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        MiniBadge(
+                            text = if (liveTalkState.selfMuted) "Muted" else "Mic Live",
+                            color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF25D366),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
+                        for (idx in 0 until 16) {
+                            val factor = ((idx % 4) + 1) * 0.25f
+                            val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height((18f * barFrac).dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(
+                                        if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
+                                    ),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            MiniActionButton(
+                                text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
+                                tint = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
+                                enabled = true,
+                                onClick = onToggleMute,
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            MiniActionButton(
+                                text = if (liveTalkState.speakerOn) "Speaker" else "Earpiece",
+                                tint = Wa.Green,
+                                enabled = true,
+                                onClick = onToggleSpeaker,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { minimized = true }) {
+                        Text(
+                            text = "Minimize",
+                            color = Wa.DarkMuted,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    TextButton(onClick = onEndTalk) {
+                        Text(
+                            text = "End Talk",
+                            color = Color(0xFFFF6B6B),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

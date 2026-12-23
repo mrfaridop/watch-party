@@ -28,6 +28,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
 import com.watchparty.app.AgoraTokenProvider
+import com.watchparty.app.AppSettingsStore
 import com.watchparty.app.MainActivity
 import com.watchparty.app.R
 import com.watchparty.app.ServerClock
@@ -672,6 +673,7 @@ object AdminLiveTalkManager {
                 val opts = ChannelMediaOptions().apply {
                     autoSubscribeAudio = true
                     publishMicrophoneTrack = true
+                    clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
                 }
                 engine.updateChannelMediaOptions(opts)
                 val docUid = activeCallDocTargetUid
@@ -1164,18 +1166,19 @@ object AdminLiveTalkManager {
                 mContext = appCtx
                 mAppId = bundle.appId
                 mAreaCode = RtcEngineConfig.AreaCode.AREA_CODE_IN
-                mAudioScenario = Constants.AUDIO_SCENARIO_DEFAULT
+                mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
                 mEventHandler = handler
             }
             val engine = RtcEngine.create(config) ?: return@withContext false
             created = engine
             agoraEngine = engine
 
-            // 1-to-1 voice talk: COMMUNICATION profile + DEFAULT scenario gives tighter hardware AEC
-            // and cleaner earpiece/speaker/Bluetooth SCO routing than GAME_STREAMING.
-            engine.setChannelProfile(Constants.CHANNEL_PROFILE_COMMUNICATION)
+            // Match VoiceCallManager exactly so Android/HyperOS and Bluetooth headsets
+            // keep clean, unbroken audio instead of narrowband COMMUNICATION gating.
+            engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
+            engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
             engine.setAudioProfile(qualityController.currentTier.agoraProfile)
-            engine.setAudioScenario(Constants.AUDIO_SCENARIO_DEFAULT)
+            engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
             try {
                 engine.setAINSMode(true, 1)
@@ -1187,7 +1190,6 @@ object AdminLiveTalkManager {
                 "{\"che.audio.enable.agc\":true}",
                 "{\"che.audio.opus.fec\":true}",
                 "{\"che.audio.opus.dtx\":true}",
-                "{\"che.audio.force_bluetooth_a2dp\":false}",
             )) {
                 try {
                     engine.setParameters(param)
@@ -1195,14 +1197,27 @@ object AdminLiveTalkManager {
                 }
             }
             engine.enableAudioVolumeIndication(250, 3, true)
+            val btConnected = hasBluetoothAudioOutputDevice(appCtx)
+            val btMicEnabled = AppSettingsStore.getBluetoothMicEnabled(appCtx)
+            try {
+                engine.setParameters(
+                    if (btConnected && !btMicEnabled) {
+                        "{\"che.audio.force_bluetooth_a2dp\":true}"
+                    } else {
+                        "{\"che.audio.force_bluetooth_a2dp\":false}"
+                    },
+                )
+            } catch (_: Throwable) {
+            }
             engine.setDefaultAudioRoutetoSpeakerphone(speakerDefault)
-            engine.adjustPlaybackSignalVolume(110)
+            engine.adjustPlaybackSignalVolume(150)
             engine.enableLocalAudio(publishMic)
             engine.muteLocalAudioStream(!publishMic)
 
             val mediaOpts = ChannelMediaOptions().apply {
                 autoSubscribeAudio = true
                 publishMicrophoneTrack = publishMic
+                clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
             }
             val rc = engine.joinChannel(bundle.token, bundle.channel, localUid, mediaOpts)
             if (rc != 0) {
@@ -1420,7 +1435,15 @@ object AdminLiveTalkManager {
                 if (connected) {
                     userManualSpeakerOverride = null
                     _state.value = _state.value.copy(speakerOn = false)
-                    engine.setParameters("{\"che.audio.force_bluetooth_a2dp\":false}")
+                    val btConnected = hasBluetoothAudioOutputDevice(appCtx)
+                    val btMicEnabled = AppSettingsStore.getBluetoothMicEnabled(appCtx)
+                    engine.setParameters(
+                        if (btConnected && !btMicEnabled) {
+                            "{\"che.audio.force_bluetooth_a2dp\":true}"
+                        } else {
+                            "{\"che.audio.force_bluetooth_a2dp\":false}"
+                        },
+                    )
                     engine.setEnableSpeakerphone(false)
                 } else {
                     val targetSpeaker = userManualSpeakerOverride ?: true
@@ -1430,6 +1453,19 @@ object AdminLiveTalkManager {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    private fun hasBluetoothAudioOutputDevice(appCtx: Context): Boolean = try {
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any { info ->
+            info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    (info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+        } == true
+    } catch (_: Throwable) {
+        false
     }
 
     private fun hasHeadsetConnected(appCtx: Context): Boolean = try {
