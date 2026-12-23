@@ -120,6 +120,42 @@ object CrossfadeMode {
     }
 }
 
+object DjMixStyle {
+    const val SMOOTH = 0
+    const val BASS_SWAP = 1
+    const val FILTER_SWEEP = 2
+    const val ECHO_CUT = 3
+    const val SLOWED_REVERB = 4
+
+    val ALL = listOf(BASS_SWAP, FILTER_SWEEP, ECHO_CUT, SLOWED_REVERB, SMOOTH)
+
+    fun coerce(value: Int): Int = value.coerceIn(SMOOTH, SLOWED_REVERB)
+
+    fun label(style: Int): String = when (coerce(style)) {
+        BASS_SWAP -> "Bass Swap"
+        FILTER_SWEEP -> "Filter Sweep"
+        ECHO_CUT -> "Echo Cut"
+        SLOWED_REVERB -> "Slowed+Reverb"
+        else -> "Smooth Fade"
+    }
+
+    fun shortLabel(style: Int): String = when (coerce(style)) {
+        BASS_SWAP -> "Bass Swap"
+        FILTER_SWEEP -> "Filter"
+        ECHO_CUT -> "Echo Cut"
+        SLOWED_REVERB -> "Reverb"
+        else -> "Smooth"
+    }
+
+    fun description(style: Int): String = when (coerce(style)) {
+        BASS_SWAP -> "Cuts outgoing bass before swapping in the new track's kick — zero drum clash."
+        FILTER_SWEEP -> "Sweeps the ending song thin with a high-pass filter while opening the next track cleanly."
+        ECHO_CUT -> "Adds a rhythmic echo tail on the ending song with a crisp DJ transition cut."
+        SLOWED_REVERB -> "Blends with warm low-end boost and soft ambient reverb tail."
+        else -> "Classic equal-power volume crossfade with flat EQ."
+    }
+}
+
 /**
  * Modern Jetpack DataStore-backed local preferences store.
  * Reads stay non-blocking via hot StateFlows (zero main-thread disk I/O),
@@ -138,6 +174,10 @@ object AppSettingsStore {
     private val KEY_BLUETOOTH_MIC_ENABLED = booleanPreferencesKey("voice_auto_bluetooth_mic_enabled")
     private val KEY_CROSSFADE_MODE = intPreferencesKey("crossfade_mode")
     private val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
+    private val KEY_DJ_MIX_STYLE = intPreferencesKey("dj_mix_style")
+    private val KEY_DJ_BEATMATCH_ENABLED = booleanPreferencesKey("dj_beatmatch_enabled")
+    private val KEY_DJ_SMART_SKIP_ENABLED = booleanPreferencesKey("dj_smart_skip_enabled")
+    private val KEY_DJ_BRAKE_ENABLED = booleanPreferencesKey("dj_brake_enabled")
     private val KEY_INSTALL_ID = stringPreferencesKey("device_install_id")
     private val KEY_LAST_CHECKIN_MS = longPreferencesKey("device_last_checkin_ms")
     private val KEY_LAST_CHECKIN_SIG = stringPreferencesKey("device_last_checkin_sig")
@@ -190,6 +230,18 @@ object AppSettingsStore {
 
     private val _crossfadeSeconds = MutableStateFlow(6)
     val crossfadeSecondsFlow: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
+
+    private val _djMixStyle = MutableStateFlow(DjMixStyle.BASS_SWAP)
+    val djMixStyleFlow: StateFlow<Int> = _djMixStyle.asStateFlow()
+
+    private val _djBeatmatchEnabled = MutableStateFlow(false)
+    val djBeatmatchEnabledFlow: StateFlow<Boolean> = _djBeatmatchEnabled.asStateFlow()
+
+    private val _djSmartSkipEnabled = MutableStateFlow(true)
+    val djSmartSkipEnabledFlow: StateFlow<Boolean> = _djSmartSkipEnabled.asStateFlow()
+
+    private val _djBrakeEnabled = MutableStateFlow(false)
+    val djBrakeEnabledFlow: StateFlow<Boolean> = _djBrakeEnabled.asStateFlow()
 
     private val _dismissedBroadcastId = MutableStateFlow("")
     val dismissedBroadcastIdFlow: StateFlow<String> = _dismissedBroadcastId.asStateFlow()
@@ -261,6 +313,12 @@ object AppSettingsStore {
                             _crossfadeSeconds.value = CrossfadeMode.clampSeconds(
                                 prefs[KEY_CROSSFADE_SECONDS] ?: 6,
                             )
+                            _djMixStyle.value = DjMixStyle.coerce(
+                                prefs[KEY_DJ_MIX_STYLE] ?: DjMixStyle.BASS_SWAP,
+                            )
+                            _djBeatmatchEnabled.value = prefs[KEY_DJ_BEATMATCH_ENABLED] ?: false
+                            _djSmartSkipEnabled.value = prefs[KEY_DJ_SMART_SKIP_ENABLED] ?: true
+                            _djBrakeEnabled.value = prefs[KEY_DJ_BRAKE_ENABLED] ?: false
                             _dismissedBroadcastId.value = prefs[KEY_DISMISSED_BROADCAST_ID].orEmpty()
                             _themeMode.value = ThemeMode.coerce(prefs[KEY_THEME_MODE] ?: ThemeMode.DARK)
                             _chatWallpaperId.value = (prefs[KEY_CHAT_WALLPAPER_ID] ?: 0).coerceIn(0, 5)
@@ -481,6 +539,83 @@ object AppSettingsStore {
             try {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_CROSSFADE_SECONDS] = clamped
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getDjMixStyle(context: Context): Int {
+        init(context)
+        return _djMixStyle.value
+    }
+
+    fun setDjMixStyle(context: Context, style: Int) {
+        init(context)
+        val clamped = DjMixStyle.coerce(style)
+        _djMixStyle.value = clamped
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_DJ_MIX_STYLE] = clamped
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getDjBeatmatchEnabled(context: Context): Boolean {
+        init(context)
+        return _djBeatmatchEnabled.value
+    }
+
+    fun setDjBeatmatchEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _djBeatmatchEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_DJ_BEATMATCH_ENABLED] = enabled
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getDjSmartSkipEnabled(context: Context): Boolean {
+        init(context)
+        return _djSmartSkipEnabled.value
+    }
+
+    fun setDjSmartSkipEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _djSmartSkipEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_DJ_SMART_SKIP_ENABLED] = enabled
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun getDjBrakeEnabled(context: Context): Boolean {
+        init(context)
+        return _djBrakeEnabled.value
+    }
+
+    fun setDjBrakeEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        _djBrakeEnabled.value = enabled
+        val app = appContext ?: context.applicationContext
+        scope.launch {
+            try {
+                app.watchPartyDataStore.edit { prefs ->
+                    prefs[KEY_DJ_BRAKE_ENABLED] = enabled
                 }
             } catch (_: Throwable) {
             }

@@ -1036,6 +1036,10 @@ fun RoomScreen(
             volumeNormalizationEnabled = controller.volumeNormalizationEnabled,
             crossfadeMode = controller.crossfadeMode,
             crossfadeSeconds = controller.crossfadeSeconds,
+            djMixStyle = controller.djMixStyle,
+            djBeatmatchEnabled = controller.djBeatmatchEnabled,
+            djSmartSkipEnabled = controller.djSmartSkipEnabled,
+            djBrakeEnabled = controller.djBrakeEnabled,
             remoteSpeaking = voiceManager.remoteSpeaking,
             remoteAudioLevel = voiceManager.remoteAudioLevel,
             remoteVoiceName = voiceManager.remoteVoiceName,
@@ -1055,6 +1059,10 @@ fun RoomScreen(
             onSelectCrossfadeMode = { controller.setCrossfadeModePref(it) },
             onChangeCrossfadeSeconds = { controller.setCrossfadeSecondsPref(it) },
             onChangeCrossfadeSecondsFinished = { controller.commitCrossfadeSettings() },
+            onSelectDjMixStyle = { controller.setDjMixStylePref(it) },
+            onToggleDjBeatmatch = { controller.setDjBeatmatchPref(it) },
+            onToggleDjSmartSkip = { controller.setDjSmartSkipPref(it) },
+            onToggleDjBrake = { controller.setDjBrakePref(it) },
             onToggleVoiceMute = { voiceManager.toggleMute() },
             onEnableOrRetryVoice = { ensureVoiceStarted() },
             onDismiss = { showAudioMixerSheet = false },
@@ -1756,6 +1764,7 @@ private fun NowPlayingActionStrip(
     onOpenQueue: () -> Unit,
     onOpenAddSong: () -> Unit,
 ) {
+    val djStyle by AppSettingsStore.djMixStyleFlow.collectAsState()
     val stripBorderColor by animateColorAsState(
         targetValue = if (crossfadeActive) palette.accent.copy(alpha = 0.72f) else palette.border,
         animationSpec = tween(320),
@@ -1810,7 +1819,7 @@ private fun NowPlayingActionStrip(
             Text(
                 text = when {
                     !hasVideo -> "Tap + Add for YouTube, Spotify, or Drive"
-                    crossfadeActive -> "Crossfading smoothly…"
+                    crossfadeActive -> "Mixing · ${DjMixStyle.label(djStyle)}"
                     isDriveTrack -> "Google Drive · Live Sync"
                     isSpotifyTrack -> "Spotify Sync · High Clarity"
                     else -> "YouTube Sync · Live"

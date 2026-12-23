@@ -107,7 +107,7 @@ class RoomClient(
     private val onReaction: (ReactionEvent) -> Unit = {},
     private val onChatCleared: (Long) -> Unit = {},
     private val onMusicVolume: (Float) -> Unit = {},
-    private val onCrossfade: (Int, Int) -> Unit = { _, _ -> },
+    private val onCrossfade: (Int, Int, Int) -> Unit = { _, _, _ -> },
     private val onControl: (ChatControlEvent, senderUid: String, senderClientId: String, mine: Boolean) -> Unit = { _, _, _, _ -> },
     private val onMessageAcked: (msgId: String, status: MessageStatus) -> Unit = { _, _ -> },
     private val isGroupRoom: Boolean = false,
@@ -225,7 +225,7 @@ class RoomClient(
     private var pendingPlayback: PendingPlayback? = null
     private var pendingQueue: List<String>? = null
     private var pendingVolume: Float? = null
-    private var pendingCrossfade: Pair<Int, Int>? = null
+    private var pendingCrossfade: Triple<Int, Int, Int>? = null
     private val pendingChats = ArrayDeque<PendingChat>()
     private val pendingVoiceNotes = ArrayDeque<PendingVoiceNote>()
 
@@ -332,7 +332,7 @@ class RoomClient(
         play?.let { updatePlayback(it.videoId, it.playing, it.position, it.action, it.queue) }
         queue?.let { sendQueue(it) }
         vol?.let { sendMusicVolume(it) }
-        cf?.let { (mode, sec) -> sendCrossfade(mode, sec) }
+        cf?.let { (mode, sec, style) -> sendCrossfade(mode, sec, style) }
         val uid = auth.currentUser?.uid
         if (!uid.isNullOrBlank()) {
             chats.forEach { deliverChat(it.msgId, it.text, it.ts, uid) }
@@ -370,6 +370,7 @@ class RoomClient(
             "volumeBy" to "",
             "crossfadeMode" to CrossfadeMode.AUTOMATIC,
             "crossfadeSeconds" to CrossfadeMode.DEFAULT_MANUAL_SECONDS,
+            "crossfadeStyle" to DjMixStyle.BASS_SWAP,
             "crossfadeSeq" to 0L,
             "crossfadeBy" to "",
             "createdAt" to FieldValue.serverTimestamp(),
@@ -456,9 +457,10 @@ class RoomClient(
         val volumeBy = snap.getString("volumeBy").orEmpty()
         bumpSeqAbove(volumeSeq)
 
-        val hasCrossfade = snap.contains("crossfadeMode") || snap.contains("crossfadeSeconds")
+        val hasCrossfade = snap.contains("crossfadeMode") || snap.contains("crossfadeSeconds") || snap.contains("crossfadeStyle")
         val remoteCfMode = CrossfadeMode.coerce((snap.getLong("crossfadeMode") ?: CrossfadeMode.AUTOMATIC.toLong()).toInt())
         val remoteCfSec = CrossfadeMode.clampSeconds((snap.getLong("crossfadeSeconds") ?: CrossfadeMode.DEFAULT_MANUAL_SECONDS.toLong()).toInt())
+        val remoteCfStyle = DjMixStyle.coerce((snap.getLong("crossfadeStyle") ?: DjMixStyle.BASS_SWAP.toLong()).toInt())
         val crossfadeSeq = snap.getLong("crossfadeSeq") ?: 0L
         val crossfadeBy = snap.getString("crossfadeBy").orEmpty()
         bumpSeqAbove(crossfadeSeq)
@@ -578,7 +580,7 @@ class RoomClient(
             postMain { onMusicVolume(remoteVol) }
         }
         if (shouldEmitCrossfade) {
-            postMain { onCrossfade(remoteCfMode, remoteCfSec) }
+            postMain { onCrossfade(remoteCfMode, remoteCfSec, remoteCfStyle) }
         }
         if (isInitial) {
             if (shouldEmitInitialVideo) {
@@ -1108,12 +1110,13 @@ class RoomClient(
         }
     }
 
-    fun sendCrossfade(mode: Int, seconds: Int) {
+    fun sendCrossfade(mode: Int, seconds: Int, style: Int = DjMixStyle.BASS_SWAP) {
         val clampedMode = CrossfadeMode.coerce(mode)
         val clampedSec = CrossfadeMode.clampSeconds(seconds)
+        val clampedStyle = DjMixStyle.coerce(style)
         if (!running) return
         if (!roomReady) {
-            synchronized(pendingLock) { pendingCrossfade = clampedMode to clampedSec }
+            synchronized(pendingLock) { pendingCrossfade = Triple(clampedMode, clampedSec, clampedStyle) }
             return
         }
         val seq = nextSeq()
@@ -1127,6 +1130,7 @@ class RoomClient(
                         mapOf(
                             "crossfadeMode" to clampedMode,
                             "crossfadeSeconds" to clampedSec,
+                            "crossfadeStyle" to clampedStyle,
                             "crossfadeSeq" to seq,
                             "crossfadeBy" to clientId,
                             "updatedAt" to FieldValue.serverTimestamp(),

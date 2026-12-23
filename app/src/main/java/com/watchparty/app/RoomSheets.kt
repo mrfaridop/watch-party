@@ -14,6 +14,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -145,6 +146,10 @@ internal fun AudioMixerBottomSheet(
     volumeNormalizationEnabled: Boolean,
     crossfadeMode: Int,
     crossfadeSeconds: Int,
+    djMixStyle: Int,
+    djBeatmatchEnabled: Boolean,
+    djSmartSkipEnabled: Boolean,
+    djBrakeEnabled: Boolean,
     remoteSpeaking: Boolean,
     remoteAudioLevel: Float,
     remoteVoiceName: String,
@@ -161,6 +166,10 @@ internal fun AudioMixerBottomSheet(
     onSelectCrossfadeMode: (Int) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
     onChangeCrossfadeSecondsFinished: () -> Unit,
+    onSelectDjMixStyle: (Int) -> Unit,
+    onToggleDjBeatmatch: (Boolean) -> Unit,
+    onToggleDjSmartSkip: (Boolean) -> Unit,
+    onToggleDjBrake: (Boolean) -> Unit,
     onToggleVoiceMute: () -> Unit,
     onEnableOrRetryVoice: () -> Unit,
     onDismiss: () -> Unit,
@@ -514,7 +523,11 @@ internal fun AudioMixerBottomSheet(
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = CrossfadeMode.badgeLabel(crossfadeMode, crossfadeSeconds),
+                            text = if (crossfadeMode != CrossfadeMode.OFF) {
+                                "${CrossfadeMode.badgeLabel(crossfadeMode, crossfadeSeconds)} · ${DjMixStyle.shortLabel(djMixStyle)}"
+                            } else {
+                                "Off"
+                            },
                             color = if (crossfadeMode != CrossfadeMode.OFF) accent else Wa.DarkMuted,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -597,6 +610,10 @@ internal fun AudioMixerBottomSheet(
             CrossfadeSettingsPanel(
                 crossfadeMode = crossfadeMode,
                 crossfadeSeconds = crossfadeSeconds,
+                djMixStyle = djMixStyle,
+                djBeatmatchEnabled = djBeatmatchEnabled,
+                djSmartSkipEnabled = djSmartSkipEnabled,
+                djBrakeEnabled = djBrakeEnabled,
                 accent = accent,
                 onSelectMode = { mode ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -604,6 +621,22 @@ internal fun AudioMixerBottomSheet(
                 },
                 onChangeSeconds = onChangeCrossfadeSeconds,
                 onChangeSecondsFinished = onChangeCrossfadeSecondsFinished,
+                onSelectDjMixStyle = { style ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectDjMixStyle(style)
+                },
+                onToggleDjBeatmatch = { enabled ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleDjBeatmatch(enabled)
+                },
+                onToggleDjSmartSkip = { enabled ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleDjSmartSkip(enabled)
+                },
+                onToggleDjBrake = { enabled ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleDjBrake(enabled)
+                },
                 onBack = { showingCrossfade = false },
             )
         }
@@ -614,10 +647,18 @@ internal fun AudioMixerBottomSheet(
 private fun CrossfadeSettingsPanel(
     crossfadeMode: Int,
     crossfadeSeconds: Int,
+    djMixStyle: Int,
+    djBeatmatchEnabled: Boolean,
+    djSmartSkipEnabled: Boolean,
+    djBrakeEnabled: Boolean,
     accent: Color,
     onSelectMode: (Int) -> Unit,
     onChangeSeconds: (Int) -> Unit,
     onChangeSecondsFinished: () -> Unit,
+    onSelectDjMixStyle: (Int) -> Unit,
+    onToggleDjBeatmatch: (Boolean) -> Unit,
+    onToggleDjSmartSkip: (Boolean) -> Unit,
+    onToggleDjBrake: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -833,6 +874,170 @@ private fun CrossfadeSettingsPanel(
             lineHeight = 17.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
+
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = "DJ Mix Style · Room-Synced",
+            color = Color.White,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DjMixStyle.ALL.forEach { style ->
+                val selected = DjMixStyle.coerce(djMixStyle) == style
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (selected) controlAccent.copy(alpha = 0.2f)
+                            else Color(0xFF171A1F),
+                        )
+                        .border(
+                            width = if (selected) 1.3.dp else 1.dp,
+                            color = if (selected) controlAccent else Color.White.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .clickable { onSelectDjMixStyle(style) }
+                        .padding(horizontal = 13.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = DjMixStyle.label(style),
+                        color = if (selected) Color.White else Color(0xFFB5BCC4),
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = DjMixStyle.description(djMixStyle),
+            color = Color(0xFF8E959E),
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+
+        Spacer(Modifier.height(16.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF171A1F))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleDjSmartSkip(!djSmartSkipEnabled) }
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Smart Intro / Outro Skip",
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Skips dead silence & starts on first energy hit",
+                        color = Color(0xFF8E959E),
+                        fontSize = 11.5.sp,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = djSmartSkipEnabled,
+                    onCheckedChange = onToggleDjSmartSkip,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = controlAccent,
+                    ),
+                )
+            }
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.07f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleDjBeatmatch(!djBeatmatchEnabled) }
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto BPM Beatmatch",
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Matches incoming song tempo (±7%) · optional CPU",
+                        color = Color(0xFF8E959E),
+                        fontSize = 11.5.sp,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = djBeatmatchEnabled,
+                    onCheckedChange = onToggleDjBeatmatch,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = controlAccent,
+                    ),
+                )
+            }
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.07f),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleDjBrake(!djBrakeEnabled) }
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tape-Stop Brake Effect",
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Turntable spin-down on Echo Cut transitions",
+                        color = Color(0xFF8E959E),
+                        fontSize = 11.5.sp,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = djBrakeEnabled,
+                    onCheckedChange = onToggleDjBrake,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = controlAccent,
+                    ),
+                )
+            }
+        }
     }
 }
 

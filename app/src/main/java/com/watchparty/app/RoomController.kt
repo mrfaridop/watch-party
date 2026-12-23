@@ -87,6 +87,10 @@ class RoomPlaybackController(
     var microSyncActive by mutableStateOf(false)
     var crossfadeMode by mutableIntStateOf(AppSettingsStore.getCrossfadeMode(appContext))
     var crossfadeSeconds by mutableIntStateOf(AppSettingsStore.getCrossfadeSeconds(appContext))
+    var djMixStyle by mutableIntStateOf(AppSettingsStore.getDjMixStyle(appContext))
+    var djBeatmatchEnabled by mutableStateOf(AppSettingsStore.getDjBeatmatchEnabled(appContext))
+    var djSmartSkipEnabled by mutableStateOf(AppSettingsStore.getDjSmartSkipEnabled(appContext))
+    var djBrakeEnabled by mutableStateOf(AppSettingsStore.getDjBrakeEnabled(appContext))
     var volumeNormalizationEnabled by mutableStateOf(AppSettingsStore.getVolumeNormalizationEnabled(appContext))
     var crossfadeActive by mutableStateOf(false)
     internal var crossfadeTriggeredForVideoId = ""
@@ -105,7 +109,7 @@ class RoomPlaybackController(
         val clamped = CrossfadeMode.coerce(mode)
         crossfadeMode = clamped
         AppSettingsStore.setCrossfadeMode(appContext, clamped)
-        vm.sendCrossfade(clamped, crossfadeSeconds)
+        vm.sendCrossfade(clamped, crossfadeSeconds, djMixStyle)
     }
 
     fun setCrossfadeSecondsPref(seconds: Int) {
@@ -113,17 +117,47 @@ class RoomPlaybackController(
         crossfadeSeconds = clamped
     }
 
+    fun setDjMixStylePref(style: Int) {
+        val clamped = DjMixStyle.coerce(style)
+        djMixStyle = clamped
+        AppSettingsStore.setDjMixStyle(appContext, clamped)
+        player.setDjMixStyle(clamped)
+        vm.sendCrossfade(crossfadeMode, crossfadeSeconds, clamped)
+    }
+
+    fun setDjBeatmatchPref(enabled: Boolean) {
+        djBeatmatchEnabled = enabled
+        AppSettingsStore.setDjBeatmatchEnabled(appContext, enabled)
+        player.setDjBeatmatchEnabled(enabled)
+    }
+
+    fun setDjSmartSkipPref(enabled: Boolean) {
+        djSmartSkipEnabled = enabled
+        AppSettingsStore.setDjSmartSkipEnabled(appContext, enabled)
+        player.setDjSmartSkipEnabled(enabled)
+    }
+
+    fun setDjBrakePref(enabled: Boolean) {
+        djBrakeEnabled = enabled
+        AppSettingsStore.setDjBrakeEnabled(appContext, enabled)
+        player.setDjBrakeEnabled(enabled)
+    }
+
     fun commitCrossfadeSettings() {
         val mode = CrossfadeMode.coerce(crossfadeMode)
         val sec = CrossfadeMode.clampSeconds(crossfadeSeconds)
+        val style = DjMixStyle.coerce(djMixStyle)
         AppSettingsStore.setCrossfadeMode(appContext, mode)
         AppSettingsStore.setCrossfadeSeconds(appContext, sec)
-        vm.sendCrossfade(mode, sec)
+        AppSettingsStore.setDjMixStyle(appContext, style)
+        player.setDjMixStyle(style)
+        vm.sendCrossfade(mode, sec, style)
     }
 
-    fun applySyncedCrossfade(mode: Int, seconds: Int) {
+    fun applySyncedCrossfade(mode: Int, seconds: Int, style: Int = djMixStyle) {
         val clampedMode = CrossfadeMode.coerce(mode)
         val clampedSec = CrossfadeMode.clampSeconds(seconds)
+        val clampedStyle = DjMixStyle.coerce(style)
         if (crossfadeMode != clampedMode) {
             crossfadeMode = clampedMode
             AppSettingsStore.setCrossfadeMode(appContext, clampedMode)
@@ -131,6 +165,11 @@ class RoomPlaybackController(
         if (crossfadeSeconds != clampedSec) {
             crossfadeSeconds = clampedSec
             AppSettingsStore.setCrossfadeSeconds(appContext, clampedSec)
+        }
+        if (djMixStyle != clampedStyle) {
+            djMixStyle = clampedStyle
+            AppSettingsStore.setDjMixStyle(appContext, clampedStyle)
+            player.setDjMixStyle(clampedStyle)
         }
     }
 
@@ -421,8 +460,8 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     }
 
     LaunchedEffect(syncedCrossfade) {
-        syncedCrossfade?.let { (mode, sec) ->
-            controller.applySyncedCrossfade(mode, sec)
+        syncedCrossfade?.let { (mode, sec, style) ->
+            controller.applySyncedCrossfade(mode, sec, style)
         }
     }
 
@@ -451,6 +490,34 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     LaunchedEffect(controller) {
         AppSettingsStore.crossfadeSecondsFlow.collect { sec ->
             controller.crossfadeSeconds = sec
+        }
+    }
+
+    LaunchedEffect(controller) {
+        AppSettingsStore.djMixStyleFlow.collect { style ->
+            controller.djMixStyle = style
+            player.setDjMixStyle(style)
+        }
+    }
+
+    LaunchedEffect(controller) {
+        AppSettingsStore.djBeatmatchEnabledFlow.collect { enabled ->
+            controller.djBeatmatchEnabled = enabled
+            player.setDjBeatmatchEnabled(enabled)
+        }
+    }
+
+    LaunchedEffect(controller) {
+        AppSettingsStore.djSmartSkipEnabledFlow.collect { enabled ->
+            controller.djSmartSkipEnabled = enabled
+            player.setDjSmartSkipEnabled(enabled)
+        }
+    }
+
+    LaunchedEffect(controller) {
+        AppSettingsStore.djBrakeEnabledFlow.collect { enabled ->
+            controller.djBrakeEnabled = enabled
+            player.setDjBrakeEnabled(enabled)
         }
     }
 
@@ -831,13 +898,22 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     val trackIsSpotify = currentVideoId in vm.spotifyVideoIds.value
                     val cfSec = controller.computeCrossfadeSeconds(trackIsSpotify, isManualSkip = false)
                     val remainingSec = dur - t
-                    if (cfSec >= 1.0 && remainingSec in 0.4..(cfSec + 0.35)) {
+                    val smartOutroReady = controller.djSmartSkipEnabled &&
+                        remainingSec in 0.4..(cfSec + 6.0) &&
+                        player.isCurrentTrackTrailingSilence()
+                    val triggerReady = cfSec >= 1.0 && (
+                        remainingSec in 0.4..(cfSec + 0.35) || smartOutroReady
+                        )
+                    if (triggerReady) {
                         controller.crossfadeTriggeredForVideoId = currentVideoId
                         val next = vm.playNextFromQueue()
                         if (next != null) {
                             controller.showReplay = false
                             controller.startLocalPlayback(next, crossfadeSec = cfSec)
-                            vm.addVideoSystemMessage(next, "Crossfading to next")
+                            vm.addVideoSystemMessage(
+                                next,
+                                "Mixing (${DjMixStyle.shortLabel(controller.djMixStyle)})",
+                            )
                             return@readState
                         }
                     }

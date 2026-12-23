@@ -230,6 +230,10 @@
           "type": "integer",
           "description": "Optional synced room manual crossfade duration in seconds (1..15)."
         },
+        "crossfadeStyle": {
+          "type": "integer",
+          "description": "Optional synced room DJ mix style preset (0 = Smooth Fade, 1 = Bass Swap, 2 = Filter Sweep, 3 = Echo Cut, 4 = Slowed+Reverb)."
+        },
         "crossfadeSeq": {
           "type": "integer",
           "description": "Optional monotonic sequence number for synced crossfade updates."

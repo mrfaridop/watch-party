@@ -28,7 +28,10 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -264,15 +267,25 @@ class ExoYoutubePlayer(context: Context) {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var loudnessEnhancerSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
-    // Dual-deck equal-power crossfade state
+    // Dual-deck equal-power crossfade & DJ DSP state
     private var outgoingPlayer: ExoPlayer? = null
     private var outgoingListener: Player.Listener? = null
+    private var outgoingDjProcessor: DjAudioProcessor? = null
     private var mainPlayerListener: Player.Listener? = null
+    private var mainDjProcessor: DjAudioProcessor? = null
     @Volatile private var crossfadeInGain = 1.0f
     @Volatile private var crossfadeOutGain = 0.0f
     @Volatile private var pendingCrossfadeSec = 0.0
+    @Volatile private var djMixStyle = AppSettingsStore.getDjMixStyle(appCtx)
+    @Volatile private var djBeatmatchEnabled = AppSettingsStore.getDjBeatmatchEnabled(appCtx)
+    @Volatile private var djSmartSkipEnabled = AppSettingsStore.getDjSmartSkipEnabled(appCtx)
+    @Volatile private var djBrakeEnabled = AppSettingsStore.getDjBrakeEnabled(appCtx)
+    @Volatile private var djTempSpeedMultiplier = 1.0f
+    @Volatile private var activeTransitionStyle = djMixStyle
+    @Volatile private var beatmatchStartMultiplier = 1.0f
     private var crossfadeRampJob: kotlinx.coroutines.Job? = null
     private var crossfadeTimeoutJob: kotlinx.coroutines.Job? = null
+    private var beatmatchGlideJob: kotlinx.coroutines.Job? = null
 
     // Pre-buffered standby deck (prepared ~20s before next song plays for 0ms crossfade start)
     private data class StandbyMediaInfo(
@@ -285,6 +298,7 @@ class ExoYoutubePlayer(context: Context) {
     private data class PromotedStandbyDeck(
         val videoId: String,
         val trackSelector: DefaultTrackSelector?,
+        val djProcessor: DjAudioProcessor,
         val player: ExoPlayer,
         val streams: YoutubeResolver.Streams,
         val sourceName: String,
@@ -300,6 +314,7 @@ class ExoYoutubePlayer(context: Context) {
     )
 
     private var standbyTrackSelector: DefaultTrackSelector? = null
+    private var standbyDjProcessor: DjAudioProcessor? = null
     private var standbyPlayer: ExoPlayer? = null
     private var standbyListener: Player.Listener? = null
     @Volatile private var standbyVideoId: String = ""
@@ -353,7 +368,14 @@ class ExoYoutubePlayer(context: Context) {
         null
     }
 
-    private fun createDeck(isStandby: Boolean = false): Pair<DefaultTrackSelector?, ExoPlayer?> {
+    private fun configureDjAnalysisFlags(proc: DjAudioProcessor?) {
+        if (proc == null) return
+        proc.smartSkipAnalysisEnabled = djSmartSkipEnabled
+        proc.bpmAnalysisEnabled = djBeatmatchEnabled
+    }
+
+    private fun createDeck(isStandby: Boolean = false): Triple<DefaultTrackSelector?, ExoPlayer?, DjAudioProcessor> {
+        val djProc = DjAudioProcessor().also { configureDjAnalysisFlags(it) }
         val ts = try {
             DefaultTrackSelector(appCtx).apply {
                 parameters = buildUponParameters()
@@ -368,6 +390,19 @@ class ExoYoutubePlayer(context: Context) {
             null
         }
         val exo = try {
+            val renderersFactory = object : DefaultRenderersFactory(appCtx) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean,
+                ): AudioSink {
+                    return DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf(djProc))
+                        .build()
+                }
+            }
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,
@@ -377,7 +412,7 @@ class ExoYoutubePlayer(context: Context) {
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
-            val builder = ExoPlayer.Builder(appCtx).setLoadControl(loadControl)
+            val builder = ExoPlayer.Builder(appCtx, renderersFactory).setLoadControl(loadControl)
             if (ts != null) builder.setTrackSelector(ts)
             builder.build().apply {
                 try {
@@ -407,7 +442,7 @@ class ExoYoutubePlayer(context: Context) {
         } catch (_: Throwable) {
             null
         }
-        return ts to exo
+        return Triple(ts, exo, djProc)
     }
 
     private var trackSelector: DefaultTrackSelector? = null
@@ -514,11 +549,64 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private fun applyEffectivePlaybackSpeed() {
-        val effective = (playbackSpeed * microSyncMultiplier).coerceIn(0.25f, 2.6f)
+        val effective = (playbackSpeed * microSyncMultiplier * djTempSpeedMultiplier).coerceIn(0.25f, 2.6f)
         try {
-            // Keep pitch strictly at 1.0f so micro-speed drift catch-up (0.92x..1.08x) sounds completely transparent.
+            // Keep pitch strictly at 1.0f so micro-speed drift catch-up & BPM beatmatch sound completely transparent.
             player?.playbackParameters = PlaybackParameters(effective, 1.0f)
         } catch (_: Throwable) {
+        }
+    }
+
+    fun setDjMixStyle(style: Int) {
+        djMixStyle = DjMixStyle.coerce(style)
+    }
+
+    fun setDjBeatmatchEnabled(enabled: Boolean) {
+        djBeatmatchEnabled = enabled
+        configureDjAnalysisFlags(mainDjProcessor)
+        configureDjAnalysisFlags(outgoingDjProcessor)
+        configureDjAnalysisFlags(standbyDjProcessor)
+    }
+
+    fun setDjSmartSkipEnabled(enabled: Boolean) {
+        djSmartSkipEnabled = enabled
+        configureDjAnalysisFlags(mainDjProcessor)
+        configureDjAnalysisFlags(outgoingDjProcessor)
+        configureDjAnalysisFlags(standbyDjProcessor)
+    }
+
+    fun setDjBrakeEnabled(enabled: Boolean) {
+        djBrakeEnabled = enabled
+    }
+
+    fun isCurrentTrackTrailingSilence(): Boolean =
+        djSmartSkipEnabled && (mainDjProcessor?.trailingSilence == true)
+
+    private fun computeBeatmatchMultiplier(outBpm: Float, inBpm: Float): Float {
+        if (!djBeatmatchEnabled || outBpm < 60f || inBpm < 60f) return 1.0f
+        val candidates = floatArrayOf(outBpm / inBpm, (outBpm * 2f) / inBpm, outBpm / (inBpm * 2f))
+        val best = candidates.minByOrNull { kotlin.math.abs(it - 1.0f) } ?: 1.0f
+        return if (best in 0.85f..1.18f) best.coerceIn(0.93f, 1.07f) else 1.0f
+    }
+
+    private fun startBeatmatchGlideBack() {
+        beatmatchGlideJob?.cancel()
+        val start = djTempSpeedMultiplier
+        if (kotlin.math.abs(start - 1.0f) < 0.005f) {
+            djTempSpeedMultiplier = 1.0f
+            applyEffectivePlaybackSpeed()
+            return
+        }
+        beatmatchGlideJob = scope.launch(Dispatchers.Main) {
+            val steps = 16
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps.toFloat()
+                djTempSpeedMultiplier = start + (1.0f - start) * frac
+                applyEffectivePlaybackSpeed()
+                delay(180L)
+            }
+            djTempSpeedMultiplier = 1.0f
+            applyEffectivePlaybackSpeed()
         }
     }
 
@@ -660,9 +748,10 @@ class ExoYoutubePlayer(context: Context) {
                 }
             }
         }
-        val (initialTs, initialExo) = createDeck()
+        val (initialTs, initialExo, initialDj) = createDeck()
         trackSelector = initialTs
         player = initialExo
+        mainDjProcessor = initialDj
         if (initialExo != null) {
             playerView?.player = initialExo
             attachMainPlayerListener(initialExo)
@@ -901,8 +990,11 @@ class ExoYoutubePlayer(context: Context) {
     private fun releaseOutgoingPlayer() {
         val old = outgoingPlayer
         val oldListener = outgoingListener
+        val oldDj = outgoingDjProcessor
         outgoingPlayer = null
         outgoingListener = null
+        outgoingDjProcessor = null
+        oldDj?.resetFx()
         crossfadeOutGain = 0.0f
         if (pendingSurfaceSwap || (old != null && playerView?.player === old)) {
             swapSurfaceToMainPlayer()
@@ -929,11 +1021,16 @@ class ExoYoutubePlayer(context: Context) {
         crossfadeRampJob = null
         crossfadeTimeoutJob?.cancel()
         crossfadeTimeoutJob = null
+        beatmatchGlideJob?.cancel()
+        beatmatchGlideJob = null
         pendingCrossfadeSec = 0.0
         val wasActive = outgoingPlayer != null || crossfadeInGain < 0.99f || crossfadeActiveNotified
         releaseOutgoingPlayer()
+        mainDjProcessor?.resetFx()
         if (snapToFull) {
             crossfadeInGain = 1.0f
+            djTempSpeedMultiplier = 1.0f
+            applyEffectivePlaybackSpeed()
             applyVolume()
         }
         if (wasActive) {
@@ -945,13 +1042,20 @@ class ExoYoutubePlayer(context: Context) {
         crossfadeRampJob?.cancel()
         crossfadeTimeoutJob?.cancel()
         crossfadeTimeoutJob = null
+        beatmatchGlideJob?.cancel()
+        beatmatchGlideJob = null
         swapSurfaceToMainPlayer()
         val out = outgoingPlayer ?: run {
             crossfadeInGain = 1.0f
+            mainDjProcessor?.resetFx()
             applyVolume()
             setCrossfadeActive(false)
             return
         }
+        val outDj = outgoingDjProcessor
+        val inDj = mainDjProcessor
+        val style = DjMixStyle.coerce(activeTransitionStyle)
+        val useBrake = style == DjMixStyle.ECHO_CUT && djBrakeEnabled
         val outRemainingMs = if (out.duration > 0L) {
             (out.duration - out.currentPosition).coerceAtLeast(800L)
         } else {
@@ -961,25 +1065,149 @@ class ExoYoutubePlayer(context: Context) {
             (requestedSec * 1000.0).toLong().coerceIn(1_000L, 15_000L),
             outRemainingMs.coerceAtLeast(1_000L),
         )
+        // Compute optional rough BPM beatmatch multiplier once before ramping
+        val targetBeatRatio = computeBeatmatchMultiplier(
+            outBpm = outDj?.estimatedBpm ?: 0f,
+            inBpm = inDj?.estimatedBpm ?: 0f,
+        )
+        beatmatchStartMultiplier = targetBeatRatio
+        if (kotlin.math.abs(targetBeatRatio - 1.0f) >= 0.005f) {
+            djTempSpeedMultiplier = targetBeatRatio
+            applyEffectivePlaybackSpeed()
+        }
+
         crossfadeRampJob = scope.launch(Dispatchers.Main) {
             val startAt = android.os.SystemClock.elapsedRealtime()
             try {
                 while (true) {
                     val elapsed = (android.os.SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
                     val p = (elapsed.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
-                    // Equal-power cosine/sine curve avoids loudness dips during overlap
+                    val pf = p.toFloat()
+                    // Base equal-power cosine/sine curve avoids loudness dips during overlap
                     val angle = p * (kotlin.math.PI / 2.0)
-                    crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
-                    crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+
+                    when (style) {
+                        DjMixStyle.BASS_SWAP -> {
+                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                            // Swap kick/bass right across midpoint (0.35..0.65) so drums never clash
+                            val outBass = when {
+                                pf < 0.25f -> -4f * (pf / 0.25f)
+                                pf < 0.55f -> -4f - 20f * ((pf - 0.25f) / 0.30f)
+                                else -> -24f
+                            }
+                            val inBass = when {
+                                pf < 0.42f -> -20f
+                                pf < 0.72f -> -20f * (1f - (pf - 0.42f) / 0.30f)
+                                else -> 0f
+                            }
+                            outDj?.lowGainDb = outBass
+                            outDj?.midGainDb = -3f * pf
+                            outDj?.highGainDb = 0f
+                            outDj?.highPassCutoffHz = 0f
+                            outDj?.lowPassCutoffHz = 0f
+                            outDj?.echoMix = 0f
+                            outDj?.reverbMix = 0f
+
+                            inDj?.lowGainDb = inBass
+                            inDj?.midGainDb = 0f
+                            inDj?.highGainDb = 0f
+                            inDj?.highPassCutoffHz = 0f
+                            inDj?.lowPassCutoffHz = 0f
+                            inDj?.echoMix = 0f
+                            inDj?.reverbMix = 0f
+                        }
+
+                        DjMixStyle.FILTER_SWEEP -> {
+                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                            // Outgoing sweeps thin via logarithmic high-pass (40 Hz -> 2600 Hz)
+                            val hpHz = (40.0 * (65.0).pow(p)).toFloat().coerceIn(40f, 2_600f)
+                            outDj?.highPassCutoffHz = hpHz
+                            outDj?.lowPassCutoffHz = 0f
+                            outDj?.lowGainDb = -10f * pf
+                            outDj?.echoMix = 0.14f * pf
+                            outDj?.echoFeedback = 0.35f
+                            outDj?.reverbMix = 0f
+                            // Incoming opens cleanly from warm underwater low-pass (750 Hz -> 19 kHz)
+                            val lpHz = (750.0 * (25.5).pow(p)).toFloat().coerceIn(750f, 19_200f)
+                            inDj?.lowPassCutoffHz = if (pf >= 0.96f) 0f else lpHz
+                            inDj?.highPassCutoffHz = 0f
+                            inDj?.lowGainDb = -6f * (1f - pf)
+                            inDj?.echoMix = 0f
+                            inDj?.reverbMix = 0f
+                        }
+
+                        DjMixStyle.ECHO_CUT -> {
+                            // Build rhythmic echo tail on outgoing track then drop dry sharply
+                            val inGain = if (pf < 0.22f) (pf / 0.22f) * 0.65f else (0.65f + 0.35f * ((pf - 0.22f) / 0.78f))
+                            val outGain = if (pf < 0.58f) 1.0f - 0.15f * (pf / 0.58f) else (0.85f * (1f - (pf - 0.58f) / 0.42f))
+                            crossfadeInGain = inGain.coerceIn(0f, 1f)
+                            crossfadeOutGain = outGain.coerceIn(0f, 1f)
+                            outDj?.echoTimeMs = 360f
+                            outDj?.echoFeedback = 0.50f
+                            outDj?.echoMix = (0.58f * (pf / 0.55f).coerceIn(0f, 1f)) * (1f - 0.35f * ((pf - 0.70f).coerceAtLeast(0f) / 0.30f))
+                            outDj?.highPassCutoffHz = 120f + 950f * pf
+                            outDj?.lowGainDb = -14f * pf
+                            outDj?.reverbMix = 0f
+
+                            inDj?.resetFx()
+
+                            if (useBrake && pf >= 0.62f) {
+                                val bp = ((pf - 0.62f) / 0.38f).coerceIn(0f, 1f)
+                                val brakeSpeed = (1.0f - 0.88f * bp).coerceIn(0.12f, 1.0f)
+                                val brakePitch = (1.0f - 0.52f * bp).coerceIn(0.45f, 1.0f)
+                                try {
+                                    out.playbackParameters = PlaybackParameters(brakeSpeed, brakePitch)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+
+                        DjMixStyle.SLOWED_REVERB -> {
+                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                            val revEnv = kotlin.math.sin(p * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
+                            outDj?.reverbMix = 0.46f * revEnv
+                            outDj?.lowPassCutoffHz = (16_000.0 * (0.20).pow(p)).toFloat().coerceIn(2_400f, 16_000f)
+                            outDj?.highPassCutoffHz = 0f
+                            outDj?.lowGainDb = 2.0f * (1f - pf)
+
+                            inDj?.reverbMix = 0.42f * revEnv
+                            inDj?.lowGainDb = 2.4f * revEnv
+                            inDj?.highGainDb = -1.5f * revEnv
+                            inDj?.highPassCutoffHz = 0f
+                            inDj?.lowPassCutoffHz = 0f
+                        }
+
+                        else -> { // SMOOTH
+                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                            outDj?.resetFx()
+                            inDj?.resetFx()
+                        }
+                    }
+
+                    // Gently relax BPM beatmatch multiplier in the second half so track returns seamlessly
+                    if (kotlin.math.abs(beatmatchStartMultiplier - 1.0f) >= 0.005f && pf > 0.5f) {
+                        val glide = ((pf - 0.5f) / 0.5f).coerceIn(0f, 1f)
+                        djTempSpeedMultiplier = beatmatchStartMultiplier + (1.0f - beatmatchStartMultiplier) * glide * 0.65f
+                        applyEffectivePlaybackSpeed()
+                    }
+
                     applyVolume()
                     if (p >= 1.0) break
                     delay(33L)
                 }
             } finally {
                 crossfadeInGain = 1.0f
+                inDj?.resetFx()
                 releaseOutgoingPlayer()
                 applyVolume()
                 setCrossfadeActive(false)
+                if (kotlin.math.abs(djTempSpeedMultiplier - 1.0f) >= 0.005f) {
+                    startBeatmatchGlideBack()
+                }
             }
         }
     }
@@ -1253,14 +1481,17 @@ class ExoYoutubePlayer(context: Context) {
         val promoted = detachStandbyForPromotion(videoId)
         val newTs: DefaultTrackSelector?
         val newExo: ExoPlayer?
+        val newDj: DjAudioProcessor
         if (promoted != null) {
             newTs = promoted.trackSelector
             newExo = promoted.player
+            newDj = promoted.djProcessor
         } else {
             clearStandbyDeck()
             val created = createDeck(isStandby = false)
             newTs = created.first
             newExo = created.second
+            newDj = created.third
         }
         if (newExo == null) {
             load(videoId)
@@ -1285,6 +1516,8 @@ class ExoYoutubePlayer(context: Context) {
         }
 
         outgoingPlayer = currentExo
+        outgoingDjProcessor = mainDjProcessor
+        activeTransitionStyle = djMixStyle
         val finishEarlyOutgoing: () -> Unit = {
             crossfadeTimeoutJob?.cancel()
             crossfadeTimeoutJob = null
@@ -1338,6 +1571,7 @@ class ExoYoutubePlayer(context: Context) {
 
         trackSelector = newTs
         player = newExo
+        mainDjProcessor = newDj
         attachMainPlayerListener(newExo)
         applyVolume()
         onActiveExoPlayerChanged?.invoke(newExo)
@@ -1407,7 +1641,7 @@ class ExoYoutubePlayer(context: Context) {
 
                 withContext(Dispatchers.Main) {
                     if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@withContext
-                    val (sTs, sExo) = createDeck(isStandby = true)
+                    val (sTs, sExo, sDj) = createDeck(isStandby = true)
                     if (sExo == null) return@withContext
                     try {
                         val heightsDesc = streams.qualities.map { it.height }
@@ -1490,6 +1724,7 @@ class ExoYoutubePlayer(context: Context) {
                         }
 
                         standbyTrackSelector = sTs
+                        standbyDjProcessor = sDj
                         standbyPlayer = sExo
                         standbyListener = listener
                         standbyStreams = streams
@@ -1534,6 +1769,7 @@ class ExoYoutubePlayer(context: Context) {
         val oldListener = standbyListener
         standbyPlayer = null
         standbyTrackSelector = null
+        standbyDjProcessor = null
         standbyListener = null
         standbyVideoId = ""
         standbyStreams = null
@@ -1575,6 +1811,7 @@ class ExoYoutubePlayer(context: Context) {
         val promoted = PromotedStandbyDeck(
             videoId = videoId,
             trackSelector = standbyTrackSelector,
+            djProcessor = standbyDjProcessor ?: DjAudioProcessor().also { configureDjAnalysisFlags(it) },
             player = sExo,
             streams = sStreams,
             sourceName = standbySourceName,
@@ -1594,6 +1831,7 @@ class ExoYoutubePlayer(context: Context) {
         standbyJob = null
         standbyPlayer = null
         standbyTrackSelector = null
+        standbyDjProcessor = null
         standbyListener = null
         standbyVideoId = ""
         standbyStreams = null
@@ -1661,6 +1899,8 @@ class ExoYoutubePlayer(context: Context) {
 
         releaseLoudnessEnhancer()
         trackSelector = promoted.trackSelector
+        mainDjProcessor = promoted.djProcessor
+        configureDjAnalysisFlags(mainDjProcessor)
         player = sExo
         attachMainPlayerListener(sExo)
         applyTrackLoudnessNormalization(promoted.streams.loudnessDb)
@@ -1669,7 +1909,16 @@ class ExoYoutubePlayer(context: Context) {
 
         if (autoStartPlay) {
             try {
-                if (sExo.currentPosition > 500L) sExo.seekTo(0L)
+                val cueMs = if (djSmartSkipEnabled && promoted.djProcessor.detectedIntroCueMs in 800L..12_000L) {
+                    promoted.djProcessor.detectedIntroCueMs
+                } else {
+                    0L
+                }
+                if (cueMs > 0L) {
+                    sExo.seekTo(cueMs)
+                } else if (sExo.currentPosition > 500L) {
+                    sExo.seekTo(0L)
+                }
             } catch (_: Throwable) {
             }
             sExo.playWhenReady = true

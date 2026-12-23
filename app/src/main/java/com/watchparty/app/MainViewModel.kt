@@ -124,9 +124,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _musicVolume = MutableStateFlow(1.0f)
     val musicVolume: StateFlow<Float> = _musicVolume.asStateFlow()
 
-    /** Synced room crossfade settings (mode to seconds) shared between both devices. */
-    private val _roomCrossfade = MutableStateFlow<Pair<Int, Int>?>(null)
-    val roomCrossfade: StateFlow<Pair<Int, Int>?> = _roomCrossfade.asStateFlow()
+    /** Synced room crossfade settings (mode, seconds, djMixStyle) shared between both devices. */
+    private val _roomCrossfade = MutableStateFlow<Triple<Int, Int, Int>?>(null)
+    val roomCrossfade: StateFlow<Triple<Int, Int, Int>?> = _roomCrossfade.asStateFlow()
 
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -636,8 +636,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             },
             onMusicVolume = { vol -> _musicVolume.value = vol.coerceIn(0f, 1f) },
-            onCrossfade = { mode, sec ->
-                _roomCrossfade.value = CrossfadeMode.coerce(mode) to CrossfadeMode.clampSeconds(sec)
+            onCrossfade = { mode, sec, style ->
+                _roomCrossfade.value = Triple(
+                    CrossfadeMode.coerce(mode),
+                    CrossfadeMode.clampSeconds(sec),
+                    DjMixStyle.coerce(style),
+                )
             },
             onControl = { event, senderUid, _, mine ->
                 handleControlEvent(cleanCode, event, senderUid, mine)
@@ -2180,11 +2184,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendMusicVolume(clamped)
     }
 
-    fun sendCrossfade(mode: Int, seconds: Int) {
+    fun sendCrossfade(mode: Int, seconds: Int, style: Int = AppSettingsStore.getDjMixStyle(getApplication())) {
         val clampedMode = CrossfadeMode.coerce(mode)
         val clampedSec = CrossfadeMode.clampSeconds(seconds)
-        _roomCrossfade.value = clampedMode to clampedSec
-        client?.sendCrossfade(clampedMode, clampedSec)
+        val clampedStyle = DjMixStyle.coerce(style)
+        _roomCrossfade.value = Triple(clampedMode, clampedSec, clampedStyle)
+        client?.sendCrossfade(clampedMode, clampedSec, clampedStyle)
     }
 
     fun refresh() {
