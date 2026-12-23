@@ -14,6 +14,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +65,8 @@ import com.watchparty.app.feature.drive.DriveTriangleLogo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +78,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -81,10 +88,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -1101,6 +1110,7 @@ internal fun QueueBottomSheet(
     relatedVideos: List<YoutubeResolver.RelatedVideo> = emptyList(),
     onPlayFromQueue: (String) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
+    onReorderQueue: (List<String>) -> Unit = {},
     onClearQueue: () -> Unit,
     onPlayRecommended: (YoutubeResolver.RelatedVideo) -> Unit = {},
     onQueueRecommended: (YoutubeResolver.RelatedVideo) -> Unit = {},
@@ -1247,19 +1257,107 @@ internal fun QueueBottomSheet(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(4.dp))
+
+            val listState = rememberLazyListState()
+            val haptic = LocalHapticFeedback.current
+            val density = LocalDensity.current
+            val localQueue = remember { mutableStateListOf<String>() }
+            var draggingVid by remember { mutableStateOf<String?>(null) }
+            var dragDeltaY by remember { mutableFloatStateOf(0f) }
+            var didReorderInDrag by remember { mutableStateOf(false) }
+
+            // Keep local visual queue synced with Firestore queue whenever no drag is active
+            LaunchedEffect(videoQueue, draggingVid) {
+                if (draggingVid == null) {
+                    if (localQueue.toList() != videoQueue) {
+                        localQueue.clear()
+                        localQueue.addAll(videoQueue)
+                    }
+                }
+            }
+
+            fun trySwapDraggedItem(activeVid: String) {
+                val visibleQueueItems = listState.layoutInfo.visibleItemsInfo.filter {
+                    (it.key as? String)?.startsWith("q_") == true
+                }
+                val draggedInfo = visibleQueueItems.firstOrNull { it.key == "q_$activeVid" } ?: return
+                val currentIdx = localQueue.indexOf(activeVid)
+                if (currentIdx < 0) return
+                val draggedCenter = draggedInfo.offset + draggedInfo.size / 2f + dragDeltaY
+                val targetInfo = visibleQueueItems.firstOrNull { other ->
+                    other.key != draggedInfo.key &&
+                        draggedCenter in other.offset.toFloat()..(other.offset + other.size).toFloat()
+                } ?: return
+                val targetVid = (targetInfo.key as? String)?.removePrefix("q_") ?: return
+                val targetIdx = localQueue.indexOf(targetVid)
+                if (targetIdx < 0 || targetIdx == currentIdx) return
+
+                val firstIdx = listState.firstVisibleItemIndex
+                val firstOffset = listState.firstVisibleItemScrollOffset
+                val itemStep = (targetInfo.offset - draggedInfo.offset).toFloat()
+                val moved = localQueue.removeAt(currentIdx)
+                localQueue.add(targetIdx, moved)
+                dragDeltaY -= itemStep
+                didReorderInDrag = true
+                if (currentIdx == 0 || targetIdx == 0) {
+                    listState.requestScrollToItem(firstIdx, firstOffset)
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+
+            // Smooth auto-scroll while dragging near the top or bottom edge of the queue list
+            LaunchedEffect(draggingVid) {
+                val activeVid = draggingVid ?: return@LaunchedEffect
+                val edgeThresholdPx = with(density) { 52.dp.toPx() }
+                while (draggingVid == activeVid) {
+                    val info = listState.layoutInfo
+                    val draggedInfo = info.visibleItemsInfo.firstOrNull { it.key == "q_$activeVid" }
+                    if (draggedInfo != null) {
+                        val visualTop = draggedInfo.offset + dragDeltaY
+                        val visualBottom = visualTop + draggedInfo.size
+                        val scrollStep = when {
+                            visualTop < info.viewportStartOffset + edgeThresholdPx -> {
+                                val ratio = ((info.viewportStartOffset + edgeThresholdPx - visualTop) / edgeThresholdPx)
+                                    .coerceIn(0f, 1.35f)
+                                -14f * ratio
+                            }
+                            visualBottom > info.viewportEndOffset - edgeThresholdPx -> {
+                                val ratio = ((visualBottom - (info.viewportEndOffset - edgeThresholdPx)) / edgeThresholdPx)
+                                    .coerceIn(0f, 1.35f)
+                                14f * ratio
+                            }
+                            else -> 0f
+                        }
+                        if (abs(scrollStep) > 0.5f) {
+                            val consumed = listState.scrollBy(scrollStep)
+                            if (abs(consumed) > 0.25f) {
+                                dragDeltaY += consumed
+                                trySwapDraggedItem(activeVid)
+                            }
+                        }
+                    }
+                    delay(16L)
+                }
+            }
 
             val recommendedToShow = remember(relatedVideos, videoQueue, currentVideoId) {
                 relatedVideos.filter { it.videoId != currentVideoId && it.videoId !in videoQueue }
             }
 
             LazyColumn(
+                state = listState,
+                userScrollEnabled = draggingVid == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (videoQueue.isEmpty()) {
+                // Invisible anchor so swapping index 0 doesn't confuse LazyColumn scroll pinning
+                item(key = "queue_top_anchor") {
+                    Spacer(Modifier.height(0.dp))
+                }
+                if (localQueue.isEmpty()) {
                     item(key = "empty_queue_card") {
                         Column(
                             modifier = Modifier
@@ -1286,37 +1384,129 @@ internal fun QueueBottomSheet(
                     }
                 } else {
                     itemsIndexed(
-                        items = videoQueue,
+                        items = localQueue,
                         key = { _, vid -> "q_$vid" },
                     ) { index, vid ->
+                        val isDragging = draggingVid == vid
                         val title = videoTitles[vid]?.takeIf { it.isNotBlank() }
                             ?: GoogleDriveManager.getCachedTitle(vid)
                             ?: vid
                         val fromSp = vid in spotifyVideoIds
                         val fromDrive = GoogleDriveManager.isDriveVideoKey(vid)
+                        val rowScale by animateFloatAsState(
+                            targetValue = if (isDragging) 1.025f else 1f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            label = "queueDragScale",
+                        )
+                        val rowModifier = if (isDragging) {
+                            Modifier
+                                .zIndex(10f)
+                                .graphicsLayer {
+                                    translationY = dragDeltaY
+                                    scaleX = rowScale
+                                    scaleY = rowScale
+                                    shadowElevation = 14f
+                                    shape = RoundedCornerShape(16.dp)
+                                    clip = false
+                                }
+                        } else {
+                            Modifier
+                                .zIndex(0f)
+                                .animateItem(
+                                    placementSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                )
+                        }
                         SwipeToRemoveQueueRow(
                             key = vid,
+                            enabled = draggingVid == null,
                             onRemove = { onRemoveFromQueue(vid) },
-                            modifier = Modifier.animateItem(
-                                placementSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                            ),
+                            modifier = rowModifier,
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF151F27))
-                                    .border(1.dp, Wa.DarkLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-                                    .clickable {
+                                    .background(if (isDragging) Color(0xFF1D2A34) else Color(0xFF151F27))
+                                    .border(
+                                        width = if (isDragging) 1.3.dp else 1.dp,
+                                        color = if (isDragging) accent.copy(alpha = 0.78f) else Wa.DarkLine.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(16.dp),
+                                    )
+                                    .clickable(enabled = draggingVid == null) {
                                         onPlayFromQueue(vid)
                                         onDismiss()
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                // YouTube-style two-bar "=" drag handle for reordering
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 34.dp, height = 44.dp)
+                                        .pointerInput(vid) {
+                                            detectVerticalDragGestures(
+                                                onDragStart = {
+                                                    draggingVid = vid
+                                                    dragDeltaY = 0f
+                                                    didReorderInDrag = false
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onVerticalDrag = { change, dragAmount ->
+                                                    if (draggingVid != vid) return@detectVerticalDragGestures
+                                                    change.consume()
+                                                    dragDeltaY += dragAmount
+                                                    trySwapDraggedItem(vid)
+                                                },
+                                                onDragEnd = {
+                                                    if (draggingVid == vid) {
+                                                        val shouldCommit = didReorderInDrag
+                                                        val finalOrder = localQueue.toList()
+                                                        if (shouldCommit) {
+                                                            onReorderQueue(finalOrder)
+                                                        }
+                                                        draggingVid = null
+                                                        dragDeltaY = 0f
+                                                        didReorderInDrag = false
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    if (draggingVid == vid) {
+                                                        val shouldCommit = didReorderInDrag
+                                                        val finalOrder = localQueue.toList()
+                                                        if (shouldCommit) {
+                                                            onReorderQueue(finalOrder)
+                                                        }
+                                                        draggingVid = null
+                                                        dragDeltaY = 0f
+                                                        didReorderInDrag = false
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val handleTint = if (isDragging) accent else Wa.DarkMuted.copy(alpha = 0.78f)
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 15.dp, height = 2.dp)
+                                                .clip(CircleShape)
+                                                .background(handleTint),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 15.dp, height = 2.dp)
+                                                .clip(CircleShape)
+                                                .background(handleTint),
+                                        )
+                                    }
+                                }
                                 val badgeColor = when {
                                     fromDrive -> Color(0xFF4285F4)
                                     fromSp -> Color(0xFF1DB954)
@@ -1324,20 +1514,20 @@ internal fun QueueBottomSheet(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(9.dp))
                                         .background(badgeColor.copy(alpha = 0.16f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "${index + 1}",
                                         color = badgeColor,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         style = TextStyle(fontFeatureSettings = "tnum"),
                                     )
                                 }
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = title,
@@ -1349,19 +1539,21 @@ internal fun QueueBottomSheet(
                                     )
                                     Text(
                                         text = when {
-                                            fromDrive -> "Google Drive · Tap to play · Swipe left"
-                                            fromSp -> "Spotify · Tap to play · Swipe left"
-                                            else -> "YouTube · Tap to play · Swipe left"
+                                            fromDrive -> "Google Drive · Drag = to reorder"
+                                            fromSp -> "Spotify · Drag = to reorder"
+                                            else -> "YouTube · Drag = to reorder"
                                         },
                                         color = Wa.DarkMuted,
                                         fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(38.dp)
                                         .clip(CircleShape)
-                                        .clickable { onRemoveFromQueue(vid) },
+                                        .clickable(enabled = draggingVid == null) { onRemoveFromQueue(vid) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(

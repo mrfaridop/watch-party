@@ -1088,6 +1088,7 @@ fun RoomScreen(
                 vm.addVideoSystemMessage(vid, "Playing from queue")
             },
             onRemoveFromQueue = { vid -> vm.removeFromQueue(vid) },
+            onReorderQueue = { newOrder -> vm.reorderQueue(newOrder) },
             onClearQueue = {
                 vm.clearQueue()
                 vm.addSystemMessage("Queue cleared")

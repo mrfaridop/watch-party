@@ -2115,6 +2115,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendQueue(updated)
     }
 
+    /** Reorders the shared room queue while preserving any items added concurrently during drag. */
+    fun reorderQueue(newOrder: List<String>) {
+        val current = _videoQueue.value
+        if (current.size <= 1 || newOrder.isEmpty()) return
+        val currentSet = current.toSet()
+        val reordered = newOrder.filter { it in currentSet }.distinct()
+        val reorderedSet = reordered.toSet()
+        val merged = reordered + current.filterNot { it in reorderedSet }
+        if (merged == current) return
+        _videoQueue.value = merged
+        client?.sendQueue(merged)
+    }
+
     fun clearQueue() {
         if (_videoQueue.value.isEmpty()) return
         _videoQueue.value = emptyList()
