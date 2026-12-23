@@ -179,6 +179,18 @@ internal fun AudioMixerBottomSheet(
     onToggleDjBeatmatch: (Boolean) -> Unit,
     onToggleDjSmartSkip: (Boolean) -> Unit,
     onToggleDjBrake: (Boolean) -> Unit,
+    manualMixCurrentTitle: String = "",
+    manualMixNextVideoId: String = "",
+    manualMixNextTitle: String = "",
+    manualMixActive: Boolean = false,
+    manualDeckBReady: Boolean = false,
+    manualDeckBPlaying: Boolean = false,
+    manualMixPos: Float = 0f,
+    onPrepareManualDeckB: () -> Unit = {},
+    onManualMixPosChange: (Float) -> Unit = {},
+    onToggleManualDeckBCue: () -> Unit = {},
+    onStartManualMixAutoGlide: () -> Unit = {},
+    onResetManualMix: () -> Unit = {},
     onToggleVoiceMute: () -> Unit,
     onEnableOrRetryVoice: () -> Unit,
     onDismiss: () -> Unit,
@@ -189,6 +201,13 @@ internal fun AudioMixerBottomSheet(
     val friendLabel = remoteVoiceName.ifBlank { "Friend" }
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     var showingCrossfade by remember { mutableStateOf(false) }
+
+    // Pre-buffer Deck B when Audio sheet opens with a queued track ready
+    LaunchedEffect(manualMixNextVideoId) {
+        if (manualMixNextVideoId.length == 11) {
+            onPrepareManualDeckB()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -549,6 +568,173 @@ internal fun AudioMixerBottomSheet(
                         tint = Wa.DarkMuted,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+
+            // Manual Mix Deck (Deck A <-> Deck B live crossfader + Cue B + Auto-Glide)
+            if (manualMixNextVideoId.length == 11 && manualMixCurrentTitle.isNotBlank()) {
+                val deckAPct = ((1f - manualMixPos) * 100f).roundToInt().coerceIn(0, 100)
+                val deckBPct = (manualMixPos * 100f).roundToInt().coerceIn(0, 100)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF141D25))
+                        .border(
+                            width = 1.dp,
+                            color = if (manualMixActive) accent.copy(alpha = 0.55f) else Wa.DarkLine,
+                            shape = RoundedCornerShape(18.dp),
+                        )
+                        .padding(horizontal = 15.dp, vertical = 13.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Manual Mix Deck",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (manualDeckBReady) {
+                                    "Deck B ready · ${DjMixStyle.label(djMixStyle)}"
+                                } else {
+                                    "Buffering Deck B…"
+                                },
+                                color = if (manualDeckBReady) accent else Wa.DarkMuted,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (manualDeckBPlaying) accent.copy(alpha = 0.22f)
+                                    else Color.White.copy(alpha = 0.08f),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (manualDeckBPlaying) accent else Color.White.copy(alpha = 0.12f),
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleManualDeckBCue()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (manualDeckBPlaying) "Pause B" else "Cue B",
+                                color = if (manualDeckBPlaying) accent else Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(accent)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onStartManualMixAutoGlide()
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "Glide",
+                                color = Color(0xFF061A12),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "DECK A · $deckAPct%",
+                                color = accent.copy(alpha = 0.9f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp,
+                            )
+                            Text(
+                                text = manualMixCurrentTitle,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            Text(
+                                text = "$deckBPct% · DECK B",
+                                color = Color(0xFF72C6FF),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp,
+                            )
+                            Text(
+                                text = manualMixNextTitle,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Slider(
+                        value = manualMixPos.coerceIn(0f, 1f),
+                        onValueChange = { onManualMixPosChange(it) },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color(0xFF72C6FF),
+                            inactiveTrackColor = accent.copy(alpha = 0.72f),
+                        ),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Slide right to drop Deck B · synced on finish",
+                            color = Wa.DarkMuted,
+                            fontSize = 10.5.sp,
+                        )
+                        if (manualMixActive || manualMixPos > 0.02f) {
+                            Text(
+                                text = "Reset",
+                                color = Color(0xFFFF8AA1),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onResetManualMix()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
             }
 

@@ -1024,6 +1024,13 @@ fun RoomScreen(
     }
 
     if (showAudioMixerSheet) {
+        val mixCurrentTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: currentVideoId
+        val mixNextVid = videoQueue.firstOrNull().orEmpty()
+        val mixNextTitle = if (mixNextVid.isNotBlank()) {
+            videoTitles[mixNextVid]?.takeIf { it.isNotBlank() }
+                ?: GoogleDriveManager.getCachedTitle(mixNextVid)
+                ?: mixNextVid
+        } else ""
         AudioMixerBottomSheet(
             palette = livePalette,
             musicVolume = controller.musicVolume,
@@ -1063,6 +1070,18 @@ fun RoomScreen(
             onToggleDjBeatmatch = { controller.setDjBeatmatchPref(it) },
             onToggleDjSmartSkip = { controller.setDjSmartSkipPref(it) },
             onToggleDjBrake = { controller.setDjBrakePref(it) },
+            manualMixCurrentTitle = mixCurrentTitle,
+            manualMixNextVideoId = mixNextVid,
+            manualMixNextTitle = mixNextTitle,
+            manualMixActive = controller.manualMixActive,
+            manualDeckBReady = controller.manualDeckBReady,
+            manualDeckBPlaying = controller.manualDeckBPlaying,
+            manualMixPos = controller.manualMixPos,
+            onPrepareManualDeckB = { controller.prepareManualDeckB(mixNextVid) },
+            onManualMixPosChange = { pos -> controller.setManualMixPosition(pos, mixNextVid) },
+            onToggleManualDeckBCue = { controller.toggleManualDeckBCue(mixNextVid) },
+            onStartManualMixAutoGlide = { controller.startManualMixAutoGlide(mixNextVid) },
+            onResetManualMix = { controller.resetManualMix() },
             onToggleVoiceMute = { voiceManager.toggleMute() },
             onEnableOrRetryVoice = { ensureVoiceStarted() },
             onDismiss = { showAudioMixerSheet = false },

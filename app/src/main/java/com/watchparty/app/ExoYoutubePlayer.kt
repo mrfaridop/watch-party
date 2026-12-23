@@ -287,6 +287,19 @@ class ExoYoutubePlayer(context: Context) {
     private var crossfadeTimeoutJob: kotlinx.coroutines.Job? = null
     private var beatmatchGlideJob: kotlinx.coroutines.Job? = null
 
+    // Manual DJ Mix Deck (crossfader slider between Deck A = player and Deck B = standbyPlayer)
+    var onManualMixStateChanged: ((active: Boolean, ready: Boolean, playingB: Boolean, pos: Float) -> Unit)? = null
+    var onManualMixCompleted: ((videoId: String) -> Unit)? = null
+    @Volatile private var manualMixActive = false
+    @Volatile private var manualMixPos = 0f
+    @Volatile private var manualGainA = 1.0f
+    @Volatile private var manualGainB = 0.0f
+    @Volatile private var manualMixVideoId = ""
+    @Volatile private var manualDeckBPlaying = false
+    @Volatile private var manualDeckBCueAudible = false
+    @Volatile private var manualMixStyle = djMixStyle
+    private var manualGlideJob: kotlinx.coroutines.Job? = null
+
     // Pre-buffered standby deck (prepared ~20s before next song plays for 0ms crossfade start)
     private data class StandbyMediaInfo(
         val source: MediaSource,
@@ -1038,6 +1051,369 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
+    /**
+     * Applies the exact room-synced DJ transition curves at normalized progress [p] (0..1)
+     * and returns Pair(outgoingGain, incomingGain). Shared by auto-crossfade & Manual Mix Deck.
+     */
+    private fun applyDjTransitionAt(
+        p: Double,
+        style: Int,
+        outDj: DjAudioProcessor?,
+        inDj: DjAudioProcessor?,
+        outExo: ExoPlayer? = null,
+        useBrake: Boolean = false,
+    ): Pair<Float, Float> {
+        val pc = p.coerceIn(0.0, 1.0)
+        val pf = pc.toFloat()
+        val angle = pc * (kotlin.math.PI / 2.0)
+        var outGain: Float
+        var inGain: Float
+
+        when (DjMixStyle.coerce(style)) {
+            DjMixStyle.BASS_SWAP -> {
+                inGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                outGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                val outBass = when {
+                    pf < 0.25f -> -4f * (pf / 0.25f)
+                    pf < 0.55f -> -4f - 20f * ((pf - 0.25f) / 0.30f)
+                    else -> -24f
+                }
+                val inBass = when {
+                    pf < 0.42f -> -20f
+                    pf < 0.72f -> -20f * (1f - (pf - 0.42f) / 0.30f)
+                    else -> 0f
+                }
+                outDj?.lowGainDb = outBass
+                outDj?.midGainDb = -3f * pf
+                outDj?.highGainDb = 0f
+                outDj?.highPassCutoffHz = 0f
+                outDj?.lowPassCutoffHz = 0f
+                outDj?.echoMix = 0f
+                outDj?.reverbMix = 0f
+
+                inDj?.lowGainDb = inBass
+                inDj?.midGainDb = 0f
+                inDj?.highGainDb = 0f
+                inDj?.highPassCutoffHz = 0f
+                inDj?.lowPassCutoffHz = 0f
+                inDj?.echoMix = 0f
+                inDj?.reverbMix = 0f
+            }
+
+            DjMixStyle.FILTER_SWEEP -> {
+                inGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                outGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                val hpHz = (40.0 * (65.0).pow(pc)).toFloat().coerceIn(40f, 2_600f)
+                outDj?.highPassCutoffHz = hpHz
+                outDj?.lowPassCutoffHz = 0f
+                outDj?.lowGainDb = -10f * pf
+                outDj?.echoMix = 0.14f * pf
+                outDj?.echoFeedback = 0.35f
+                outDj?.reverbMix = 0f
+
+                val lpHz = (750.0 * (25.5).pow(pc)).toFloat().coerceIn(750f, 19_200f)
+                inDj?.lowPassCutoffHz = if (pf >= 0.96f) 0f else lpHz
+                inDj?.highPassCutoffHz = 0f
+                inDj?.lowGainDb = -6f * (1f - pf)
+                inDj?.echoMix = 0f
+                inDj?.reverbMix = 0f
+            }
+
+            DjMixStyle.ECHO_CUT -> {
+                inGain = (if (pf < 0.22f) (pf / 0.22f) * 0.65f else (0.65f + 0.35f * ((pf - 0.22f) / 0.78f)))
+                    .coerceIn(0f, 1f)
+                outGain = (if (pf < 0.58f) 1.0f - 0.15f * (pf / 0.58f) else (0.85f * (1f - (pf - 0.58f) / 0.42f)))
+                    .coerceIn(0f, 1f)
+                outDj?.echoTimeMs = 360f
+                outDj?.echoFeedback = 0.50f
+                outDj?.echoMix = (0.58f * (pf / 0.55f).coerceIn(0f, 1f)) * (1f - 0.35f * ((pf - 0.70f).coerceAtLeast(0f) / 0.30f))
+                outDj?.highPassCutoffHz = 120f + 950f * pf
+                outDj?.lowGainDb = -14f * pf
+                outDj?.reverbMix = 0f
+                inDj?.resetFx()
+
+                if (useBrake && outExo != null && pf >= 0.62f) {
+                    val bp = ((pf - 0.62f) / 0.38f).coerceIn(0f, 1f)
+                    val brakeSpeed = (1.0f - 0.88f * bp).coerceIn(0.12f, 1.0f)
+                    val brakePitch = (1.0f - 0.52f * bp).coerceIn(0.45f, 1.0f)
+                    try {
+                        outExo.playbackParameters = PlaybackParameters(brakeSpeed, brakePitch)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            DjMixStyle.SLOWED_REVERB -> {
+                inGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                outGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                val revEnv = kotlin.math.sin(pc * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
+                outDj?.reverbMix = 0.46f * revEnv
+                outDj?.lowPassCutoffHz = (16_000.0 * (0.20).pow(pc)).toFloat().coerceIn(2_400f, 16_000f)
+                outDj?.highPassCutoffHz = 0f
+                outDj?.lowGainDb = 2.0f * (1f - pf)
+
+                inDj?.reverbMix = 0.42f * revEnv
+                inDj?.lowGainDb = 2.4f * revEnv
+                inDj?.highGainDb = -1.5f * revEnv
+                inDj?.highPassCutoffHz = 0f
+                inDj?.lowPassCutoffHz = 0f
+            }
+
+            else -> {
+                inGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
+                outGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
+                outDj?.resetFx()
+                inDj?.resetFx()
+            }
+        }
+        return outGain to inGain
+    }
+
+    private fun notifyManualMixState() {
+        val readyNow = standbyReady || standbyPlayer?.playbackState == Player.STATE_READY
+        onManualMixStateChanged?.invoke(manualMixActive, readyNow, manualDeckBPlaying, manualMixPos)
+    }
+
+    /** Pre-buffers Deck B immediately so the Manual Mix Deck slider responds with 0ms lag. */
+    fun prepareManualDeckB(videoId: String, isSpotifyTrack: Boolean = false) {
+        if (videoId.isBlank() || videoId.length != 11 || videoId == currentVideoId) {
+            notifyManualMixState()
+            return
+        }
+        if (standbyVideoId == videoId && (standbyPlayer != null || standbyJob?.isActive == true)) {
+            notifyManualMixState()
+            return
+        }
+        prebufferNext(videoId, isSpotifyTrack)
+        notifyManualMixState()
+    }
+
+    /** Toggles live Cue preview on Deck B so the DJ can hear the next track before sliding. */
+    fun toggleManualDeckBCue(videoId: String, isSpotifyTrack: Boolean = false) {
+        if (videoId.isBlank() || videoId == currentVideoId) return
+        if (standbyVideoId != videoId || standbyPlayer == null) {
+            prepareManualDeckB(videoId, isSpotifyTrack)
+            return
+        }
+        val bExo = standbyPlayer ?: return
+        if (bExo.playbackState != Player.STATE_READY && bExo.playbackState != Player.STATE_BUFFERING) {
+            notifyManualMixState()
+            return
+        }
+        if (manualDeckBPlaying) {
+            try { bExo.playWhenReady = false } catch (_: Throwable) {}
+            manualDeckBPlaying = false
+            manualDeckBCueAudible = false
+            if (manualMixPos <= 0.01f) {
+                manualMixActive = false
+                manualGainA = 1.0f
+                manualGainB = 0.0f
+            }
+        } else {
+            manualMixActive = true
+            manualMixVideoId = videoId
+            manualDeckBPlaying = true
+            if (manualMixPos <= 0.01f) {
+                manualDeckBCueAudible = true
+                manualGainA = 1.0f
+                manualGainB = 0.45f
+            }
+            try {
+                val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
+                    standbyDjProcessor!!.detectedIntroCueMs
+                } else 0L
+                if (cueMs > 0L && bExo.currentPosition < 200L) bExo.seekTo(cueMs)
+                bExo.playWhenReady = true
+            } catch (_: Throwable) {}
+        }
+        applyVolume()
+        notifyManualMixState()
+    }
+
+    /** Moves the Deck A ↔ Deck B manual DJ crossfader live at [rawPos] (0f..1f). */
+    fun setManualMixPosition(
+        rawPos: Float,
+        nextVideoId: String,
+        isSpotifyTrack: Boolean = false,
+        fromGlide: Boolean = false,
+    ) {
+        if (!fromGlide) {
+            manualGlideJob?.cancel()
+            manualGlideJob = null
+        }
+        val pos = rawPos.coerceIn(0f, 1f)
+        if (nextVideoId.isBlank() || nextVideoId == currentVideoId) return
+
+        if (pos <= 0.01f) {
+            manualMixPos = 0f
+            manualGainA = 1.0f
+            manualGainB = if (manualDeckBCueAudible && manualDeckBPlaying) 0.45f else 0.0f
+            mainDjProcessor?.resetFx()
+            standbyDjProcessor?.resetFx()
+            if (!manualDeckBCueAudible) {
+                manualMixActive = false
+                if (manualDeckBPlaying) {
+                    try { standbyPlayer?.playWhenReady = false } catch (_: Throwable) {}
+                    manualDeckBPlaying = false
+                }
+            }
+            swapSurfaceToMainPlayer()
+            applyVolume()
+            notifyManualMixState()
+            return
+        }
+
+        if (standbyVideoId != nextVideoId || (standbyPlayer == null && standbyJob?.isActive != true)) {
+            prepareManualDeckB(nextVideoId, isSpotifyTrack)
+        }
+
+        if (!manualMixActive || manualMixPos <= 0.01f) {
+            cancelCrossfade(snapToFull = true)
+            manualMixActive = true
+            manualMixVideoId = nextVideoId
+            manualMixStyle = djMixStyle
+            manualDeckBCueAudible = false
+        }
+        manualMixPos = pos
+
+        val bExo = standbyPlayer
+        val bReady = bExo != null && (standbyReady || bExo.playbackState == Player.STATE_READY)
+        if (bReady && bExo != null && !manualDeckBPlaying) {
+            try {
+                val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
+                    standbyDjProcessor!!.detectedIntroCueMs
+                } else 0L
+                if (cueMs > 0L && bExo.currentPosition < 200L) bExo.seekTo(cueMs)
+                bExo.playWhenReady = true
+                manualDeckBPlaying = true
+            } catch (_: Throwable) {}
+        }
+
+        val (gainA, gainB) = applyDjTransitionAt(
+            p = pos.toDouble(),
+            style = manualMixStyle,
+            outDj = mainDjProcessor,
+            inDj = standbyDjProcessor,
+            allowBrake = false,
+        )
+        manualGainA = gainA
+        manualGainB = gainB
+        applyVolume()
+
+        // Switch video surface smoothly across the 50% midpoint
+        try {
+            if (pos >= 0.5f && bReady && bExo != null && playerView?.player !== bExo) {
+                playerView?.player = bExo
+            } else if (pos < 0.5f && player != null && playerView?.player !== player) {
+                playerView?.player = player
+            }
+        } catch (_: Throwable) {}
+
+        notifyManualMixState()
+
+        if (pos >= 0.96f && bReady && standbyVideoId == nextVideoId) {
+            completeManualMix()
+        }
+    }
+
+    /** Automatically glides the manual crossfader from current position to 100% Deck B. */
+    fun startManualMixAutoGlide(
+        nextVideoId: String,
+        durationSec: Double = 4.0,
+        isSpotifyTrack: Boolean = false,
+    ) {
+        if (nextVideoId.isBlank() || nextVideoId == currentVideoId) return
+        manualGlideJob?.cancel()
+        prepareManualDeckB(nextVideoId, isSpotifyTrack)
+        val clampedMs = (durationSec.coerceIn(1.5, 12.0) * 1000.0).toLong()
+        manualGlideJob = scope.launch(Dispatchers.Main) {
+            val waitStart = android.os.SystemClock.elapsedRealtime()
+            while (standbyVideoId != nextVideoId || !(standbyReady || standbyPlayer?.playbackState == Player.STATE_READY)) {
+                if (android.os.SystemClock.elapsedRealtime() - waitStart > 5_000L) {
+                    resetManualMix(keepStandby = true)
+                    onManualMixCompleted?.invoke(nextVideoId)
+                    return@launch
+                }
+                delay(60L)
+            }
+            val startPos = manualMixPos.coerceIn(0f, 0.94f)
+            val remainingMs = (clampedMs * (1f - startPos)).toLong().coerceAtLeast(600L)
+            val rampStart = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                val elapsed = (android.os.SystemClock.elapsedRealtime() - rampStart).coerceAtLeast(0L)
+                val t = (elapsed.toDouble() / remainingMs.toDouble()).coerceIn(0.0, 1.0)
+                val pos = (startPos + (1f - startPos) * t.toFloat()).coerceIn(0f, 1f)
+                setManualMixPosition(pos, nextVideoId, isSpotifyTrack, fromGlide = true)
+                if (!manualMixActive || t >= 1.0) break
+                delay(33L)
+            }
+        }
+    }
+
+    /** Resets the manual mix slider back to 100% Deck A without losing buffered Deck B. */
+    fun resetManualMix(keepStandby: Boolean = true) {
+        manualGlideJob?.cancel()
+        manualGlideJob = null
+        manualMixActive = false
+        manualMixPos = 0f
+        manualGainA = 1.0f
+        manualGainB = 0.0f
+        manualDeckBCueAudible = false
+        manualDeckBPlaying = false
+        mainDjProcessor?.resetFx()
+        standbyDjProcessor?.resetFx()
+        if (keepStandby) {
+            try {
+                standbyPlayer?.playWhenReady = false
+                standbyPlayer?.volume = 0f
+            } catch (_: Throwable) {}
+        }
+        swapSurfaceToMainPlayer()
+        applyVolume()
+        notifyManualMixState()
+    }
+
+    private fun completeManualMix() {
+        manualGlideJob?.cancel()
+        manualGlideJob = null
+        val targetVid = standbyVideoId
+        if (targetVid.isBlank()) {
+            resetManualMix(keepStandby = true)
+            return
+        }
+        val promoted = detachStandbyForPromotion(targetVid) ?: run {
+            resetManualMix(keepStandby = true)
+            return
+        }
+        val oldMain = player
+        val oldListener = mainPlayerListener
+        val oldDj = mainDjProcessor
+        mainPlayerListener = null
+        oldDj?.resetFx()
+        if (oldMain != null) {
+            try { if (oldListener != null) oldMain.removeListener(oldListener) } catch (_: Throwable) {}
+            try { oldMain.stop() } catch (_: Throwable) {}
+            try { oldMain.release() } catch (_: Throwable) {}
+        }
+        manualMixActive = false
+        manualMixPos = 0f
+        manualGainA = 1.0f
+        manualGainB = 0.0f
+        manualDeckBPlaying = false
+        manualDeckBCueAudible = false
+        manualMixVideoId = ""
+        pendingSurfaceSwap = false
+        crossfadeInGain = 1.0f
+        crossfadeOutGain = 0.0f
+        pendingCrossfadeSec = 0.0
+        promoted.djProcessor.resetFx()
+        applyPromotedDeckAsMain(promoted, autoStartPlay = true, preservePosition = true)
+        swapSurfaceToMainPlayer()
+        applyVolume()
+        notifyManualMixState()
+        onManualMixCompleted?.invoke(targetVid)
+    }
+
     private fun startEqualPowerCrossfadeRamp(requestedSec: Double) {
         crossfadeRampJob?.cancel()
         crossfadeTimeoutJob?.cancel()
@@ -1083,110 +1459,16 @@ class ExoYoutubePlayer(context: Context) {
                     val elapsed = (android.os.SystemClock.elapsedRealtime() - startAt).coerceAtLeast(0L)
                     val p = (elapsed.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
                     val pf = p.toFloat()
-                    // Base equal-power cosine/sine curve avoids loudness dips during overlap
-                    val angle = p * (kotlin.math.PI / 2.0)
-
-                    when (style) {
-                        DjMixStyle.BASS_SWAP -> {
-                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
-                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
-                            // Swap kick/bass right across midpoint (0.35..0.65) so drums never clash
-                            val outBass = when {
-                                pf < 0.25f -> -4f * (pf / 0.25f)
-                                pf < 0.55f -> -4f - 20f * ((pf - 0.25f) / 0.30f)
-                                else -> -24f
-                            }
-                            val inBass = when {
-                                pf < 0.42f -> -20f
-                                pf < 0.72f -> -20f * (1f - (pf - 0.42f) / 0.30f)
-                                else -> 0f
-                            }
-                            outDj?.lowGainDb = outBass
-                            outDj?.midGainDb = -3f * pf
-                            outDj?.highGainDb = 0f
-                            outDj?.highPassCutoffHz = 0f
-                            outDj?.lowPassCutoffHz = 0f
-                            outDj?.echoMix = 0f
-                            outDj?.reverbMix = 0f
-
-                            inDj?.lowGainDb = inBass
-                            inDj?.midGainDb = 0f
-                            inDj?.highGainDb = 0f
-                            inDj?.highPassCutoffHz = 0f
-                            inDj?.lowPassCutoffHz = 0f
-                            inDj?.echoMix = 0f
-                            inDj?.reverbMix = 0f
-                        }
-
-                        DjMixStyle.FILTER_SWEEP -> {
-                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
-                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
-                            // Outgoing sweeps thin via logarithmic high-pass (40 Hz -> 2600 Hz)
-                            val hpHz = (40.0 * (65.0).pow(p)).toFloat().coerceIn(40f, 2_600f)
-                            outDj?.highPassCutoffHz = hpHz
-                            outDj?.lowPassCutoffHz = 0f
-                            outDj?.lowGainDb = -10f * pf
-                            outDj?.echoMix = 0.14f * pf
-                            outDj?.echoFeedback = 0.35f
-                            outDj?.reverbMix = 0f
-                            // Incoming opens cleanly from warm underwater low-pass (750 Hz -> 19 kHz)
-                            val lpHz = (750.0 * (25.5).pow(p)).toFloat().coerceIn(750f, 19_200f)
-                            inDj?.lowPassCutoffHz = if (pf >= 0.96f) 0f else lpHz
-                            inDj?.highPassCutoffHz = 0f
-                            inDj?.lowGainDb = -6f * (1f - pf)
-                            inDj?.echoMix = 0f
-                            inDj?.reverbMix = 0f
-                        }
-
-                        DjMixStyle.ECHO_CUT -> {
-                            // Build rhythmic echo tail on outgoing track then drop dry sharply
-                            val inGain = if (pf < 0.22f) (pf / 0.22f) * 0.65f else (0.65f + 0.35f * ((pf - 0.22f) / 0.78f))
-                            val outGain = if (pf < 0.58f) 1.0f - 0.15f * (pf / 0.58f) else (0.85f * (1f - (pf - 0.58f) / 0.42f))
-                            crossfadeInGain = inGain.coerceIn(0f, 1f)
-                            crossfadeOutGain = outGain.coerceIn(0f, 1f)
-                            outDj?.echoTimeMs = 360f
-                            outDj?.echoFeedback = 0.50f
-                            outDj?.echoMix = (0.58f * (pf / 0.55f).coerceIn(0f, 1f)) * (1f - 0.35f * ((pf - 0.70f).coerceAtLeast(0f) / 0.30f))
-                            outDj?.highPassCutoffHz = 120f + 950f * pf
-                            outDj?.lowGainDb = -14f * pf
-                            outDj?.reverbMix = 0f
-
-                            inDj?.resetFx()
-
-                            if (useBrake && pf >= 0.62f) {
-                                val bp = ((pf - 0.62f) / 0.38f).coerceIn(0f, 1f)
-                                val brakeSpeed = (1.0f - 0.88f * bp).coerceIn(0.12f, 1.0f)
-                                val brakePitch = (1.0f - 0.52f * bp).coerceIn(0.45f, 1.0f)
-                                try {
-                                    out.playbackParameters = PlaybackParameters(brakeSpeed, brakePitch)
-                                } catch (_: Throwable) {
-                                }
-                            }
-                        }
-
-                        DjMixStyle.SLOWED_REVERB -> {
-                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
-                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
-                            val revEnv = kotlin.math.sin(p * kotlin.math.PI).toFloat().coerceIn(0f, 1f)
-                            outDj?.reverbMix = 0.46f * revEnv
-                            outDj?.lowPassCutoffHz = (16_000.0 * (0.20).pow(p)).toFloat().coerceIn(2_400f, 16_000f)
-                            outDj?.highPassCutoffHz = 0f
-                            outDj?.lowGainDb = 2.0f * (1f - pf)
-
-                            inDj?.reverbMix = 0.42f * revEnv
-                            inDj?.lowGainDb = 2.4f * revEnv
-                            inDj?.highGainDb = -1.5f * revEnv
-                            inDj?.highPassCutoffHz = 0f
-                            inDj?.lowPassCutoffHz = 0f
-                        }
-
-                        else -> { // SMOOTH
-                            crossfadeInGain = kotlin.math.sin(angle).toFloat().coerceIn(0f, 1f)
-                            crossfadeOutGain = kotlin.math.cos(angle).toFloat().coerceIn(0f, 1f)
-                            outDj?.resetFx()
-                            inDj?.resetFx()
-                        }
-                    }
+                    val (outGain, inGain) = applyDjTransitionAt(
+                        p = p,
+                        style = style,
+                        outDj = outDj,
+                        inDj = inDj,
+                        outExo = out,
+                        useBrake = useBrake,
+                    )
+                    crossfadeOutGain = outGain
+                    crossfadeInGain = inGain
 
                     // Gently relax BPM beatmatch multiplier in the second half so track returns seamlessly
                     if (kotlin.math.abs(beatmatchStartMultiplier - 1.0f) >= 0.005f && pf > 0.5f) {
@@ -1418,6 +1700,7 @@ class ExoYoutubePlayer(context: Context) {
     fun load(videoId: String) {
         if (videoId.isBlank()) return
         if (videoId == currentVideoId && (mediaReady || resolving)) return
+        if (manualMixActive) resetManualMix(keepStandby = true)
         cancelCrossfade(snapToFull = true)
         val promoted = detachStandbyForPromotion(videoId)
         if (promoted != null) {
@@ -1476,6 +1759,7 @@ class ExoYoutubePlayer(context: Context) {
         }
 
         // Release any older outgoing deck before promoting currentExo -> outgoingPlayer
+        if (manualMixActive) resetManualMix(keepStandby = true)
         cancelCrossfade(snapToFull = false)
 
         val promoted = detachStandbyForPromotion(videoId)
@@ -1678,6 +1962,7 @@ class ExoYoutubePlayer(context: Context) {
                                 if (sExo !== standbyPlayer || standbyGen != gen) return
                                 if (state == Player.STATE_READY) {
                                     standbyReady = true
+                                    notifyManualMixState()
                                 }
                             }
 
@@ -1762,6 +2047,9 @@ class ExoYoutubePlayer(context: Context) {
 
     /** Stops and releases any pre-buffered standby ExoPlayer deck cleanly. */
     fun clearStandbyDeck() {
+        if (manualMixActive) {
+            resetManualMix(keepStandby = false)
+        }
         standbyGen++
         standbyJob?.cancel()
         standbyJob = null
@@ -1852,7 +2140,11 @@ class ExoYoutubePlayer(context: Context) {
         return promoted
     }
 
-    private fun applyPromotedDeckAsMain(promoted: PromotedStandbyDeck, autoStartPlay: Boolean) {
+    private fun applyPromotedDeckAsMain(
+        promoted: PromotedStandbyDeck,
+        autoStartPlay: Boolean,
+        preservePosition: Boolean = false,
+    ) {
         val sExo = promoted.player
         try {
             sExo.setAudioAttributes(
@@ -1908,18 +2200,20 @@ class ExoYoutubePlayer(context: Context) {
         applyEffectivePlaybackSpeed()
 
         if (autoStartPlay) {
-            try {
-                val cueMs = if (djSmartSkipEnabled && promoted.djProcessor.detectedIntroCueMs in 800L..12_000L) {
-                    promoted.djProcessor.detectedIntroCueMs
-                } else {
-                    0L
+            if (!preservePosition) {
+                try {
+                    val cueMs = if (djSmartSkipEnabled && promoted.djProcessor.detectedIntroCueMs in 800L..12_000L) {
+                        promoted.djProcessor.detectedIntroCueMs
+                    } else {
+                        0L
+                    }
+                    if (cueMs > 0L) {
+                        sExo.seekTo(cueMs)
+                    } else if (sExo.currentPosition > 500L) {
+                        sExo.seekTo(0L)
+                    }
+                } catch (_: Throwable) {
                 }
-                if (cueMs > 0L) {
-                    sExo.seekTo(cueMs)
-                } else if (sExo.currentPosition > 500L) {
-                    sExo.seekTo(0L)
-                }
-            } catch (_: Throwable) {
             }
             sExo.playWhenReady = true
             resumeAfterRetry = true
@@ -2669,8 +2963,12 @@ class ExoYoutubePlayer(context: Context) {
         try {
             val normGain = if (volumeNormalizationEnabled) loudnessAttenuationGain else 1.0f
             val base = if (userMuted) 0f else (musicVolume * voiceDuckFactor * normGain).coerceIn(0f, 1f)
-            player?.volume = (base * crossfadeInGain).coerceIn(0f, 1f)
+            val aGain = if (manualMixActive) manualGainA else crossfadeInGain
+            player?.volume = (base * aGain).coerceIn(0f, 1f)
             outgoingPlayer?.volume = (base * crossfadeOutGain).coerceIn(0f, 1f)
+            if (manualMixActive) {
+                standbyPlayer?.volume = (base * manualGainB).coerceIn(0f, 1f)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -2830,6 +3128,7 @@ class ExoYoutubePlayer(context: Context) {
 
     fun destroy() {
         resolveGen++
+        resetManualMix(keepStandby = false)
         clearStandbyDeck()
         cancelCrossfade(snapToFull = false)
         releaseLoudnessEnhancer()

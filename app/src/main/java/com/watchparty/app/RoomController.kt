@@ -93,6 +93,10 @@ class RoomPlaybackController(
     var djBrakeEnabled by mutableStateOf(AppSettingsStore.getDjBrakeEnabled(appContext))
     var volumeNormalizationEnabled by mutableStateOf(AppSettingsStore.getVolumeNormalizationEnabled(appContext))
     var crossfadeActive by mutableStateOf(false)
+    var manualMixActive by mutableStateOf(false)
+    var manualDeckBReady by mutableStateOf(false)
+    var manualDeckBPlaying by mutableStateOf(false)
+    var manualMixPos by mutableFloatStateOf(0f)
     internal var crossfadeTriggeredForVideoId = ""
     var autoVoiceAttempted = false
     var endedAtEndWaitingLeader = false
@@ -141,6 +145,42 @@ class RoomPlaybackController(
         djBrakeEnabled = enabled
         AppSettingsStore.setDjBrakeEnabled(appContext, enabled)
         player.setDjBrakeEnabled(enabled)
+    }
+
+    fun prepareManualDeckB(nextVideoId: String) {
+        if (nextVideoId.isBlank()) return
+        player.prepareManualDeckB(nextVideoId, isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value)
+    }
+
+    fun setManualMixPosition(pos: Float, nextVideoId: String) {
+        player.setManualMixPosition(
+            rawPos = pos,
+            nextVideoId = nextVideoId,
+            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
+        )
+    }
+
+    fun toggleManualDeckBCue(nextVideoId: String) {
+        player.toggleManualDeckBCue(
+            videoId = nextVideoId,
+            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
+        )
+    }
+
+    fun startManualMixAutoGlide(nextVideoId: String) {
+        val sec = computeCrossfadeSeconds(
+            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
+            isManualSkip = false,
+        ).takeIf { it >= 1.5 } ?: 4.0
+        player.startManualMixAutoGlide(
+            nextVideoId = nextVideoId,
+            durationSec = sec.coerceIn(2.0, 8.0),
+            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
+        )
+    }
+
+    fun resetManualMix() {
+        player.resetManualMix(keepStandby = true)
     }
 
     fun commitCrossfadeSettings() {
@@ -538,6 +578,26 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         player.exoPlayer?.let { attachBridge(it) }
         player.onActiveExoPlayerChanged = { newExo -> attachBridge(newExo) }
         player.onCrossfadeActiveChanged = { active -> controller.crossfadeActive = active }
+        player.onManualMixStateChanged = { active, ready, playingB, pos ->
+            controller.manualMixActive = active
+            controller.manualDeckBReady = ready
+            controller.manualDeckBPlaying = playingB
+            controller.manualMixPos = pos
+        }
+        player.onManualMixCompleted = { vid ->
+            controller.leaderId = vm.clientId
+            controller.loadedVideoId = vid
+            controller.resetForLoad()
+            controller.paused = false
+            controller.lastPaused = false
+            controller.intendedPlaying = true
+            controller.refPlaying = true
+            controller.refTime = ((player.exoPlayer?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
+            controller.refAt = controller.nowMs()
+            controller.showReplay = false
+            vm.playFromQueue(vid)
+            vm.addVideoSystemMessage(vid, "Mixed in · ${DjMixStyle.shortLabel(controller.djMixStyle)}")
+        }
         player.onStatus = { msg -> controller.playerStatus = msg }
         player.onTitleResolved = { vid, title -> vm.cacheVideoTitle(vid, title) }
         player.onQualitiesChanged = { list, sel, live ->
