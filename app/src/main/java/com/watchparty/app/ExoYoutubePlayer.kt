@@ -288,7 +288,7 @@ class ExoYoutubePlayer(context: Context) {
     private var beatmatchGlideJob: kotlinx.coroutines.Job? = null
 
     // Manual DJ Mix Deck (crossfader slider between Deck A = player and Deck B = standbyPlayer)
-    var onManualMixStateChanged: ((active: Boolean, ready: Boolean, playingB: Boolean, pos: Float) -> Unit)? = null
+    var onManualMixStateChanged: ((active: Boolean, ready: Boolean, playingB: Boolean, gliding: Boolean, cuePending: Boolean, pos: Float) -> Unit)? = null
     var onManualMixCompleted: ((videoId: String) -> Unit)? = null
     @Volatile private var manualMixActive = false
     @Volatile private var manualMixPos = 0f
@@ -297,6 +297,8 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var manualMixVideoId = ""
     @Volatile private var manualDeckBPlaying = false
     @Volatile private var manualDeckBCueAudible = false
+    @Volatile private var manualGliding = false
+    @Volatile private var manualCuePending = false
     @Volatile private var manualMixStyle = djMixStyle
     private var manualGlideJob: kotlinx.coroutines.Job? = null
 
@@ -571,7 +573,21 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     fun setDjMixStyle(style: Int) {
-        djMixStyle = DjMixStyle.coerce(style)
+        val coerced = DjMixStyle.coerce(style)
+        djMixStyle = coerced
+        if (manualMixActive) {
+            manualMixStyle = coerced
+            val (gainA, gainB) = applyDjTransitionAt(
+                p = manualMixPos.toDouble(),
+                style = coerced,
+                outDj = mainDjProcessor,
+                inDj = standbyDjProcessor,
+                useBrake = false,
+            )
+            manualGainA = gainA
+            manualGainB = gainB
+            applyVolume()
+        }
     }
 
     fun setDjBeatmatchEnabled(enabled: Boolean) {
@@ -1171,7 +1187,30 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun notifyManualMixState() {
         val readyNow = standbyReady || standbyPlayer?.playbackState == Player.STATE_READY
-        onManualMixStateChanged?.invoke(manualMixActive, readyNow, manualDeckBPlaying, manualMixPos)
+        onManualMixStateChanged?.invoke(
+            manualMixActive,
+            readyNow,
+            manualDeckBPlaying,
+            manualGliding,
+            manualCuePending,
+            manualMixPos,
+        )
+    }
+
+    /** Returns Deck A (main) current position and duration in milliseconds. */
+    fun readDeckATimeMs(): Pair<Long, Long> {
+        val p = player ?: return 0L to 0L
+        val pos = try { p.currentPosition.coerceAtLeast(0L) } catch (_: Throwable) { 0L }
+        val dur = try { p.duration.takeIf { it > 0L } ?: 0L } catch (_: Throwable) { 0L }
+        return pos to dur
+    }
+
+    /** Returns Deck B (standby) current position and duration in milliseconds. */
+    fun readDeckBTimeMs(): Pair<Long, Long> {
+        val p = standbyPlayer ?: return 0L to 0L
+        val pos = try { p.currentPosition.coerceAtLeast(0L) } catch (_: Throwable) { 0L }
+        val dur = try { p.duration.takeIf { it > 0L } ?: 0L } catch (_: Throwable) { 0L }
+        return pos to dur
     }
 
     /** Pre-buffers Deck B immediately so the Manual Mix Deck slider responds with 0ms lag. */
@@ -1188,15 +1227,34 @@ class ExoYoutubePlayer(context: Context) {
         notifyManualMixState()
     }
 
-    /** Toggles live Cue preview on Deck B so the DJ can hear the next track before sliding. */
+    /** Restarts Deck B back to its intro cue (or 0:00) for easy re-cueing on the beat. */
+    fun restartManualDeckB() {
+        val bExo = standbyPlayer ?: return
+        try {
+            val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
+                standbyDjProcessor!!.detectedIntroCueMs
+            } else 0L
+            bExo.seekTo(cueMs)
+        } catch (_: Throwable) {}
+    }
+
+    /** Toggles live Cue preview on Deck B; if still buffering, auto-starts once STATE_READY hits. */
     fun toggleManualDeckBCue(videoId: String, isSpotifyTrack: Boolean = false) {
         if (videoId.isBlank() || videoId == currentVideoId) return
+        if (manualCuePending && standbyVideoId == videoId) {
+            manualCuePending = false
+            notifyManualMixState()
+            return
+        }
         if (standbyVideoId != videoId || standbyPlayer == null) {
+            manualCuePending = true
             prepareManualDeckB(videoId, isSpotifyTrack)
             return
         }
         val bExo = standbyPlayer ?: return
-        if (bExo.playbackState != Player.STATE_READY && bExo.playbackState != Player.STATE_BUFFERING) {
+        val isReadyNow = standbyReady || bExo.playbackState == Player.STATE_READY
+        if (!isReadyNow) {
+            manualCuePending = !manualCuePending
             notifyManualMixState()
             return
         }
@@ -1204,12 +1262,14 @@ class ExoYoutubePlayer(context: Context) {
             try { bExo.playWhenReady = false } catch (_: Throwable) {}
             manualDeckBPlaying = false
             manualDeckBCueAudible = false
+            manualCuePending = false
             if (manualMixPos <= 0.01f) {
                 manualMixActive = false
                 manualGainA = 1.0f
                 manualGainB = 0.0f
             }
         } else {
+            manualCuePending = false
             manualMixActive = true
             manualMixVideoId = videoId
             manualDeckBPlaying = true
@@ -1237,9 +1297,10 @@ class ExoYoutubePlayer(context: Context) {
         isSpotifyTrack: Boolean = false,
         fromGlide: Boolean = false,
     ) {
-        if (!fromGlide) {
+        if (!fromGlide && manualGliding) {
             manualGlideJob?.cancel()
             manualGlideJob = null
+            manualGliding = false
         }
         val pos = rawPos.coerceIn(0f, 1f)
         if (nextVideoId.isBlank() || nextVideoId == currentVideoId) return
@@ -1273,6 +1334,9 @@ class ExoYoutubePlayer(context: Context) {
             manualMixVideoId = nextVideoId
             manualMixStyle = djMixStyle
             manualDeckBCueAudible = false
+            manualCuePending = false
+        } else {
+            manualMixStyle = djMixStyle
         }
         manualMixPos = pos
 
@@ -1311,8 +1375,39 @@ class ExoYoutubePlayer(context: Context) {
 
         notifyManualMixState()
 
-        if (pos >= 0.96f && bReady && standbyVideoId == nextVideoId) {
+        if (fromGlide && pos >= 0.99f && bReady && standbyVideoId == nextVideoId) {
             completeManualMix()
+        }
+    }
+
+    /** Called on slider release: drops Deck B seamlessly only when released at >= 92%. */
+    fun finishManualMixIfReady(nextVideoId: String) {
+        if (manualGliding) return
+        val bExo = standbyPlayer
+        val bReady = bExo != null && (standbyReady || bExo.playbackState == Player.STATE_READY)
+        if (manualMixActive && manualMixPos >= 0.92f && bReady && standbyVideoId == nextVideoId) {
+            completeManualMix()
+        }
+    }
+
+    /** Promotes an active manual mix Deck B cleanly if Deck A hits natural track end mid-mix. */
+    fun completeManualMixIfActive(): Boolean {
+        val bExo = standbyPlayer
+        val bReady = bExo != null && (standbyReady || bExo.playbackState == Player.STATE_READY)
+        if (manualMixActive && bReady && standbyVideoId.isNotBlank()) {
+            completeManualMix()
+            return true
+        }
+        return false
+    }
+
+    /** Cancels an active Auto-Glide ramp without resetting your current slider position. */
+    fun cancelManualMixGlide() {
+        manualGlideJob?.cancel()
+        manualGlideJob = null
+        if (manualGliding) {
+            manualGliding = false
+            notifyManualMixState()
         }
     }
 
@@ -1324,14 +1419,17 @@ class ExoYoutubePlayer(context: Context) {
     ) {
         if (nextVideoId.isBlank() || nextVideoId == currentVideoId) return
         manualGlideJob?.cancel()
+        manualGliding = true
         prepareManualDeckB(nextVideoId, isSpotifyTrack)
+        notifyManualMixState()
         val clampedMs = (durationSec.coerceIn(1.5, 12.0) * 1000.0).toLong()
         manualGlideJob = scope.launch(Dispatchers.Main) {
             val waitStart = android.os.SystemClock.elapsedRealtime()
             while (standbyVideoId != nextVideoId || !(standbyReady || standbyPlayer?.playbackState == Player.STATE_READY)) {
-                if (android.os.SystemClock.elapsedRealtime() - waitStart > 5_000L) {
+                if (android.os.SystemClock.elapsedRealtime() - waitStart > 6_000L) {
+                    manualGliding = false
                     resetManualMix(keepStandby = true)
-                    onManualMixCompleted?.invoke(nextVideoId)
+                    onStatus?.invoke("Deck B buffering failed — please try again")
                     return@launch
                 }
                 delay(60L)
@@ -1344,8 +1442,12 @@ class ExoYoutubePlayer(context: Context) {
                 val t = (elapsed.toDouble() / remainingMs.toDouble()).coerceIn(0.0, 1.0)
                 val pos = (startPos + (1f - startPos) * t.toFloat()).coerceIn(0f, 1f)
                 setManualMixPosition(pos, nextVideoId, isSpotifyTrack, fromGlide = true)
-                if (!manualMixActive || t >= 1.0) break
+                if (!manualMixActive || !manualGliding || t >= 1.0) break
                 delay(33L)
+            }
+            if (manualGliding) {
+                manualGliding = false
+                notifyManualMixState()
             }
         }
     }
@@ -1354,6 +1456,8 @@ class ExoYoutubePlayer(context: Context) {
     fun resetManualMix(keepStandby: Boolean = true) {
         manualGlideJob?.cancel()
         manualGlideJob = null
+        manualGliding = false
+        manualCuePending = false
         manualMixActive = false
         manualMixPos = 0f
         manualGainA = 1.0f
@@ -1376,6 +1480,8 @@ class ExoYoutubePlayer(context: Context) {
     private fun completeManualMix() {
         manualGlideJob?.cancel()
         manualGlideJob = null
+        manualGliding = false
+        manualCuePending = false
         val targetVid = standbyVideoId
         if (targetVid.isBlank()) {
             resetManualMix(keepStandby = true)
@@ -1962,7 +2068,12 @@ class ExoYoutubePlayer(context: Context) {
                                 if (sExo !== standbyPlayer || standbyGen != gen) return
                                 if (state == Player.STATE_READY) {
                                     standbyReady = true
-                                    notifyManualMixState()
+                                    if (manualCuePending && standbyVideoId.isNotBlank()) {
+                                        manualCuePending = false
+                                        toggleManualDeckBCue(standbyVideoId, standbyIsSpotify)
+                                    } else {
+                                        notifyManualMixState()
+                                    }
                                 }
                             }
 

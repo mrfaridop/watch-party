@@ -96,6 +96,8 @@ class RoomPlaybackController(
     var manualMixActive by mutableStateOf(false)
     var manualDeckBReady by mutableStateOf(false)
     var manualDeckBPlaying by mutableStateOf(false)
+    var manualGliding by mutableStateOf(false)
+    var manualCuePending by mutableStateOf(false)
     var manualMixPos by mutableFloatStateOf(0f)
     internal var crossfadeTriggeredForVideoId = ""
     var autoVoiceAttempted = false
@@ -160,6 +162,18 @@ class RoomPlaybackController(
         )
     }
 
+    fun finishManualMix(nextVideoId: String) {
+        player.finishManualMixIfReady(nextVideoId)
+    }
+
+    fun restartManualDeckB() {
+        player.restartManualDeckB()
+    }
+
+    fun readDeckATimeMs(): Pair<Long, Long> = player.readDeckATimeMs()
+
+    fun readDeckBTimeMs(): Pair<Long, Long> = player.readDeckBTimeMs()
+
     fun toggleManualDeckBCue(nextVideoId: String) {
         player.toggleManualDeckBCue(
             videoId = nextVideoId,
@@ -167,16 +181,16 @@ class RoomPlaybackController(
         )
     }
 
-    fun startManualMixAutoGlide(nextVideoId: String) {
-        val sec = computeCrossfadeSeconds(
-            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
-            isManualSkip = false,
-        ).takeIf { it >= 1.5 } ?: 4.0
+    fun startManualMixAutoGlide(nextVideoId: String, durationSec: Double) {
         player.startManualMixAutoGlide(
             nextVideoId = nextVideoId,
-            durationSec = sec.coerceIn(2.0, 8.0),
+            durationSec = durationSec.coerceIn(1.5, 12.0),
             isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
         )
+    }
+
+    fun cancelManualMixGlide() {
+        player.cancelManualMixGlide()
     }
 
     fun resetManualMix() {
@@ -578,10 +592,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         player.exoPlayer?.let { attachBridge(it) }
         player.onActiveExoPlayerChanged = { newExo -> attachBridge(newExo) }
         player.onCrossfadeActiveChanged = { active -> controller.crossfadeActive = active }
-        player.onManualMixStateChanged = { active, ready, playingB, pos ->
+        player.onManualMixStateChanged = { active, ready, playingB, gliding, cuePending, pos ->
             controller.manualMixActive = active
             controller.manualDeckBReady = ready
             controller.manualDeckBPlaying = playingB
+            controller.manualGliding = gliding
+            controller.manualCuePending = cuePending
             controller.manualMixPos = pos
         }
         player.onManualMixCompleted = { vid ->
@@ -620,24 +636,27 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             controller.videoAspectDen = h
         }
         player.onVideoEnded = {
-            val currentPeers = vm.peers.value
-            val friendOnline = currentPeers.any { it.id != vm.clientId }
-            val isLeaderOrSolo = controller.leaderId.isBlank() ||
-                controller.leaderId == vm.clientId ||
-                !friendOnline
-            if (isLeaderOrSolo) {
-                val next = vm.playNextFromQueue()
-                if (next != null) {
-                    controller.showReplay = false
-                    controller.startLocalPlayback(next, crossfadeSec = 0.0)
-                    vm.addVideoSystemMessage(next, "Next from queue")
-                } else {
+            // If Deck A finishes naturally during an active manual mix, seamlessly promote Deck B
+            if (!player.completeManualMixIfActive()) {
+                val currentPeers = vm.peers.value
+                val friendOnline = currentPeers.any { it.id != vm.clientId }
+                val isLeaderOrSolo = controller.leaderId.isBlank() ||
+                    controller.leaderId == vm.clientId ||
+                    !friendOnline
+                if (isLeaderOrSolo) {
+                    val next = vm.playNextFromQueue()
+                    if (next != null) {
+                        controller.showReplay = false
+                        controller.startLocalPlayback(next, crossfadeSec = 0.0)
+                        vm.addVideoSystemMessage(next, "Next from queue")
+                    } else {
+                        controller.markVideoEnded()
+                    }
+                } else if (vm.videoQueue.value.isEmpty()) {
                     controller.markVideoEnded()
+                } else {
+                    controller.endedAtEndWaitingLeader = true
                 }
-            } else if (vm.videoQueue.value.isEmpty()) {
-                controller.markVideoEnded()
-            } else {
-                controller.endedAtEndWaitingLeader = true
             }
         }
     }

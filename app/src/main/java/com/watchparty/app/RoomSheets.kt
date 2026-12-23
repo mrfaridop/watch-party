@@ -185,11 +185,18 @@ internal fun AudioMixerBottomSheet(
     manualMixActive: Boolean = false,
     manualDeckBReady: Boolean = false,
     manualDeckBPlaying: Boolean = false,
+    manualGliding: Boolean = false,
+    manualCuePending: Boolean = false,
     manualMixPos: Float = 0f,
+    readDeckATimeMs: () -> Pair<Long, Long> = { 0L to 0L },
+    readDeckBTimeMs: () -> Pair<Long, Long> = { 0L to 0L },
     onPrepareManualDeckB: () -> Unit = {},
     onManualMixPosChange: (Float) -> Unit = {},
+    onManualMixPosFinished: () -> Unit = {},
     onToggleManualDeckBCue: () -> Unit = {},
-    onStartManualMixAutoGlide: () -> Unit = {},
+    onRestartManualDeckB: () -> Unit = {},
+    onStartManualMixAutoGlide: (Double) -> Unit = {},
+    onCancelManualMixGlide: () -> Unit = {},
     onResetManualMix: () -> Unit = {},
     onToggleVoiceMute: () -> Unit,
     onEnableOrRetryVoice: () -> Unit,
@@ -571,10 +578,22 @@ internal fun AudioMixerBottomSheet(
                 }
             }
 
-            // Manual Mix Deck (Deck A <-> Deck B live crossfader + Cue B + Auto-Glide)
+            // Manual Mix Deck (Deck A <-> Deck B live crossfader + Cue B + Restart B + Auto-Glide + Inline DJ styles)
             if (manualMixNextVideoId.length == 11 && manualMixCurrentTitle.isNotBlank()) {
                 val deckAPct = ((1f - manualMixPos) * 100f).roundToInt().coerceIn(0, 100)
                 val deckBPct = (manualMixPos * 100f).roundToInt().coerceIn(0, 100)
+                var glideSec by remember { mutableStateOf(4.0) }
+                var deckATime by remember { mutableStateOf(readDeckATimeMs()) }
+                var deckBTime by remember { mutableStateOf(readDeckBTimeMs()) }
+
+                LaunchedEffect(manualMixNextVideoId, manualDeckBReady, manualMixActive) {
+                    while (true) {
+                        deckATime = readDeckATimeMs()
+                        deckBTime = readDeckBTimeMs()
+                        delay(250L)
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -600,25 +619,48 @@ internal fun AudioMixerBottomSheet(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = if (manualDeckBReady) {
-                                    "Deck B ready · ${DjMixStyle.label(djMixStyle)}"
-                                } else {
-                                    "Buffering Deck B…"
+                                text = when {
+                                    manualGliding -> "Gliding to Deck B…"
+                                    manualCuePending -> "Buffering Cue B…"
+                                    manualDeckBReady -> "Deck B ready · ${DjMixStyle.shortLabel(djMixStyle)}"
+                                    else -> "Buffering Deck B…"
                                 },
-                                color = if (manualDeckBReady) accent else Wa.DarkMuted,
+                                color = if (manualDeckBReady || manualGliding) accent else Wa.DarkMuted,
                                 fontSize = 11.5.sp,
                             )
+                        }
+                        if (manualDeckBReady) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(9.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRestartManualDeckB()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "↺",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
                         }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (manualDeckBPlaying) accent.copy(alpha = 0.22f)
+                                    if (manualDeckBPlaying || manualCuePending) accent.copy(alpha = 0.22f)
                                     else Color.White.copy(alpha = 0.08f),
                                 )
                                 .border(
                                     1.dp,
-                                    if (manualDeckBPlaying) accent else Color.White.copy(alpha = 0.12f),
+                                    if (manualDeckBPlaying || manualCuePending) accent else Color.White.copy(alpha = 0.12f),
                                     RoundedCornerShape(10.dp),
                                 )
                                 .clickable {
@@ -628,26 +670,39 @@ internal fun AudioMixerBottomSheet(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                text = if (manualDeckBPlaying) "Pause B" else "Cue B",
-                                color = if (manualDeckBPlaying) accent else Color.White,
+                                text = when {
+                                    manualDeckBPlaying -> "Pause B"
+                                    manualCuePending -> "Cue…"
+                                    else -> "Cue B"
+                                },
+                                color = if (manualDeckBPlaying || manualCuePending) accent else Color.White,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(accent)
+                                .background(if (manualGliding) Color(0xFFFF6B81).copy(alpha = 0.22f) else accent)
+                                .border(
+                                    width = if (manualGliding) 1.dp else 0.dp,
+                                    color = if (manualGliding) Color(0xFFFF6B81) else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStartManualMixAutoGlide()
+                                    if (manualGliding) {
+                                        onCancelManualMixGlide()
+                                    } else {
+                                        onStartManualMixAutoGlide(glideSec)
+                                    }
                                 }
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                text = "Glide",
-                                color = Color(0xFF061A12),
+                                text = if (manualGliding) "Cancel" else "Glide",
+                                color = if (manualGliding) Color(0xFFFF8AA1) else Color(0xFF061A12),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -662,7 +717,7 @@ internal fun AudioMixerBottomSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "DECK A · $deckAPct%",
-                                color = accent.copy(alpha = 0.9f),
+                                color = accent.copy(alpha = 0.92f),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp,
@@ -674,6 +729,12 @@ internal fun AudioMixerBottomSheet(
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = formatMixClock(deckATime.first, deckATime.second),
+                                color = Wa.DarkMuted,
+                                fontSize = 10.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                             )
                         }
                         Column(
@@ -695,30 +756,99 @@ internal fun AudioMixerBottomSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            Text(
+                                text = formatMixClock(deckBTime.first, deckBTime.second),
+                                color = Wa.DarkMuted,
+                                fontSize = 10.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
                         }
                     }
 
+                    // Active track (left side = Deck A accent) | Inactive track (right side = Deck B blue)
                     Slider(
                         value = manualMixPos.coerceIn(0f, 1f),
                         onValueChange = { onManualMixPosChange(it) },
+                        onValueChangeFinished = { onManualMixPosFinished() },
                         valueRange = 0f..1f,
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
-                            activeTrackColor = Color(0xFF72C6FF),
-                            inactiveTrackColor = accent.copy(alpha = 0.72f),
+                            activeTrackColor = accent,
+                            inactiveTrackColor = Color(0xFF72C6FF).copy(alpha = 0.65f),
                         ),
                     )
+
+                    // Quick inline DJ mix style selector so user can swap FX mid-mix without leaving sheet
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DjMixStyle.ALL.forEach { style ->
+                            val selected = DjMixStyle.coerce(djMixStyle) == style
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) accent.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectDjMixStyle(style)
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = DjMixStyle.shortLabel(style),
+                                    color = if (selected) accent else Color(0xFFB5BCC4),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Slide right to drop Deck B · synced on finish",
-                            color = Wa.DarkMuted,
-                            fontSize = 10.5.sp,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Glide:",
+                                color = Wa.DarkMuted,
+                                fontSize = 10.5.sp,
+                            )
+                            listOf(2.0, 4.0, 8.0).forEach { sec ->
+                                val selected = glideSec == sec
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) accent.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            glideSec = sec
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "${sec.roundToInt()}s",
+                                        color = if (selected) accent else Wa.DarkMuted,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
                         if (manualMixActive || manualMixPos > 0.02f) {
                             Text(
                                 text = "Reset",
@@ -732,6 +862,12 @@ internal fun AudioMixerBottomSheet(
                                         onResetManualMix()
                                     }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        } else {
+                            Text(
+                                text = "Release right to drop",
+                                color = Wa.DarkMuted,
+                                fontSize = 10.5.sp,
                             )
                         }
                     }
@@ -2300,3 +2436,14 @@ internal fun UnifiedAddSongSheet(
         }
     }
 }
+
+private fun formatMixClock(posMs: Long, durMs: Long): String {
+    fun fmt(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        return "$min:${sec.toString().padStart(2, '0')}"
+    }
+    return if (durMs > 0L) "${fmt(posMs)} / ${fmt(durMs)}" else fmt(posMs)
+}
+

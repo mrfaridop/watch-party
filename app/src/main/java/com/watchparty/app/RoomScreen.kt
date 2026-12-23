@@ -881,10 +881,13 @@ fun RoomScreen(
                             isSpotifyTrack = isSpotifyTrack,
                             isDriveTrack = isDriveTrack,
                             crossfadeActive = controller.crossfadeActive,
+                            manualMixActive = controller.manualMixActive,
+                            manualMixPos = controller.manualMixPos,
                             queueCount = videoQueue.size,
                             palette = livePalette,
                             onOpenQueue = { showQueueSheet = true },
                             onOpenAddSong = { showAddSongSheet = true },
+                            onOpenAudioMixer = { showAudioMixerSheet = true },
                         )
 
                         PlayerStatusBanner(
@@ -1076,11 +1079,18 @@ fun RoomScreen(
             manualMixActive = controller.manualMixActive,
             manualDeckBReady = controller.manualDeckBReady,
             manualDeckBPlaying = controller.manualDeckBPlaying,
+            manualGliding = controller.manualGliding,
+            manualCuePending = controller.manualCuePending,
             manualMixPos = controller.manualMixPos,
+            readDeckATimeMs = { controller.readDeckATimeMs() },
+            readDeckBTimeMs = { controller.readDeckBTimeMs() },
             onPrepareManualDeckB = { controller.prepareManualDeckB(mixNextVid) },
             onManualMixPosChange = { pos -> controller.setManualMixPosition(pos, mixNextVid) },
+            onManualMixPosFinished = { controller.finishManualMix(mixNextVid) },
             onToggleManualDeckBCue = { controller.toggleManualDeckBCue(mixNextVid) },
-            onStartManualMixAutoGlide = { controller.startManualMixAutoGlide(mixNextVid) },
+            onRestartManualDeckB = { controller.restartManualDeckB() },
+            onStartManualMixAutoGlide = { sec -> controller.startManualMixAutoGlide(mixNextVid, sec) },
+            onCancelManualMixGlide = { controller.cancelManualMixGlide() },
             onResetManualMix = { controller.resetManualMix() },
             onToggleVoiceMute = { voiceManager.toggleMute() },
             onEnableOrRetryVoice = { ensureVoiceStarted() },
@@ -1779,19 +1789,23 @@ private fun NowPlayingActionStrip(
     isSpotifyTrack: Boolean,
     isDriveTrack: Boolean = false,
     crossfadeActive: Boolean,
+    manualMixActive: Boolean = false,
+    manualMixPos: Float = 0f,
     queueCount: Int,
     palette: AmbientPalette,
     onOpenQueue: () -> Unit,
     onOpenAddSong: () -> Unit,
+    onOpenAudioMixer: () -> Unit = {},
 ) {
     val djStyle by AppSettingsStore.djMixStyleFlow.collectAsState()
+    val mixVisualActive = crossfadeActive || manualMixActive
     val stripBorderColor by animateColorAsState(
-        targetValue = if (crossfadeActive) palette.accent.copy(alpha = 0.72f) else palette.border,
+        targetValue = if (mixVisualActive) palette.accent.copy(alpha = 0.72f) else palette.border,
         animationSpec = tween(320),
         label = "stripBorder",
     )
     val eqColor = when {
-        crossfadeActive -> palette.accent
+        mixVisualActive -> palette.accent
         isDriveTrack -> Color(0xFF4285F4)
         isSpotifyTrack -> Color(0xFF1DB954)
         else -> palette.accent
@@ -1802,8 +1816,9 @@ private fun NowPlayingActionStrip(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (crossfadeActive) palette.container.copy(alpha = 0.65f) else palette.surfaceMid.copy(alpha = 0.80f))
-            .border(if (crossfadeActive) 1.25.dp else 1.dp, stripBorderColor, RoundedCornerShape(16.dp))
+            .background(if (mixVisualActive) palette.container.copy(alpha = 0.65f) else palette.surfaceMid.copy(alpha = 0.80f))
+            .border(if (mixVisualActive) 1.25.dp else 1.dp, stripBorderColor, RoundedCornerShape(16.dp))
+            .clickable(enabled = manualMixActive) { onOpenAudioMixer() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1815,7 +1830,7 @@ private fun NowPlayingActionStrip(
                 maxHeight = 14.dp,
                 barWidth = 3.dp,
                 barSpacing = 2.dp,
-                crossfading = crossfadeActive,
+                crossfading = mixVisualActive,
             )
         } else {
             Box(
@@ -1839,12 +1854,13 @@ private fun NowPlayingActionStrip(
             Text(
                 text = when {
                     !hasVideo -> "Tap + Add for YouTube, Spotify, or Drive"
+                    manualMixActive -> "Deck B mixed · ${(manualMixPos * 100f).toInt().coerceIn(0, 100)}% · Tap to adjust"
                     crossfadeActive -> "Mixing · ${DjMixStyle.label(djStyle)}"
                     isDriveTrack -> "Google Drive · Live Sync"
                     isSpotifyTrack -> "Spotify Sync · High Clarity"
                     else -> "YouTube Sync · Live"
                 },
-                color = if (crossfadeActive) palette.accent else Wa.DarkMuted,
+                color = if (mixVisualActive) palette.accent else Wa.DarkMuted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
