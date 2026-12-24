@@ -2430,7 +2430,7 @@ class ExoYoutubePlayer(context: Context) {
 
     /** Stops and releases any pre-buffered standby ExoPlayer deck cleanly. */
     fun clearStandbyDeck() {
-        if (manualMixActive) {
+        if (manualMixActive || manualGliding || manualCuePending) {
             resetManualMix(keepStandby = false)
         }
         standbyGen++

@@ -411,6 +411,12 @@ class RoomPlaybackController(
 
     fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null) {
         val prevVid = loadedVideoId
+        if (prevVid == videoId && player.isReady()) {
+            leaderId = vm.clientId
+            player.cancelCrossfade(snapToFull = true)
+            doPlay(0.0)
+            return
+        }
         val wasPlayingDifferent = !paused && prevVid.isNotBlank() && prevVid != videoId
         val effectiveCf = crossfadeSec ?: if (wasPlayingDifferent) {
             computeCrossfadeSeconds(

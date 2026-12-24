@@ -2445,6 +2445,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearQueue() {
+        playlistQueueJob?.cancel()
+        playlistQueueJob = null
         if (_videoQueue.value.isEmpty()) return
         _videoQueue.value = emptyList()
         client?.sendQueue(emptyList())
@@ -2462,8 +2464,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun playNextFromQueue(): String? {
         val current = _videoQueue.value
         if (current.isEmpty()) return null
-        val next = current.first()
-        val remaining = current.drop(1)
+        val cur = _currentVideoId.value
+        val idx = current.indexOfFirst { it != cur }
+        if (idx < 0) {
+            _videoQueue.value = emptyList()
+            client?.sendQueue(emptyList())
+            return null
+        }
+        val next = current[idx]
+        val remaining = current.drop(idx + 1)
         _videoQueue.value = remaining
         switchCurrentVideo(next)
         client?.sendNextWithQueue(next, remaining)

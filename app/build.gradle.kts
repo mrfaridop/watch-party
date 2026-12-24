@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 137
-        versionName = "1.1.21"
+        versionCode = 138
+        versionName = "1.1.22"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.21 (Build 137): Added 0-minute wait Smart Voice Hold (Agora connects only when 2+ peers are in the room) and ultra-low-latency Agora DataStream sync for Play/Pause/Seek/Queue, Crossfade/Style, live Music Volume slider, Reactions, Typing, and live Manual Mix Deck (Cue B, slider, Auto-Glide, Force Drop, Reset) with automatic Firestore fallback.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.22 (Build 138): Fixed Firestore rules mismatch on queue writes (fixing Next song repeat and Clear Queue bounce-back), added duplicate guard in playNextFromQueue, cancelled background playlist fetches on Clear Queue, cleaned pending Cue/Glide state on queue clear, and hardened cross-thread voice state visibility.")
     }
 
     val unifiedKeystoreB64 = (

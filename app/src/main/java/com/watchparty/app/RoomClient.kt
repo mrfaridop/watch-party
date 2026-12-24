@@ -220,6 +220,7 @@ class RoomClient(
     private var lastHandledLiveVolumeSeq = 0L
     private var lastHandledCrossfadeSeq = 0L
     private var lastHandledQueueSeq = 0L
+    private var lastFastQueueGraceUntilMs = 0L
     private var lastEmittedQueue: List<String> = emptyList()
     private var lastServerQueue: List<String> = emptyList()
     private var inFlightQueueWrites = 0
@@ -485,8 +486,6 @@ class RoomClient(
             ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
             ?.take(MAX_QUEUE_SIZE)
             ?: emptyList()
-        val queueSeq = snap.getLong("queueSeq") ?: 0L
-        bumpSeqAbove(queueSeq)
 
         val reactionId = snap.getString("lastReactionId").orEmpty()
         val reactionEmoji = snap.getString("lastReactionEmoji").orEmpty()
@@ -541,11 +540,18 @@ class RoomClient(
         var playerCmdToEmit: PlayerCmd? = null
 
         synchronized(stateLock) {
+            val prevServerQueue = lastServerQueue
             lastServerQueue = rawQueue
-            val allowQueueFromSnap = queueSeq == 0L || queueSeq >= lastHandledQueueSeq
-            if (inFlightQueueWrites == 0 && allowQueueFromSnap && rawQueue != lastEmittedQueue) {
+            val serverQueueChanged = rawQueue != prevServerQueue
+            val underFastGrace = SystemClock.elapsedRealtime() < lastFastQueueGraceUntilMs
+            val supersededByNewerAction = (action == "load" || action == "next" || action == "prev") &&
+                actionSeq in 1 until lastHandledQueueSeq
+            if (inFlightQueueWrites == 0 &&
+                rawQueue != lastEmittedQueue &&
+                (!underFastGrace || serverQueueChanged) &&
+                !supersededByNewerAction
+            ) {
                 lastEmittedQueue = rawQueue
-                if (queueSeq > lastHandledQueueSeq) lastHandledQueueSeq = queueSeq
                 queueChangedToEmit = rawQueue
             }
 
@@ -1049,7 +1055,6 @@ class RoomClient(
                     )
                     if (cleanQueue != null) {
                         payload["queue"] = cleanQueue
-                        payload["queueSeq"] = seq
                     }
                     roomRef.update(payload).await()
                 }
@@ -1148,7 +1153,6 @@ class RoomClient(
                     roomRef.update(
                         mapOf(
                             "queue" to clean,
-                            "queueSeq" to seq,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()
@@ -1301,6 +1305,7 @@ class RoomClient(
                     lastT = adjT
                     if (packet.queue != null && packet.seq > lastHandledQueueSeq) {
                         lastHandledQueueSeq = packet.seq
+                        lastFastQueueGraceUntilMs = SystemClock.elapsedRealtime() + 2_500L
                         if (packet.queue != lastEmittedQueue) {
                             lastEmittedQueue = packet.queue
                             queueToEmit = packet.queue
@@ -1328,6 +1333,7 @@ class RoomClient(
                 synchronized(stateLock) {
                     if (packet.seq <= lastHandledQueueSeq) return
                     lastHandledQueueSeq = packet.seq
+                    lastFastQueueGraceUntilMs = SystemClock.elapsedRealtime() + 2_500L
                     if (packet.queue != lastEmittedQueue) {
                         lastEmittedQueue = packet.queue
                         emit = packet.queue

@@ -118,10 +118,10 @@ class VoiceCallManager(
     private var audioDeviceDebounceJob: Job? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var audioModeListener: AudioManager.OnModeChangedListener? = null
-    private var latestPeers: List<Peer> = emptyList()
-    private var remoteAgoraUid: Int = 0
+    @Volatile private var latestPeers: List<Peer> = emptyList()
+    @Volatile private var remoteAgoraUid: Int = 0
     private val agoraLocalUid: Int = AgoraTokenProvider.deterministicUidFor(myClientId)
-    private var agoraGeneration: Long = 0L
+    @Volatile private var agoraGeneration: Long = 0L
     private var lastRemoteSpeechAtMs: Long = 0L
 
     init {
