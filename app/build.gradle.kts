@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.23 (Build 139): Added live Camera On/Off status badge ('Cam On' / 'Cam Off') next to Call status in Admin Dashboard Devices tab with instant PresenceService updates and hardened Firestore rules validation.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.23 (Build 139): Added live Camera On/Off status badge (Cam On / Cam Off) next to Call status in Admin Dashboard Devices tab with instant PresenceService updates and hardened Firestore rules validation.")
     }
 
     val unifiedKeystoreB64 = (
