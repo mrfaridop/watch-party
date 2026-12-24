@@ -38,8 +38,7 @@ class WpFirebaseMessagingService : FirebaseMessagingService() {
         AppSettingsStore.init(applicationContext)
         com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(applicationContext)
         com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(applicationContext)
-        com.watchparty.app.core.keepalive.PresenceService.start(applicationContext)
-        com.watchparty.app.core.sync.DeviceHeartbeatWorker.runExpeditedNow(applicationContext)
+        com.watchparty.app.core.keepalive.PresenceService.start(applicationContext, allowFallbackWorker = false)
         val data = message.data
         val type = data["type"].orEmpty().trim().lowercase()
 
@@ -47,12 +46,19 @@ class WpFirebaseMessagingService : FirebaseMessagingService() {
             "room_invite", "group_invite" -> {
                 val roomCode = data["roomCode"].orEmpty().trim().uppercase()
                 if (roomCode.length != 12) return
+                if (com.watchparty.app.core.keepalive.PresenceService.activeRoomCode == roomCode) return
                 val fromName = data["fromName"].orEmpty().trim()
                     .ifBlank { data["groupTitle"].orEmpty().trim() }
                     .ifBlank { "Friend" }
                 val fromEmail = data["fromEmail"].orEmpty().trim().lowercase()
+                val myEmail = com.watchparty.app.core.push.WatchPartyFirebase.auth(applicationContext)
+                    ?.currentUser?.email?.trim()?.lowercase().orEmpty()
+                if (myEmail.isNotBlank() && fromEmail == myEmail) return
                 val inviteId = data["inviteId"].orEmpty().trim()
                 val inviteAtMs = data["inviteAtMs"]?.toLongOrNull() ?: System.currentTimeMillis()
+                val ageMs = com.watchparty.app.ServerClock.nowMs() - inviteAtMs
+                if (ageMs !in -45_000L..150_000L) return
+                if (!RoomInviteNotifier.claimInviteNotification(roomCode, inviteId)) return
                 RoomInviteNotifier.showIncomingInviteNotification(
                     context = applicationContext,
                     invite = IncomingRoomInvite(
@@ -94,15 +100,21 @@ class WpFirebaseMessagingService : FirebaseMessagingService() {
                 )
             }
         }
+        val normalizedRoom = roomCode.trim().uppercase()
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (roomCode.length == 12) {
-                putExtra(RoomInviteNotifier.EXTRA_ROOM_CODE, roomCode.uppercase())
+            if (normalizedRoom.length == 12) {
+                putExtra(RoomInviteNotifier.EXTRA_ROOM_CODE, normalizedRoom)
             }
+        }
+        val chatNotifId = if (normalizedRoom.length == 12) {
+            600_000 + (normalizedRoom.hashCode() and 0x7FFF)
+        } else {
+            640_000 + ((System.currentTimeMillis() / 100L) % 9_000L).toInt()
         }
         val pi = PendingIntent.getActivity(
             this,
-            51_000 + (roomCode.hashCode() and 0x7FF),
+            chatNotifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -116,7 +128,7 @@ class WpFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pi)
             .build()
         try {
-            NotificationManagerCompat.from(this).notify(51_000 + (System.currentTimeMillis() % 900).toInt(), notif)
+            NotificationManagerCompat.from(this).notify(chatNotifId, notif)
         } catch (_: Throwable) {
         }
     }

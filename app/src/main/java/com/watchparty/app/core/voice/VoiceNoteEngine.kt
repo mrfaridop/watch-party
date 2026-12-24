@@ -98,6 +98,8 @@ class VoiceNoteEngine(private val context: Context) {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
+            recorder = rec
+            currentFile = file
             rec.setAudioSource(MediaRecorder.AudioSource.MIC)
             rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -106,9 +108,7 @@ class VoiceNoteEngine(private val context: Context) {
             rec.setOutputFile(file.absolutePath)
             rec.prepare()
             rec.start()
-            recorder = rec
-            currentFile = file
-            recordStartMs = System.currentTimeMillis()
+            recordStartMs = android.os.SystemClock.elapsedRealtime()
             _recordingElapsedSec.value = 0
             _liveAmplitude.value = 0f
             _recording.value = true
@@ -123,7 +123,7 @@ class VoiceNoteEngine(private val context: Context) {
     fun stopRecording(save: Boolean): RecordedVoiceNote? {
         if (!_recording.value) return null
         main.removeCallbacks(recordTicker)
-        val elapsedMs = (System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)
+        val elapsedMs = (android.os.SystemClock.elapsedRealtime() - recordStartMs).coerceAtLeast(0L)
         val file = currentFile
         val rec = recorder
         recorder = null

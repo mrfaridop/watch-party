@@ -21,6 +21,7 @@ enum class VoiceQualityTier(
 class AdaptiveVoiceQualityController(
     initialTier: VoiceQualityTier = VoiceQualityTier.BALANCED,
 ) {
+    @Volatile
     var currentTier: VoiceQualityTier = initialTier
         private set
 
@@ -58,7 +59,7 @@ class AdaptiveVoiceQualityController(
 
     /** Feed Agora onRtcStats(lastmileDelay, txPacketLossRate, rxPacketLossRate). Returns new tier if switch is recommended. */
     fun onRtcStats(rttMs: Int, txLossPct: Int, rxLossPct: Int): VoiceQualityTier? {
-        if (rttMs > 0) lastRttMs = rttMs
+        lastRttMs = if (rttMs > 0) rttMs else 0
         val maxLoss = maxOf(txLossPct, rxLossPct).coerceIn(0, 100)
         lastLossPct = maxLoss
         return evaluate()

@@ -148,7 +148,7 @@ class PresenceService : Service() {
             }
         }
 
-        fun start(context: Context) {
+        fun start(context: Context, allowFallbackWorker: Boolean = true) {
             if (sRunning) {
                 syncAccountNow(context)
                 return
@@ -166,7 +166,9 @@ class PresenceService : Service() {
                     app.startService(i)
                 } catch (inner: Throwable) {
                     Log.w(TAG, "PresenceService start deferred: ${inner.message ?: t.message}")
-                    DeviceHeartbeatWorker.runExpeditedNow(app)
+                    if (allowFallbackWorker) {
+                        DeviceHeartbeatWorker.runExpeditedNow(app)
+                    }
                 }
             }
         }

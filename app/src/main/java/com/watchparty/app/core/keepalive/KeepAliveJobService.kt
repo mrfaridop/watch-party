@@ -45,12 +45,14 @@ class KeepAliveJobService : JobService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    @Volatile private var jobStopped = false
 
     override fun onStartJob(params: JobParameters?): Boolean {
         val appCtx = applicationContext
+        jobStopped = false
         KeepAliveAlarm.schedule(appCtx, KeepAliveAlarm.PERIOD_MS)
         DeviceHeartbeatWorker.schedulePeriodic(appCtx)
-        PresenceService.start(appCtx)
+        PresenceService.start(appCtx, allowFallbackWorker = false)
         activeJob?.cancel()
         activeJob = scope.launch {
             try {
@@ -62,15 +64,25 @@ class KeepAliveJobService : JobService() {
                     )
                 }
             } finally {
-                jobFinished(params, false)
+                if (!jobStopped) {
+                    jobFinished(params, false)
+                }
             }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
+        jobStopped = true
         activeJob?.cancel()
         activeJob = null
         return false
+    }
+
+    override fun onDestroy() {
+        jobStopped = true
+        activeJob?.cancel()
+        scope.coroutineContext[Job]?.cancel()
+        super.onDestroy()
     }
 }

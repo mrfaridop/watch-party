@@ -463,6 +463,7 @@ class WatchPartyDb private constructor(context: Context) :
         if (statusRank(existing.status) >= statusRank(status)) return
         val cv = ContentValues().apply { put("status", status.name) }
         db.update("messages", cv, "room_code=? AND msg_id=?", arrayOf(roomCode, msgId))
+        refreshRoomMetaFromLatestMessage(db, roomCode)
         bumpRevision()
     }
 
@@ -473,21 +474,25 @@ class WatchPartyDb private constructor(context: Context) :
     }
 
     fun applyMessageEdit(roomCode: String, msgId: String, newText: String) {
+        val db = writableDatabase
         val cv = ContentValues().apply {
             put("text", newText)
             put("edited", 1)
         }
-        writableDatabase.update("messages", cv, "room_code=? AND msg_id=? AND deleted=0", arrayOf(roomCode, msgId))
+        db.update("messages", cv, "room_code=? AND msg_id=? AND deleted=0", arrayOf(roomCode, msgId))
+        refreshRoomMetaFromLatestMessage(db, roomCode)
         bumpRevision()
     }
 
     fun applyMessageDeleted(roomCode: String, msgId: String) {
+        val db = writableDatabase
         val cv = ContentValues().apply {
             put("text", ChatProtocol.DELETED_PLACEHOLDER)
             put("deleted", 1)
             put("reactions_json", "")
         }
-        writableDatabase.update("messages", cv, "room_code=? AND msg_id=?", arrayOf(roomCode, msgId))
+        db.update("messages", cv, "room_code=? AND msg_id=?", arrayOf(roomCode, msgId))
+        refreshRoomMetaFromLatestMessage(db, roomCode)
         bumpRevision()
     }
 
@@ -511,16 +516,31 @@ class WatchPartyDb private constructor(context: Context) :
         bumpRevision()
     }
 
-    fun clearRoomMessages(roomCode: String, beforeTs: Long = Long.MAX_VALUE) {
-        writableDatabase.delete("messages", "room_code=? AND ts<=?", arrayOf(roomCode, beforeTs.toString()))
-        if (beforeTs == Long.MAX_VALUE) {
-            val cv = ContentValues().apply {
-                put("last_msg_preview", "")
-                put("last_msg_ts", 0L)
-                put("unread_count", 0)
+    private fun refreshRoomMetaFromLatestMessage(db: SQLiteDatabase, roomCode: String) {
+        db.rawQuery(
+            "SELECT text, ts, is_mine, status FROM messages WHERE room_code=? ORDER BY ts DESC LIMIT 1",
+            arrayOf(roomCode),
+        ).use { c ->
+            val cv = ContentValues()
+            if (c.moveToFirst()) {
+                val rawText = c.getString(0).orEmpty()
+                cv.put("last_msg_preview", ChatProtocol.humanPreview(rawText).take(120))
+                cv.put("last_msg_ts", c.getLong(1))
+                cv.put("last_msg_mine", c.getInt(2))
+                cv.put("last_msg_status", c.getString(3).orEmpty().ifBlank { MessageStatus.SENT.name })
+            } else {
+                cv.put("last_msg_preview", "")
+                cv.put("last_msg_ts", 0L)
+                cv.put("unread_count", 0)
             }
-            writableDatabase.update("room_meta", cv, "room_code=?", arrayOf(roomCode))
+            db.update("room_meta", cv, "room_code=?", arrayOf(roomCode))
         }
+    }
+
+    fun clearRoomMessages(roomCode: String, beforeTs: Long = Long.MAX_VALUE) {
+        val db = writableDatabase
+        db.delete("messages", "room_code=? AND ts<=?", arrayOf(roomCode, beforeTs.toString()))
+        refreshRoomMetaFromLatestMessage(db, roomCode)
         bumpRevision()
     }
 

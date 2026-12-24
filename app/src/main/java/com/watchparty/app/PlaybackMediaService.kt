@@ -47,7 +47,14 @@ object ActivePlayerBridge {
     internal fun unregisterService(service: PlaybackMediaService) {
         if (activeService === service) {
             activeService = null
+            val f = controllerFuture
             controllerFuture = null
+            if (f != null) {
+                try {
+                    MediaController.releaseFuture(f)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -135,17 +142,17 @@ object ActivePlayerBridge {
                 }
             }
             activeService?.releaseSessionAndStop(expectedPlayer)
+            if (player == null) {
+                try {
+                    context.applicationContext.stopService(Intent(context.applicationContext, PlaybackMediaService::class.java))
+                } catch (_: Throwable) {
+                }
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             releaseWork()
         } else {
             mainHandler.post { releaseWork() }
-        }
-        if (player == null) {
-            try {
-                context.applicationContext.stopService(Intent(context.applicationContext, PlaybackMediaService::class.java))
-            } catch (_: Throwable) {
-            }
         }
     }
 }

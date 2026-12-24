@@ -47,6 +47,8 @@ class OutboxSyncWorker(
                     .build()
                 WorkManager.getInstance(context.applicationContext)
                     .enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.KEEP, req)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "WorkManager enqueue skipped: ${t.message}")
             }
@@ -92,6 +94,11 @@ class OutboxSyncWorker(
                     } else {
                         null
                     }
+                    if (!item.localFilePath.isNullOrBlank() && remoteUrl == null) {
+                        db.incrementOutboxAttempt(item.id, "Voice note upload failed")
+                        needsRetry = true
+                        continue
+                    }
                     if (remoteUrl != null) {
                         db.setMessageRemoteVoiceUrl(item.roomCode, item.msgId, remoteUrl)
                     }
@@ -122,6 +129,8 @@ class OutboxSyncWorker(
 
                 db.updateMessageStatus(item.roomCode, item.msgId, MessageStatus.SENT)
                 db.deleteOutboxItem(item.id)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 val alreadyDelivered = try {
                     msgRef.get().await().exists()

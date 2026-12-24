@@ -544,9 +544,9 @@ object AdminLiveTalkManager {
         val freshDoc = !ServerClock.calibrated || updatedAtMs <= 0L || (nowMs - updatedAtMs) <= 180_000L
         if (!freshStart || !freshDoc) return
 
-        // Don't interrupt an outgoing admin call if one is active; otherwise accept incoming call.
+        // Don't interrupt an active outgoing admin call.
         if (activeRole == AdminLiveTalkRole.CALLER) {
-            teardownSessionOnly(appCtx, stopFgs = false)
+            return
         }
 
         acceptIncomingCallInBackground(
@@ -698,7 +698,7 @@ object AdminLiveTalkManager {
         ) {
             return cur.selfMuted
         }
-        val nextMicActive = !nextMuted
+        val nextMicActive = !nextMuted && (nextMuted || !cur.micBlockedInBackground)
         _state.value = cur.copy(
             selfMuted = nextMuted,
             micBlockedInBackground = if (nextMuted) false else cur.micBlockedInBackground,
@@ -706,7 +706,15 @@ object AdminLiveTalkManager {
         )
         try {
             agoraEngine?.enableLocalAudio(nextMicActive)
-            agoraEngine?.muteLocalAudioStream(nextMuted)
+            agoraEngine?.muteLocalAudioStream(!nextMicActive)
+            if (nextMicActive) {
+                val opts = ChannelMediaOptions().apply {
+                    autoSubscribeAudio = true
+                    publishMicrophoneTrack = true
+                    clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
+                }
+                agoraEngine?.updateChannelMediaOptions(opts)
+            }
         } catch (_: Throwable) {
         }
         val docUid = activeCallDocTargetUid
@@ -736,8 +744,8 @@ object AdminLiveTalkManager {
             updateTargetNotification(
                 appCtx = appCtx,
                 callerName = cur.peerName,
-                micActive = nextMicActive && !_state.value.micBlockedInBackground,
-                muted = nextMuted,
+                micActive = nextMicActive,
+                muted = !nextMicActive,
             )
         }
         return nextMuted

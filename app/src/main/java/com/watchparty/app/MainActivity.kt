@@ -349,18 +349,6 @@ class MainActivity : FragmentActivity() {
             askedNotifPerm = true
             return
         }
-        // Never compete with the room's in-flight microphone / Bluetooth permission dialog.
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
         askedNotifPerm = true
         try {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -393,7 +381,9 @@ class MainActivity : FragmentActivity() {
             }
         }
         activeRoomController = null
-        VoiceForegroundService.onToggleMuteFromNotification = null
+        if (!VoiceForegroundService.isActive()) {
+            VoiceForegroundService.onToggleMuteFromNotification = null
+        }
         super.onDestroy()
     }
 

@@ -114,7 +114,7 @@ object IosGlass {
 }
 
 /** High-contrast foreground ink for vibrant or pastel accent buttons/pills. */
-fun Color.onAccentInk(): Color = if (luminance() > 0.45f) Color(0xFF06130F) else Color.White
+fun Color.onAccentInk(): Color = if (luminance() > 0.30f) Color(0xFF06130F) else Color.White
 
 /**
  * Quiet charcoal-slate / cool-frost ambient backdrop with a subtle iOS Blue top-right glow.
@@ -215,12 +215,14 @@ fun IosGlassCircleIcon(
     enabled: Boolean = true,
     accentBorder: Color? = null,
 ) {
-    val resolvedTint = tint ?: if (dark) Wa.DarkText else Wa.Ink
+    val resolvedTint = (tint ?: if (dark) Wa.DarkText else Wa.Ink).let {
+        if (enabled) it else it.copy(alpha = 0.42f)
+    }
     Box(
         modifier = modifier
             .size(size)
-            .iosGlassSurface(CircleShape, dark = dark, accentBorder = accentBorder, strong = false)
-            .hyperClickable(enabled = enabled, pressedScale = 0.92f, onClick = onClick),
+            .hyperClickable(enabled = enabled, pressedScale = 0.92f, onClick = onClick)
+            .iosGlassSurface(CircleShape, dark = dark, accentBorder = accentBorder, strong = false),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

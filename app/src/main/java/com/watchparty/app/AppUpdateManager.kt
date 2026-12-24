@@ -206,13 +206,7 @@ class AppUpdateManager(private val appContext: Context) {
         if (email == ADMIN_EMAIL) return true
         if (firestore == null || user.uid.isBlank()) return false
         return try {
-            val blocked = try {
-                firestore.collection("blockedUsers").document(user.uid).get().await().exists()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                false
-            }
+            val blocked = firestore.collection("blockedUsers").document(user.uid).get().await().exists()
             if (blocked) return false
             firestore.collection("admins").document(user.uid).get().await().exists()
         } catch (ce: CancellationException) {
@@ -224,6 +218,8 @@ class AppUpdateManager(private val appContext: Context) {
 
     fun clearSession() {
         checkJob?.cancel()
+        downloadJob?.cancel()
+        downloadJob = null
         latestReleaseListener?.remove()
         latestReleaseListener = null
         observingUid = null
@@ -231,6 +227,7 @@ class AppUpdateManager(private val appContext: Context) {
             it.copy(
                 isAdmin = false,
                 checking = false,
+                downloading = false,
                 publishing = false,
             )
         }

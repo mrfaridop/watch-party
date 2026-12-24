@@ -19,4 +19,13 @@
     <string name="label_offline_queue">ऑफलाइन मैसेज कतार</string>
     <string name="label_groups">ग्रुप Watch Party</string>
     <string name="label_google_drive">Google Drive</string>
+    <string name="filter_all">सभी</string>
+    <string name="filter_groups">ग्रुप्स</string>
+    <string name="filter_friends">दोस्त</string>
+    <string name="section_live_rooms">लाइव रूम</string>
+    <string name="section_friends">दोस्त</string>
+    <string name="sheet_start_new">नया शुरू करें</string>
+    <string name="header_sub_chats_ready">ग्लास सिंक · तैयार</string>
+    <string name="header_sub_chats_online_one">1 दोस्त ऑनलाइन · ग्लास सिंक</string>
+    <string name="header_sub_chats_online_many">%1$d दोस्त ऑनलाइन · ग्लास सिंक</string>
 </resources>

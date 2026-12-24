@@ -1008,11 +1008,25 @@ object YoutubeResolver {
                 )
                 for (candidateAudio in audioCandidates) {
                     if (probePairParallel(probeTarget.videoUrl!!, candidateAudio, ua, web, cookie)) {
+                        val cleanedAudioOptions = if (candidateAudio == raw.audioUrl) {
+                            raw.audioOptions
+                        } else {
+                            raw.audioOptions.filter { it.url == candidateAudio }.ifEmpty {
+                                listOf(
+                                    AudioQualityOption(
+                                        bitrateKbps = 128,
+                                        codec = "AAC",
+                                        itag = 140,
+                                        url = candidateAudio,
+                                    ),
+                                )
+                            }
+                        }
                         return raw.copy(
                             videoUrl = probeTarget.videoUrl,
                             audioUrl = candidateAudio,
                             fallbackAudioUrl = null,
-                            audioOptions = raw.audioOptions,
+                            audioOptions = cleanedAudioOptions,
                             muxedUrl = null,
                             hlsUrl = null,
                             dashUrl = null,

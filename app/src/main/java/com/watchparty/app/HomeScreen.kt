@@ -194,6 +194,12 @@ fun HomeScreen(
     BackHandler(enabled = !hasActiveMedia && pagerState.currentPage != 0) {
         pagerScope.launch { pagerState.animateScrollToPage(0) }
     }
+    BackHandler(
+        enabled = selectedTab == HomeTab.CHATS && (chatsSearchExpanded || chatsSearchQuery.isNotBlank()),
+    ) {
+        chatsSearchQuery = ""
+        chatsSearchExpanded = false
+    }
 
     var keepAliveStatus by remember { mutableStateOf(BackgroundKeepAlive.readStatus(context)) }
     var usageAccessGranted by remember { mutableStateOf(DeviceInstallTracker.hasUsageAccessPermission(context)) }
@@ -204,6 +210,10 @@ fun HomeScreen(
 
     // Check for app updates on launch and whenever Google Sign-In state resolves.
     LaunchedEffect(googleAccount.signedIn, googleAccount.uid) {
+        if (!googleAccount.signedIn) {
+            chatsSearchExpanded = false
+            chatsSearchQuery = ""
+        }
         vm.checkForUpdates(manual = false)
     }
 
@@ -751,19 +761,37 @@ private fun HomeMiniPlayerBar(
         null
     }
     val subline = when {
-        controller.crossfadeActive -> "Crossfading Deck B · Tap Room"
-        controller.manualDeckBReady -> "Deck B ready (45s RAM) · Tap Room"
-        else -> buildString {
-            append(roomTitle)
+        controller.crossfadeActive -> buildString {
+            append("Crossfading Deck B")
+            if (unread > 0) append(" · $unread new") else append(" · Tap Room")
+        }
+        controller.manualDeckBReady -> buildString {
+            append("Deck B ready (45s RAM)")
             if (dur > 0.0) {
                 append(" · ")
                 append(fmtDuration(pos))
-                append(" / ")
+                append("/")
                 append(fmtDuration(dur))
             }
+            if (unread > 0) append(" · $unread new") else if (dur <= 0.0) append(" · Tap Room")
+        }
+        else -> buildString {
+            val showingRoomInHeadline = songTitle.isNullOrBlank()
+            if (!showingRoomInHeadline) {
+                append(roomTitle)
+                if (dur > 0.0 || unread > 0) append(" · ")
+            }
+            if (dur > 0.0) {
+                append(fmtDuration(pos))
+                append(" / ")
+                append(fmtDuration(dur))
+            } else if (showingRoomInHeadline && unread == 0) {
+                append("Tap Room")
+            }
             if (unread > 0) {
-                append(" · $unread new")
-            } else {
+                if (dur > 0.0) append(" · ")
+                append("$unread new")
+            } else if (!showingRoomInHeadline && dur > 0.0) {
                 append(" · Tap Room")
             }
         }
@@ -913,29 +941,6 @@ private fun HomeMiniPlayerBar(
 }
 
 @Composable
-private fun SkipNextVectorIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.16f, h * 0.18f)
-            lineTo(w * 0.68f, h * 0.50f)
-            lineTo(w * 0.16f, h * 0.82f)
-            close()
-        }
-        drawPath(path = path, color = color)
-        drawRect(
-            color = color,
-            topLeft = Offset(w * 0.72f, h * 0.20f),
-            size = androidx.compose.ui.geometry.Size(w * 0.14f, h * 0.60f),
-        )
-    }
-}
-
-@Composable
 private fun HomeHeader(
     selectedTab: HomeTab,
     onlineFriendsCount: Int,
@@ -949,14 +954,14 @@ private fun HomeHeader(
 ) {
     val wp = LocalWpColors.current
     val chatsSub = when (onlineFriendsCount) {
-        0 -> "Glass sync · Ready"
-        1 -> "1 friend online · Glass sync"
-        else -> "$onlineFriendsCount friends online · Glass sync"
+        0 -> stringResource(R.string.header_sub_chats_ready)
+        1 -> stringResource(R.string.header_sub_chats_online_one)
+        else -> stringResource(R.string.header_sub_chats_online_many, onlineFriendsCount)
     }
     val (headerTitle, headerSubtitle) = when (selectedTab) {
         HomeTab.CHATS -> stringResource(R.string.app_name) to chatsSub
-        HomeTab.WATCH -> stringResource(R.string.nav_watch) to "Instant synced playback"
-        HomeTab.CALLS -> stringResource(R.string.nav_calls) to "Recent invites & voice rooms"
+        HomeTab.WATCH -> stringResource(R.string.nav_watch) to stringResource(R.string.header_sub_watch)
+        HomeTab.CALLS -> stringResource(R.string.nav_calls) to stringResource(R.string.header_sub_calls)
         HomeTab.SETTINGS -> stringResource(R.string.nav_settings) to "Watch Party $versionLabel"
     }
     Row(

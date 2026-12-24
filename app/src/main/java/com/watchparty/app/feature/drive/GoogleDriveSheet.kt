@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.watchparty.app.IosGlass
+import com.watchparty.app.onAccentInk
 import com.watchparty.app.Wa
 import com.watchparty.app.WaTextField
 import com.watchparty.app.iosGlassSurface
@@ -787,7 +788,11 @@ fun GoogleDriveSheet(
                             TextButton(onClick = {
                                 confirmDialog = null
                                 onShareFileToChat(dlg.file, false) { err ->
-                                    if (err == null) onDismiss()
+                                    if (err != null) {
+                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        onDismiss()
+                                    }
                                 }
                             }) {
                                 Text("Send Private Link", color = Wa.DarkText)
@@ -1091,7 +1096,7 @@ private fun DriveFileRow(
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = "Play from Drive",
-                    tint = Color(0xFF061A12),
+                    tint = accentColor.onAccentInk(),
                     modifier = Modifier.size(19.dp),
                 )
             }

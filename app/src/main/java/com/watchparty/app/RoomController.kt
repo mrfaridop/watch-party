@@ -619,12 +619,19 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         player.onManualMixCompleted = { vid ->
             controller.leaderId = vm.clientId
             controller.loadedVideoId = vid
+            val prevExo = player.exoPlayer
+            val dropPosSec = ((prevExo?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
+            val dropDurSec = ((prevExo?.duration?.takeIf { it > 0L } ?: 0L) / 1000.0).coerceAtLeast(0.0)
             controller.resetForLoad()
+            controller.buffering = false
+            controller.progress.position = dropPosSec
+            controller.progress.duration = dropDurSec
+            controller.progress.bufferedPosition = dropPosSec
+            controller.lastT = dropPosSec
             controller.paused = false
             controller.lastPaused = false
             controller.intendedPlaying = true
             controller.refPlaying = true
-            val dropPosSec = ((player.exoPlayer?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
             controller.refT = dropPosSec
             controller.refAt = controller.nowMs()
             controller.showReplay = false
@@ -1052,6 +1059,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     if (waiting) {
                         controller.lastT = t
                     } else {
+                        if (p == wantedPaused) {
+                            controller.pendingSince = 0L
+                        }
                         controller.lastPaused = p
                         controller.lastT = t
                         if (isLeader) {

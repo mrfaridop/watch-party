@@ -81,8 +81,7 @@ object AppLockManager {
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 if (errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
                     errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL ||
-                    errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT ||
-                    errorCode == BiometricPrompt.ERROR_HW_UNAVAILABLE
+                    errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT
                 ) {
                     unlock()
                     onResult(true, null)

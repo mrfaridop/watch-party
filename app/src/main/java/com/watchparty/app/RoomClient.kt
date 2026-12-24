@@ -168,6 +168,21 @@ class RoomClient(
     private var serverClockOffsetMs: Long? = null
 
     @Volatile
+    private var lastClockCalibratedActionSeq: Long = -1L
+
+    @Volatile
+    private var lastClockSeenVolumeSeq: Long = -1L
+
+    @Volatile
+    private var lastClockSeenCrossfadeSeq: Long = -1L
+
+    @Volatile
+    private var lastClockSeenClearedAt: Long = -1L
+
+    private val seenControlDocIds = HashSet<String>()
+    private var initialMessagesSnapshotPending = true
+
+    @Volatile
     private var running = false
 
     @Volatile
@@ -466,9 +481,26 @@ class RoomClient(
         bumpSeqAbove(crossfadeSeq)
 
         val now = System.currentTimeMillis()
-        if (actionBy == clientId && serverUpdatedMs != null && actionAt > 0L) {
-            serverClockOffsetMs = actionAt - serverUpdatedMs
+        val unrelatedUnchanged =
+            (lastClockSeenVolumeSeq == -1L || volumeSeq == lastClockSeenVolumeSeq) &&
+                (lastClockSeenCrossfadeSeq == -1L || crossfadeSeq == lastClockSeenCrossfadeSeq) &&
+                (lastClockSeenClearedAt == -1L || clearedAt == lastClockSeenClearedAt)
+        if (actionBy == clientId &&
+            serverUpdatedMs != null &&
+            actionAt > 0L &&
+            actionSeq > lastClockCalibratedActionSeq &&
+            !snap.metadata.isFromCache &&
+            unrelatedUnchanged
+        ) {
+            val candidateOffset = actionAt - serverUpdatedMs
+            if (kotlin.math.abs(candidateOffset) <= 10L * 60_000L) {
+                lastClockCalibratedActionSeq = actionSeq
+                serverClockOffsetMs = candidateOffset
+            }
         }
+        lastClockSeenVolumeSeq = volumeSeq
+        lastClockSeenCrossfadeSeq = crossfadeSeq
+        lastClockSeenClearedAt = clearedAt
         val refNow = serverNowMs()
         val actionKey = "$actionSeq:$actionBy:$action"
 
@@ -762,6 +794,8 @@ class RoomClient(
 
     private fun attachMessagesListener() {
         messagesListener?.remove()
+        initialMessagesSnapshotPending = true
+        synchronized(seenControlDocIds) { seenControlDocIds.clear() }
         messagesListener = roomRef.collection("messages")
             .orderBy("ts", Query.Direction.DESCENDING)
             .limit(80)
@@ -772,6 +806,8 @@ class RoomClient(
                     return@addSnapshotListener
                 }
                 val docs = snapshot?.documents?.asReversed() ?: return@addSnapshotListener
+                val isInitialBatch = initialMessagesSnapshotPending
+                initialMessagesSnapshotPending = false
                 val cutoff = chatClearedAtMs
                 val parsed = docs.mapNotNull { doc ->
                     val id = doc.getString("id") ?: doc.id
@@ -785,8 +821,19 @@ class RoomClient(
                     if (cutoff > 0L && effectiveTs <= cutoff) return@mapNotNull null
                     val isMine = senderCid == clientId || (senderUid.isNotBlank() && senderUid == auth.currentUser?.uid)
                     if (ChatProtocol.isControlMessage(text)) {
-                        ChatProtocol.parseControl(text)?.let { ev ->
-                            postMain { onControl(ev, senderUid, senderCid, isMine) }
+                        val isNewControl = synchronized(seenControlDocIds) {
+                            if (seenControlDocIds.size > 400) seenControlDocIds.clear()
+                            seenControlDocIds.add(id)
+                        }
+                        if (isNewControl && !doc.metadata.hasPendingWrites()) {
+                            ChatProtocol.parseControl(text)?.let { ev ->
+                                val skipInitialStale = isInitialBatch && ev is ChatControlEvent.Typing
+                                val skipSelfReactionEcho = senderCid == clientId &&
+                                    (ev is ChatControlEvent.Reaction || ev is ChatControlEvent.Edit)
+                                if (!skipInitialStale && !skipSelfReactionEcho) {
+                                    postMain { onControl(ev, senderUid, senderCid, isMine) }
+                                }
+                            }
                         }
                         return@mapNotNull null
                     }
@@ -922,7 +969,8 @@ class RoomClient(
 
         if (!roomReady) {
             synchronized(pendingLock) {
-                pendingPlayback = PendingPlayback(resolvedVid, playing, safePos, action, cleanQueue)
+                val mergedQueue = cleanQueue ?: pendingPlayback?.queue ?: pendingQueue
+                pendingPlayback = PendingPlayback(resolvedVid, playing, safePos, action, mergedQueue)
                 if (cleanQueue != null) pendingQueue = null
             }
             return
@@ -1088,13 +1136,13 @@ class RoomClient(
             synchronized(pendingLock) { pendingVolume = clamped.toFloat() }
             return
         }
-        val seq = nextSeq()
-        synchronized(stateLock) {
-            lastHandledVolumeSeq = seq
-        }
         scope.launch {
             try {
                 roomWriteMutex.withLock {
+                    val seq = nextSeq()
+                    synchronized(stateLock) {
+                        lastHandledVolumeSeq = seq
+                    }
                     roomRef.update(
                         mapOf(
                             "musicVolume" to clamped,
@@ -1119,13 +1167,13 @@ class RoomClient(
             synchronized(pendingLock) { pendingCrossfade = Triple(clampedMode, clampedSec, clampedStyle) }
             return
         }
-        val seq = nextSeq()
-        synchronized(stateLock) {
-            lastHandledCrossfadeSeq = seq
-        }
         scope.launch {
             try {
                 roomWriteMutex.withLock {
+                    val seq = nextSeq()
+                    synchronized(stateLock) {
+                        lastHandledCrossfadeSeq = seq
+                    }
                     roomRef.update(
                         mapOf(
                             "crossfadeMode" to clampedMode,
@@ -1477,19 +1525,25 @@ class RoomClient(
         cleanupScope.launch {
             withTimeoutOrNull(1_500L) {
                 try {
-                    ref.delete().await()
+                    peerWriteMutex.withLock {
+                        ref.delete().await()
+                    }
                 } catch (_: Throwable) {
                 }
                 if (inviteRef != null && myEmail.isNotBlank()) {
                     try {
-                        inviteRef.update(
-                            mapOf(
-                                "activeByEmail" to "",
-                                "activeByName" to "",
-                                "activeAtMs" to 0L,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        ).await()
+                        val invSnap = inviteRef.get().await()
+                        val curActiveBy = invSnap.getString("activeByEmail").orEmpty().trim().lowercase()
+                        if (curActiveBy.isBlank() || curActiveBy == myEmail) {
+                            inviteRef.update(
+                                mapOf(
+                                    "activeByEmail" to "",
+                                    "activeByName" to "",
+                                    "activeAtMs" to 0L,
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                ),
+                            ).await()
+                        }
                     } catch (_: Throwable) {
                     }
                 }

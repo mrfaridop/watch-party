@@ -154,6 +154,7 @@ class AdminControlManager {
             }
 
             // 2) Check whether this user is blocked (primary owner is never blocked)
+            var blockCheckFailed = false
             if (!primary && user.uid.isNotBlank()) {
                 try {
                     val bRef = firestore.collection(BLOCKED_COL).document(user.uid)
@@ -179,12 +180,13 @@ class AdminControlManager {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
-                    // Missing doc or offline -> treat as not blocked.
+                    // Do not grant Co-Admin gate bypass if block status failed to load.
+                    blockCheckFailed = true
                 }
             }
 
             // 3) Check Co-Admin role marker when verified, non-primary, and not blocked
-            if (!primary && blockInfo == null && user.isEmailVerified && user.uid.isNotBlank()) {
+            if (!primary && blockInfo == null && !blockCheckFailed && user.isEmailVerified && user.uid.isNotBlank()) {
                 try {
                     val aRef = firestore.collection(ADMINS_COL).document(user.uid)
                     val aSnap = if (forceServer) {

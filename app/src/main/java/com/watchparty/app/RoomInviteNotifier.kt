@@ -233,7 +233,7 @@ object RoomInviteNotifier {
             builder.setFullScreenIntent(fullScreenPi, true)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canFullScreen) {
             val caller = Person.Builder().setName(sender).setImportant(true).build()
             builder.setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(caller, cancelPi, joinPi),

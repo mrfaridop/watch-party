@@ -58,28 +58,37 @@ object AlbumColorExtractor {
             cache[cacheKey]?.let { return it }
         }
 
+        var failedFetch = false
         val extracted = withContext(Dispatchers.IO) {
             try {
-                val bmp = downloadThumbnail(cleanId) ?: return@withContext fallback
+                val bmp = downloadThumbnail(cleanId) ?: run {
+                    failedFetch = true
+                    return@withContext fallback
+                }
                 try {
                     paletteFromBitmap(bmp, fallback)
                 } finally {
                     bmp.recycle()
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Throwable) {
+                failedFetch = true
                 fallback
             }
         }
 
-        synchronized(lock) {
-            if (cache.size >= 48) {
-                val first = cache.entries.iterator()
-                if (first.hasNext()) {
-                    first.next()
-                    first.remove()
+        if (!failedFetch) {
+            synchronized(lock) {
+                if (cache.size >= 48) {
+                    val first = cache.entries.iterator()
+                    if (first.hasNext()) {
+                        first.next()
+                        first.remove()
+                    }
                 }
+                cache[cacheKey] = extracted
             }
-            cache[cacheKey] = extracted
         }
         return extracted
     }

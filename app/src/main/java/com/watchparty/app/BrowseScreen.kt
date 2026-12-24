@@ -414,8 +414,10 @@ class BrowseWebHolder(private val context: Context) {
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase() ?: return true
                 if (scheme == "http") {
-                    val upgraded = uri.toString().replaceFirst("http://", "https://", ignoreCase = true)
-                    view?.loadUrl(upgraded)
+                    if (request.isForMainFrame) {
+                        val upgraded = uri.toString().replaceFirst("http://", "https://", ignoreCase = true)
+                        view?.loadUrl(upgraded)
+                    }
                     return true
                 }
                 return scheme != "https"
@@ -483,10 +485,10 @@ class BrowseWebHolder(private val context: Context) {
                 resultMsg: Message?,
             ): Boolean {
                 if (destroyed || resultMsg == null) return false
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 val popup = createAuthPopupWebView()
                 closePopup()
                 popupWebView = popup
-                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
@@ -566,7 +568,9 @@ class BrowseWebHolder(private val context: Context) {
                 val rawUrl = uri.toString()
                 val scheme = uri.scheme?.lowercase() ?: return true
                 if (scheme == "http") {
-                    view?.loadUrl(rawUrl.replaceFirst("http://", "https://", ignoreCase = true))
+                    if (request.isForMainFrame) {
+                        view?.loadUrl(rawUrl.replaceFirst("http://", "https://", ignoreCase = true))
+                    }
                     return true
                 }
                 if (scheme != "https") {
@@ -599,8 +603,10 @@ class BrowseWebHolder(private val context: Context) {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = true
+                allowFileAccess = false
+                allowContentAccess = false
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
                 userAgentString = if (spotifyDesktopMode) cleanDesktopUa else cleanMobileUa
             }
             val cm = CookieManager.getInstance()
@@ -649,7 +655,9 @@ class BrowseWebHolder(private val context: Context) {
                     val uri = request?.url ?: return true
                     val scheme = uri.scheme?.lowercase() ?: return true
                     if (scheme == "http") {
-                        view?.loadUrl(uri.toString().replaceFirst("http://", "https://", ignoreCase = true))
+                        if (request.isForMainFrame) {
+                            view?.loadUrl(uri.toString().replaceFirst("http://", "https://", ignoreCase = true))
+                        }
                         return true
                     }
                     return scheme != "https"
@@ -664,9 +672,14 @@ class BrowseWebHolder(private val context: Context) {
         try {
             pop.stopLoading()
             pop.onPause()
-            pop.loadUrl("about:blank")
             (pop.parent as? ViewGroup)?.removeView(pop)
-            pop.destroy()
+            pop.post {
+                try {
+                    pop.loadUrl("about:blank")
+                    pop.destroy()
+                } catch (_: Throwable) {
+                }
+            }
         } catch (_: Throwable) {
         }
     }

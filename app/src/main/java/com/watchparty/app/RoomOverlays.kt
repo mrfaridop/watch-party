@@ -1087,8 +1087,14 @@ private fun BottomPlayerBar(
                 )
             }
         }
-        if (duration > 0.0) {
-            val bufferedFraction = (buffered / duration).toFloat().coerceIn(0f, 1f)
+        if (duration > 0.0 && duration.isFinite()) {
+            val safeDuration = duration.toFloat().coerceAtLeast(0.01f)
+            val safePos = (if (userSeeking) seekValue else position.toFloat())
+                .let { if (it.isFinite()) it else 0f }
+                .coerceIn(0f, safeDuration)
+            val bufferedFraction = (buffered / duration).let {
+                if (it.isFinite()) it.toFloat().coerceIn(0f, 1f) else 0f
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1112,11 +1118,10 @@ private fun BottomPlayerBar(
                     )
                 }
                 Slider(
-                    value = (if (userSeeking) seekValue else position.toFloat())
-                        .coerceIn(0f, duration.toFloat()),
+                    value = safePos,
                     onValueChange = onSeekChange,
                     onValueChangeFinished = onSeekFinished,
-                    valueRange = 0f..duration.toFloat(),
+                    valueRange = 0f..safeDuration,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp),
@@ -1895,7 +1900,9 @@ internal fun ReplayOverlay(
 
     if (!showGrid) {
         Box(
-            modifier = modifier.background(Color(0xFF000000).copy(alpha = 0.52f)),
+            modifier = modifier
+                .background(Color(0xFF000000).copy(alpha = 0.52f))
+                .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             if (onExitFullscreen != null) {
@@ -1997,6 +2004,7 @@ internal fun ReplayOverlay(
     Column(
         modifier = modifier
             .background(Color(0xEB090E13))
+            .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
             .padding(
                 horizontal = if (isFullscreen) 18.dp else 8.dp,
                 vertical = if (isFullscreen) 12.dp else 6.dp,
@@ -2069,7 +2077,7 @@ internal fun ReplayOverlay(
                             )
                         }
                         Text(
-                            text = "${remainingSec.coerceAtLeast(1)}",
+                            text = if (remainingSec > 0) "$remainingSec" else "…",
                             color = Color.White,
                             fontSize = if (isFullscreen) 12.sp else 10.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -2352,7 +2360,7 @@ internal fun QueueStrip(
         ) {
             itemsIndexed(
                 items = videoQueue,
-                key = { _, vid -> vid },
+                key = { index, vid -> "$index:$vid" },
             ) { index, vid ->
                 val title = videoTitles[vid]?.takeIf { it.isNotBlank() } ?: vid
                 Row(

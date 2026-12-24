@@ -113,7 +113,10 @@ class DeviceHeartbeatWorker(
         return try {
             KeepAliveJobService.schedule(appCtx)
             KeepAliveAlarm.schedule(appCtx, KeepAliveAlarm.PERIOD_MS)
-            PresenceService.start(appCtx)
+            PresenceService.start(appCtx, allowFallbackWorker = false)
+            if (com.watchparty.app.core.push.WatchPartyFirebase.auth(appCtx)?.currentUser == null) {
+                return Result.success()
+            }
             val ok = BackgroundPresenceSync.syncAndCheckInvites(
                 context = appCtx,
                 forceCheckin = true,

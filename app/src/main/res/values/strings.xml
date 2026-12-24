@@ -19,4 +19,13 @@
     <string name="label_offline_queue">Offline Message Queue</string>
     <string name="label_groups">Group Watch Parties</string>
     <string name="label_google_drive">Google Drive</string>
+    <string name="filter_all">All</string>
+    <string name="filter_groups">Groups</string>
+    <string name="filter_friends">Friends</string>
+    <string name="section_live_rooms">Live Rooms</string>
+    <string name="section_friends">Friends</string>
+    <string name="sheet_start_new">Start New</string>
+    <string name="header_sub_chats_ready">Glass sync · Ready</string>
+    <string name="header_sub_chats_online_one">1 friend online · Glass sync</string>
+    <string name="header_sub_chats_online_many">%1$d friends online · Glass sync</string>
 </resources>

@@ -490,7 +490,11 @@ class ExoYoutubePlayer(context: Context) {
 
     fun ensureViewAttached() {
         val pv = playerView ?: return
-        val desired = if (pendingSurfaceSwap && outgoingPlayer != null) outgoingPlayer else player
+        val desired = when {
+            pendingSurfaceSwap && outgoingPlayer != null -> outgoingPlayer
+            manualMixActive && manualMixPos >= 0.5f && standbyPlayer != null -> standbyPlayer
+            else -> player
+        }
         if (desired != null && pv.player !== desired) {
             pv.player = desired
         }
@@ -582,6 +586,7 @@ class ExoYoutubePlayer(context: Context) {
         djMixStyle = coerced
         if (manualMixActive) {
             manualMixStyle = coerced
+            applyEffectivePlaybackSpeed()
             val (gainA, gainB) = applyDjTransitionAt(
                 p = manualMixPos.toDouble(),
                 style = coerced,
@@ -1350,6 +1355,7 @@ class ExoYoutubePlayer(context: Context) {
             manualGlideJob?.cancel()
             manualGlideJob = null
             manualGliding = false
+            applyEffectivePlaybackSpeed()
         }
         val pos = rawPos.coerceIn(0f, 1f)
         if (nextVideoId.isBlank() || nextVideoId == currentVideoId) return
@@ -1636,6 +1642,7 @@ class ExoYoutubePlayer(context: Context) {
         }
 
         crossfadeRampJob = scope.launch(Dispatchers.Main) {
+            val myJob = coroutineContext[kotlinx.coroutines.Job]
             val startAt = android.os.SystemClock.elapsedRealtime()
             try {
                 while (true) {
@@ -1665,13 +1672,16 @@ class ExoYoutubePlayer(context: Context) {
                     delay(33L)
                 }
             } finally {
-                crossfadeInGain = 1.0f
-                inDj?.resetFx()
-                releaseOutgoingPlayer()
-                applyVolume()
-                setCrossfadeActive(false)
-                if (kotlin.math.abs(djTempSpeedMultiplier - 1.0f) >= 0.005f) {
-                    startBeatmatchGlideBack()
+                if (crossfadeRampJob === myJob) {
+                    crossfadeRampJob = null
+                    crossfadeInGain = 1.0f
+                    inDj?.resetFx()
+                    releaseOutgoingPlayer()
+                    applyVolume()
+                    setCrossfadeActive(false)
+                    if (kotlin.math.abs(djTempSpeedMultiplier - 1.0f) >= 0.005f) {
+                        startBeatmatchGlideBack()
+                    }
                 }
             }
         }
@@ -2165,9 +2175,33 @@ class ExoYoutubePlayer(context: Context) {
                                     if (manualCuePending && standbyVideoId.isNotBlank()) {
                                         manualCuePending = false
                                         toggleManualDeckBCue(standbyVideoId, standbyIsSpotify)
+                                    } else if (manualMixActive && manualMixPos > 0.01f && !manualDeckBPlaying) {
+                                        syncManualDeckBTempo(sExo)
+                                        try {
+                                            val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
+                                                standbyDjProcessor!!.detectedIntroCueMs
+                                            } else 0L
+                                            if (cueMs > 0L && sExo.currentPosition < 200L) sExo.seekTo(cueMs)
+                                            sExo.playWhenReady = true
+                                            manualDeckBPlaying = true
+                                            if (manualMixPos >= 0.5f && playerView?.player !== sExo) {
+                                                playerView?.player = sExo
+                                            }
+                                        } catch (_: Throwable) {}
+                                        notifyManualMixState()
                                     } else {
                                         notifyManualMixState()
                                     }
+                                } else if (state == Player.STATE_ENDED) {
+                                    standbyReady = false
+                                    manualDeckBPlaying = false
+                                    if (manualDeckBCueAudible && !manualMixActive) {
+                                        manualDeckBCueAudible = false
+                                        manualGainA = 1.0f
+                                        manualGainB = 0.0f
+                                        applyVolume()
+                                    }
+                                    notifyManualMixState()
                                 }
                             }
 

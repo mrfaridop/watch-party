@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.app.Activity
 import android.app.Application
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.watchparty.app.core.chat.ChatControlEvent
@@ -79,8 +80,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var lastTypingSentAtMs = 0L
     private var lastTypingSentState = false
     private var lastReadAckSentTs = 0L
-    private var activeCallLogId = 0L
-    private var activeCallStartedMs = 0L
+    @Volatile private var activeCallLogId = 0L
+    @Volatile private var activeCallStartedMs = 0L
+    @Volatile private var activeCallGen = 0L
 
     private val _screen = MutableStateFlow<Screen>(Screen.Home)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
@@ -1073,7 +1075,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .sorted()
                 .take(12)
             friendEmail.isNotBlank() && friendEmail != acc.email -> listOf(acc.email, friendEmail).sorted()
-            else -> listOf(acc.email)
+            else -> {
+                Toast.makeText(getApplication(), "Partner details still loading — try again", Toast.LENGTH_SHORT).show()
+                return
+            }
         }
         val title = matchedGroup?.title?.ifBlank { null }
             ?: invite.fromName.trim().ifBlank {
@@ -1302,6 +1307,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         finalizeActiveCallLog()
         val now = System.currentTimeMillis()
+        val gen = ++activeCallGen
+        activeCallLogId = 0L
         activeCallStartedMs = now
         viewModelScope.launch(Dispatchers.IO) {
             val id = localDb.insertCallLog(
@@ -1313,12 +1320,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 durationSec = 0,
                 kind = kind,
             )
-            activeCallLogId = id
+            if (activeCallGen == gen) {
+                activeCallLogId = id
+            } else {
+                val durSec = ((System.currentTimeMillis() - now) / 1000L).toInt().coerceAtLeast(0)
+                localDb.updateCallLogDuration(id, durSec)
+            }
             refreshLocalDbSnapshots()
         }
     }
 
     private fun finalizeActiveCallLog() {
+        activeCallGen++
         val id = activeCallLogId
         val started = activeCallStartedMs
         activeCallLogId = 0L
@@ -1395,6 +1408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             name = effectiveName,
             memberEmails = members,
             title = group.title.ifBlank { "Group Party" },
+            isGroup = true,
         )
         _openChatNonce.value = _openChatNonce.value + 1
         com.watchparty.app.core.sync.GroupRoomManager.ringGroup(appContext, group.roomCode, acc.email, effectiveName)

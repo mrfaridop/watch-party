@@ -10,16 +10,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -328,7 +330,11 @@ fun HomeChatsTab(
 ) {
     val wp = LocalWpColors.current
     val context = LocalContext.current
-    var selectedFilter by remember { mutableStateOf("All") }
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val liveGreenInk = if (wp.isDark) Wa.Green else Wa.GreenDark
+    val dotRing = if (wp.isDark) Color(0xFF191E28) else Color(0xFFF4F7FB)
+    var selectedFilter by remember { mutableStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showFabMenu by remember { mutableStateOf(false) }
@@ -336,10 +342,14 @@ fun HomeChatsTab(
     var managingGroup by remember { mutableStateOf<GroupRoomRecord?>(null) }
 
     val avatarShape = RoundedCornerShape(14.dp)
-    val filters = listOf("All", "Groups", "Friends")
-    val showGroups = selectedFilter != "Friends"
-    val showFriends = selectedFilter != "Groups"
-    val filteredGroups = remember(groups, roomMetaMap, searchQuery) {
+    val filters = listOf(
+        stringResource(R.string.filter_all),
+        stringResource(R.string.filter_groups),
+        stringResource(R.string.filter_friends),
+    )
+    val showGroups = selectedFilter != 2
+    val showFriends = selectedFilter != 1
+    val filteredGroups = remember(groups, roomMetaMap, searchQuery, nowMs) {
         val q = searchQuery.trim().lowercase(Locale.US)
         groups.filter { g ->
             val meta = roomMetaMap[g.roomCode]
@@ -356,7 +366,7 @@ fun HomeChatsTab(
                 .thenByDescending { roomMetaMap[it.roomCode]?.lastMessageTs ?: it.lastActiveMs },
         )
     }
-    val filteredFriends = remember(friends, roomMetaMap, searchQuery) {
+    val filteredFriends = remember(friends, roomMetaMap, searchQuery, nowMs) {
         val q = searchQuery.trim().lowercase(Locale.US)
         friends.filter { f ->
             val meta = roomMetaMap[f.roomCode]
@@ -376,60 +386,65 @@ fun HomeChatsTab(
     val readTickTint = if (wp.isDark) Color(0xFF8CE8FF) else wp.accent
 
     Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item(key = "search-bar") {
-                AnimatedVisibility(
-                    visible = searchExpanded || searchQuery.isNotBlank(),
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    WaTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = "Search friends, rooms or messages…",
-                        dark = wp.isDark,
-                        height = 42.dp,
-                        cornerRadius = 16.dp,
-                        leading = {
-                            Icon(Icons.Filled.Search, contentDescription = null, tint = wp.muted, modifier = Modifier.size(17.dp))
-                        },
-                        trailing = {
+        Column(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = searchExpanded || searchQuery.isNotBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                WaTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = "Search friends, rooms or messages…",
+                    dark = wp.isDark,
+                    height = 42.dp,
+                    cornerRadius = 16.dp,
+                    leading = {
+                        Icon(Icons.Filled.Search, contentDescription = null, tint = wp.muted, modifier = Modifier.size(17.dp))
+                    },
+                    trailing = {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onCloseSearch),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "Clear search",
                                 tint = wp.muted,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable(onClick = onCloseSearch),
+                                modifier = Modifier.size(18.dp),
                             )
-                        },
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
-                }
-            }
-
-            item(key = "filters") {
-                IosSegmentedBar(
-                    labels = filters,
-                    selectedIndex = filters.indexOf(selectedFilter).coerceAtLeast(0),
-                    onSelect = { selectedFilter = filters[it] },
-                    dark = wp.isDark,
-                    pillStyle = false,
-                    height = 32.dp,
-                    fontSize = 12.sp,
+                        }
+                    },
+                    modifier = Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp),
                 )
             }
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "filters") {
+                    IosSegmentedBar(
+                        labels = filters,
+                        selectedIndex = selectedFilter.coerceIn(0, filters.lastIndex),
+                        onSelect = { selectedFilter = it },
+                        dark = wp.isDark,
+                        pillStyle = false,
+                        height = 32.dp,
+                        fontSize = 12.sp,
+                    )
+                }
 
             if (showGroups && filteredGroups.isNotEmpty()) {
                 item(key = "groups-header") {
                     Spacer(Modifier.height(2.dp))
                     SectionLabel(
-                        text = "Live Rooms",
+                        text = stringResource(R.string.section_live_rooms),
                         dark = wp.isDark,
                         muted = true,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -487,7 +502,7 @@ fun HomeChatsTab(
                                                 .align(Alignment.BottomEnd)
                                                 .size(12.dp)
                                                 .clip(CircleShape)
-                                                .background(wp.bg)
+                                                .background(dotRing)
                                                 .padding(2.dp),
                                         ) {
                                             StatusDot(online = true, size = 8.dp)
@@ -519,7 +534,7 @@ fun HomeChatsTab(
                                             ) {
                                                 Text(
                                                     text = "LIVE · ${group.memberEmails.size.coerceAtLeast(1)}",
-                                                    color = Wa.Green,
+                                                    color = liveGreenInk,
                                                     fontSize = 9.5.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     style = TabularNumStyle,
@@ -595,7 +610,7 @@ fun HomeChatsTab(
                 item(key = "friends-header") {
                     Spacer(Modifier.height(2.dp))
                     SectionLabel(
-                        text = "Friends",
+                        text = stringResource(R.string.section_friends),
                         dark = wp.isDark,
                         muted = true,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -653,7 +668,7 @@ fun HomeChatsTab(
                                                 .align(Alignment.BottomEnd)
                                                 .size(12.dp)
                                                 .clip(CircleShape)
-                                                .background(wp.bg)
+                                                .background(dotRing)
                                                 .padding(2.dp),
                                         ) {
                                             StatusDot(
@@ -743,17 +758,17 @@ fun HomeChatsTab(
                 }
             }
 
-            val isFilteredEmpty = (selectedFilter == "Groups" && filteredGroups.isEmpty()) ||
-                (selectedFilter == "Friends" && filteredFriends.isEmpty()) ||
-                (selectedFilter == "All" && filteredFriends.isEmpty() && filteredGroups.isEmpty())
+            val isFilteredEmpty = (selectedFilter == 1 && filteredGroups.isEmpty()) ||
+                (selectedFilter == 2 && filteredFriends.isEmpty()) ||
+                (selectedFilter == 0 && filteredFriends.isEmpty() && filteredGroups.isEmpty())
             if (isFilteredEmpty) {
                 item(key = "empty") {
                     SectionCard(dark = wp.isDark, padding = 18.dp) {
                         Text(
                             text = when {
-                                selectedFilter == "Groups" && groups.isEmpty() -> "No group watch parties yet. Tap + below to create a group."
-                                selectedFilter == "Friends" && friends.isEmpty() -> "No friends added yet. Tap + below to add a friend's Gmail."
                                 searchQuery.isNotBlank() -> "No chats match \"$searchQuery\"."
+                                selectedFilter == 1 && groups.isEmpty() -> "No group watch parties yet. Tap + below to create a group."
+                                selectedFilter == 2 && friends.isEmpty() -> "No friends added yet. Tap + below to add a friend's Gmail."
                                 else -> "No friends or rooms yet. Tap + below to add a friend's Gmail and start watching together."
                             },
                             color = wp.muted,
@@ -805,28 +820,31 @@ fun HomeChatsTab(
                 Spacer(Modifier.navigationBarsPadding())
             }
         }
+        }
 
-        // Frosted circular "+" FAB right above floating capsule dock
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 84.dp)
-                .size(50.dp)
-                .shadow(14.dp, CircleShape, ambientColor = Wa.Accent.copy(alpha = 0.36f), spotColor = Wa.Accent.copy(alpha = 0.44f))
-                .hyperClickable(pressedScale = 0.92f) {
-                    if (friends.isEmpty() && starredCount == 0) {
-                        showAddDialog = true
-                    } else {
-                        showFabMenu = true
+        // Frosted circular "+" FAB right above floating capsule dock (hidden while typing in Search)
+        if (!imeVisible) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 84.dp)
+                    .size(50.dp)
+                    .shadow(14.dp, CircleShape, ambientColor = Wa.Accent.copy(alpha = 0.36f), spotColor = Wa.Accent.copy(alpha = 0.44f))
+                    .hyperClickable(pressedScale = 0.92f) {
+                        if (friends.isEmpty() && starredCount == 0) {
+                            showAddDialog = true
+                        } else {
+                            showFabMenu = true
+                        }
                     }
-                }
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
-                .border(1.dp, Color(0x52FFFFFF), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "New chat or group", tint = Color.White, modifier = Modifier.size(23.dp))
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
+                    .border(1.dp, Color(0x52FFFFFF), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "New chat or group", tint = Color.White, modifier = Modifier.size(23.dp))
+            }
         }
     }
 
@@ -846,7 +864,7 @@ fun HomeChatsTab(
                     .padding(bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Start New", color = wp.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+                Text(stringResource(R.string.sheet_start_new), color = wp.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1256,7 +1274,7 @@ fun HomeWatchTab(
                                     .align(Alignment.BottomEnd)
                                     .size(12.dp)
                                     .clip(CircleShape)
-                                    .background(wp.bg)
+                                    .background(if (wp.isDark) Color(0xFF191E28) else Color(0xFFF4F7FB))
                                     .padding(2.dp),
                             ) {
                                 StatusDot(online = true, size = 8.dp)
@@ -1265,7 +1283,7 @@ fun HomeWatchTab(
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
                             Text(f.friendLabel, color = wp.ink, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Waiting in room · Tap to join", color = Wa.Green, fontSize = 11.5.sp)
+                            Text("Waiting in room · Tap to join", color = if (wp.isDark) Wa.Green else Wa.GreenDark, fontSize = 11.5.sp)
                         }
                         Spacer(Modifier.width(8.dp))
                         Box(
@@ -1275,7 +1293,7 @@ fun HomeWatchTab(
                                 .border(0.75.dp, Color(0x5C30D158), RoundedCornerShape(999.dp))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            Text("Join", color = Wa.Green, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                            Text("Join", color = if (wp.isDark) Wa.Green else Wa.GreenDark, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                         }
                     }
                     if (idx < liveFriends.lastIndex) {

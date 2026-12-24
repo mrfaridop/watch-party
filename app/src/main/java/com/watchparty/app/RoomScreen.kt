@@ -110,6 +110,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -630,6 +631,9 @@ fun RoomScreen(
             } else {
                 controller.tab = 1
             }
+        } else if (showSearchBar || searchQuery.isNotBlank()) {
+            showSearchBar = false
+            searchQuery = ""
         } else {
             handleMinimizeOrLeave()
         }
@@ -2059,15 +2063,19 @@ private fun buildChatEntries(messages: List<ChatMsg>): List<ChatListEntry> {
     val todayCal = Calendar.getInstance()
     val out = ArrayList<ChatListEntry>(messages.size + 4)
     var lastDayKey = ""
+    val seenDayKeys = HashMap<String, Int>()
     for (msg in messages) {
         if (msg.ts > 0L) {
             val c = Calendar.getInstance().apply { timeInMillis = msg.ts }
             val dayKey = "${c.get(Calendar.YEAR)}-${c.get(Calendar.DAY_OF_YEAR)}"
             if (dayKey != lastDayKey) {
                 lastDayKey = dayKey
+                val occ = seenDayKeys.getOrDefault(dayKey, 0)
+                seenDayKeys[dayKey] = occ + 1
+                val entryKey = if (occ == 0) "day-$dayKey" else "day-$dayKey-$occ"
                 out.add(
                     ChatListEntry.DateHeader(
-                        key = "day-$dayKey",
+                        key = entryKey,
                         label = formatChatDateLabel(msg.ts, todayCal),
                     ),
                 )
@@ -3068,6 +3076,8 @@ private fun ChatMessageRow(
             bottomStart = if (isMe) 15.dp else 4.dp,
             bottomEnd = if (isMe) 4.dp else 15.dp,
         )
+        val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
+        val latestDeleted by rememberUpdatedState(msg.deleted)
         Box(
             modifier = rowModifier
                 .fillMaxWidth()
@@ -3075,6 +3085,7 @@ private fun ChatMessageRow(
                     detectHorizontalDragGestures(
                         onDragStart = { swipeHapticFired = false },
                         onHorizontalDrag = { _, dragAmount ->
+                            if (latestDeleted) return@detectHorizontalDragGestures
                             val next = (swipeOffsetPx + dragAmount).coerceIn(0f, maxSwipePx)
                             swipeOffsetPx = next
                             if (!swipeHapticFired && next >= triggerSwipePx) {
@@ -3083,8 +3094,8 @@ private fun ChatMessageRow(
                             }
                         },
                         onDragEnd = {
-                            if (swipeOffsetPx >= triggerSwipePx) {
-                                onSwipeReply()
+                            if (!latestDeleted && swipeOffsetPx >= triggerSwipePx) {
+                                latestOnSwipeReply()
                             }
                             swipeOffsetPx = 0f
                             swipeHapticFired = false

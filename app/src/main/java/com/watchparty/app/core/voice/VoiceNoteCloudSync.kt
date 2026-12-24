@@ -38,8 +38,9 @@ object VoiceNoteCloudSync {
         if (safeRoom.isBlank() || safeId.isBlank()) return@withContext null
         val fbApp = WatchPartyFirebase.app(context) ?: return@withContext null
 
+        var activeUploadTask: com.google.firebase.storage.UploadTask? = null
         try {
-            withTimeoutOrNull(25_000L) {
+            val uploaded = withTimeoutOrNull(25_000L) {
                 val ref = FirebaseStorage.getInstance(fbApp)
                     .reference
                     .child("voice_notes/$safeRoom/$safeId.m4a")
@@ -47,11 +48,18 @@ object VoiceNoteCloudSync {
                     .setContentType("audio/mp4")
                     .setCustomMetadata("roomCode", safeRoom)
                     .build()
-                ref.putFile(Uri.fromFile(f), meta).await()
+                val task = ref.putFile(Uri.fromFile(f), meta)
+                activeUploadTask = task
+                task.await()
                 val url = ref.downloadUrl.await().toString()
                 if (url.startsWith("https://")) url else null
             }
+            if (uploaded == null) {
+                try { activeUploadTask?.cancel() } catch (_: Throwable) {}
+            }
+            uploaded
         } catch (t: Throwable) {
+            try { activeUploadTask?.cancel() } catch (_: Throwable) {}
             Log.w(TAG, "Voice note upload skipped: ${t.message}")
             null
         }
@@ -72,7 +80,7 @@ object VoiceNoteCloudSync {
         if (target.exists() && target.length() > 512L) {
             return@withContext target.absolutePath
         }
-        val tmp = File(dir, "remote_$safeId.tmp")
+        val tmp = File(dir, "remote_${safeId}_${java.util.UUID.randomUUID().toString().take(8)}.tmp")
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {

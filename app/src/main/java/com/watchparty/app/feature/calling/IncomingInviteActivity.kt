@@ -86,7 +86,14 @@ class IncomingInviteActivity : ComponentActivity() {
     private var myCancelListener: ((String, String) -> Unit)? = null
 
     private val autoDismissRunnable = Runnable {
+        if (roomCode.isNotBlank()) RoomInviteNotifier.cancelNotification(applicationContext, roomCode)
         finishQuietly()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        recreate()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -123,7 +130,9 @@ class IncomingInviteActivity : ComponentActivity() {
         startRingingIfAllowed()
         handler.postDelayed(autoDismissRunnable, 60_000L)
 
-        val subtitle = getString(R.string.incoming_invite_title)
+        val subtitle = getString(
+            if (isGroup) R.string.incoming_group_invite_title else R.string.incoming_invite_title,
+        )
         val acceptLabel = getString(R.string.action_join)
         val declineLabel = getString(R.string.action_decline)
 
@@ -144,8 +153,6 @@ class IncomingInviteActivity : ComponentActivity() {
             try {
                 setShowWhenLocked(true)
                 setTurnScreenOn(true)
-                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                km?.requestDismissKeyguard(this, null)
             } catch (_: Throwable) {
             }
         } else {

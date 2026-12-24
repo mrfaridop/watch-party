@@ -248,11 +248,15 @@ class GoogleSyncManager(private val appContext: Context) {
                                 .orEmpty()
                             resolvedOther = pairMembers.firstOrNull { it != myEmail }.orEmpty()
                         }
-                        if (resolvedOther.isNotBlank() && resolvedOther != myEmail) {
-                            listOf(myEmail, resolvedOther).sorted()
-                        } else {
-                            listOf(myEmail)
-                        }
+                    if (resolvedOther.isNotBlank() && resolvedOther != myEmail) {
+                        listOf(myEmail, resolvedOther).sorted()
+                    } else {
+                        // Do not permanently create a single-member room doc (memberEmails is immutable in rules).
+                        emptyList()
+                    }
+                    }
+                    if (members.size < 2) {
+                        throw IllegalStateException("Partner email unresolved; skipping room creation")
                     }
                     val safeClient = "inv-${uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(20).ifBlank { "user" }}"
                     val initRoom = hashMapOf<String, Any>(
