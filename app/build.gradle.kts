@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 129
-        versionName = "1.1.13"
+        versionCode = 130
+        versionName = "1.1.14"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.13 (Build 129): Quiet iOS Glass (Style 2) UI overhaul across Home, Chats, Watch, Calls, Settings, Room Video & Chat, Sheets, Incoming Call screen, and Admin Dashboard with frosted surfaces, calm iOS Blue (#0A84FF) accents, floating capsule bottom bar, and adaptive contrast.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.14 (Build 130): Manual Mix Deck upgrades (Auto BPM beatmatch, Echo-Cut Tape-Stop Brake on Glide, Pause safety, Cue B auto-ducking, 1-tap Drop Now, Retry B recovery, and iOS Glass UI polish) plus dual-phone standby pre-buffering, exact drop-timestamp start without 0:00 jump on friend phones, buffer-wait clock lock, and fast 3.2s/7s sync.")
     }
 
     val unifiedKeystoreB64 = (

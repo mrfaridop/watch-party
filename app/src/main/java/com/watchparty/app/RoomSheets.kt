@@ -187,12 +187,16 @@ internal fun AudioMixerBottomSheet(
     manualDeckBPlaying: Boolean = false,
     manualGliding: Boolean = false,
     manualCuePending: Boolean = false,
+    manualDeckBFailed: Boolean = false,
     manualMixPos: Float = 0f,
     readDeckATimeMs: () -> Pair<Long, Long> = { 0L to 0L },
     readDeckBTimeMs: () -> Pair<Long, Long> = { 0L to 0L },
+    readDeckBpms: () -> Pair<Int, Int> = { 0 to 0 },
     onPrepareManualDeckB: () -> Unit = {},
+    onRetryManualDeckB: () -> Unit = {},
     onManualMixPosChange: (Float) -> Unit = {},
     onManualMixPosFinished: () -> Unit = {},
+    onForceDropManualMix: () -> Unit = {},
     onToggleManualDeckBCue: () -> Unit = {},
     onRestartManualDeckB: () -> Unit = {},
     onStartManualMixAutoGlide: (Double) -> Unit = {},
@@ -575,18 +579,20 @@ internal fun AudioMixerBottomSheet(
                 }
             }
 
-            // Manual Mix Deck (Deck A <-> Deck B live crossfader + Cue B + Restart B + Auto-Glide + Inline DJ styles)
+            // Manual Mix Deck (Deck A <-> Deck B live crossfader + Cue B + Restart B + Auto-Glide + Drop B + Retry + BPM)
             if (manualMixNextVideoId.length == 11 && manualMixCurrentTitle.isNotBlank()) {
                 val deckAPct = ((1f - manualMixPos) * 100f).roundToInt().coerceIn(0, 100)
                 val deckBPct = (manualMixPos * 100f).roundToInt().coerceIn(0, 100)
-                var glideSec by remember { mutableStateOf(4.0) }
+                var glideSec by remember { mutableStateOf(crossfadeSeconds.toDouble().coerceIn(2.0, 12.0)) }
                 var deckATime by remember { mutableStateOf(readDeckATimeMs()) }
                 var deckBTime by remember { mutableStateOf(readDeckBTimeMs()) }
+                var deckBpms by remember { mutableStateOf(readDeckBpms()) }
 
-                LaunchedEffect(manualMixNextVideoId, manualDeckBReady, manualMixActive) {
+                LaunchedEffect(manualMixNextVideoId, manualDeckBReady, manualMixActive, djBeatmatchEnabled) {
                     while (true) {
                         deckATime = readDeckATimeMs()
                         deckBTime = readDeckBTimeMs()
+                        deckBpms = readDeckBpms()
                         delay(250L)
                     }
                 }
@@ -594,12 +600,10 @@ internal fun AudioMixerBottomSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF141D25))
-                        .border(
-                            width = 1.dp,
-                            color = if (manualMixActive) accent.copy(alpha = 0.55f) else Wa.DarkLine,
-                            shape = RoundedCornerShape(18.dp),
+                        .iosGlassSurface(
+                            shape = RoundedCornerShape(22.dp),
+                            dark = true,
+                            accentBorder = if (manualMixActive) accent.copy(alpha = 0.55f) else null,
                         )
                         .padding(horizontal = 15.dp, vertical = 13.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -618,21 +622,47 @@ internal fun AudioMixerBottomSheet(
                             Text(
                                 text = when {
                                     manualGliding -> "Gliding to Deck B…"
+                                    manualDeckBFailed && !manualDeckBReady -> "Deck B load failed"
                                     manualCuePending -> "Buffering Cue B…"
                                     manualDeckBReady -> "Deck B ready · ${DjMixStyle.shortLabel(djMixStyle)}"
                                     else -> "Buffering Deck B…"
                                 },
-                                color = if (manualDeckBReady || manualGliding) accent else Wa.DarkMuted,
+                                color = when {
+                                    manualDeckBFailed && !manualDeckBReady -> Wa.Red
+                                    manualDeckBReady || manualGliding -> accent
+                                    else -> Wa.DarkMuted
+                                },
                                 fontSize = 11.5.sp,
                             )
+                        }
+                        if (manualDeckBFailed && !manualDeckBReady) {
+                            Box(
+                                modifier = Modifier
+                                    .iosGlassSurface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        dark = true,
+                                        accentBorder = Wa.Red.copy(alpha = 0.55f),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRetryManualDeckB()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "Retry B",
+                                    color = Wa.Red,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
                         }
                         if (manualDeckBReady) {
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(Color.White.copy(alpha = 0.08f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(9.dp))
+                                    .iosGlassSurface(RoundedCornerShape(9.dp), dark = true)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onRestartManualDeckB()
@@ -650,15 +680,10 @@ internal fun AudioMixerBottomSheet(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (manualDeckBPlaying || manualCuePending) accent.copy(alpha = 0.22f)
-                                    else Color.White.copy(alpha = 0.08f),
-                                )
-                                .border(
-                                    1.dp,
-                                    if (manualDeckBPlaying || manualCuePending) accent else Color.White.copy(alpha = 0.12f),
-                                    RoundedCornerShape(10.dp),
+                                .iosGlassSurface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    dark = true,
+                                    accentBorder = if (manualDeckBPlaying || manualCuePending) accent else null,
                                 )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -678,13 +703,14 @@ internal fun AudioMixerBottomSheet(
                             )
                         }
                         Spacer(Modifier.width(6.dp))
+                        val glideBg = if (manualGliding) IosGlass.Rose.copy(alpha = 0.20f) else accent
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (manualGliding) Color(0xFFFF6B81).copy(alpha = 0.22f) else accent)
+                                .background(glideBg)
                                 .border(
-                                    width = if (manualGliding) 1.dp else 0.dp,
-                                    color = if (manualGliding) Color(0xFFFF6B81) else Color.Transparent,
+                                    width = if (manualGliding) 1.dp else 0.75.dp,
+                                    color = if (manualGliding) IosGlass.Rose else Color(0x33FFFFFF),
                                     shape = RoundedCornerShape(10.dp),
                                 )
                                 .clickable {
@@ -699,7 +725,7 @@ internal fun AudioMixerBottomSheet(
                         ) {
                             Text(
                                 text = if (manualGliding) "Cancel" else "Glide",
-                                color = if (manualGliding) Color(0xFFFF8AA1) else Color(0xFF061A12),
+                                color = if (manualGliding) IosGlass.Rose else accent.onAccentInk(),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -712,8 +738,9 @@ internal fun AudioMixerBottomSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val aBpmTag = if (deckBpms.first > 0) " · ${deckBpms.first} BPM" else ""
                             Text(
-                                text = "DECK A · $deckAPct%",
+                                text = "DECK A · $deckAPct%$aBpmTag",
                                 color = accent.copy(alpha = 0.92f),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -738,9 +765,10 @@ internal fun AudioMixerBottomSheet(
                             modifier = Modifier.weight(1f),
                             horizontalAlignment = Alignment.End,
                         ) {
+                            val bBpmTag = if (deckBpms.second > 0) "${deckBpms.second} BPM · " else ""
                             Text(
-                                text = "$deckBPct% · DECK B",
-                                color = Color(0xFF72C6FF),
+                                text = "$bBpmTag$deckBPct% · DECK B",
+                                color = IosGlass.BlueIce,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.5.sp,
@@ -771,7 +799,7 @@ internal fun AudioMixerBottomSheet(
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
                             activeTrackColor = accent,
-                            inactiveTrackColor = Color(0xFF72C6FF).copy(alpha = 0.65f),
+                            inactiveTrackColor = IosGlass.BlueIce.copy(alpha = 0.45f),
                         ),
                     )
 
@@ -825,8 +853,8 @@ internal fun AudioMixerBottomSheet(
                                 color = Wa.DarkMuted,
                                 fontSize = 10.5.sp,
                             )
-                            listOf(2.0, 4.0, 8.0).forEach { sec ->
-                                val selected = glideSec == sec
+                            listOf(2.0, 4.0, 8.0, 12.0).forEach { sec ->
+                                val selected = kotlin.math.abs(glideSec - sec) < 0.5
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
@@ -847,22 +875,49 @@ internal fun AudioMixerBottomSheet(
                             }
                         }
                         if (manualMixActive || manualMixPos > 0.02f) {
-                            Text(
-                                text = "Reset",
-                                color = Color(0xFFFF8AA1),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onResetManualMix()
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (manualDeckBReady && manualMixPos > 0.05f && !manualGliding) {
+                                    Box(
+                                        modifier = Modifier
+                                            .iosGlassSurface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                dark = true,
+                                                accentBorder = IosGlass.BlueIce.copy(alpha = 0.55f),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onForceDropManualMix()
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = if (manualMixPos >= 0.85f) "Drop Now" else "Finish Mix",
+                                            color = IosGlass.BlueIce,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
                                     }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                                }
+                                Text(
+                                    text = "Reset",
+                                    color = IosGlass.Rose,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onResetManualMix()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
                         } else {
                             Text(
-                                text = "Release right to drop",
+                                text = "Release ≥90% to drop",
                                 color = Wa.DarkMuted,
                                 fontSize = 10.5.sp,
                             )

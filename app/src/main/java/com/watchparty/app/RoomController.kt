@@ -98,6 +98,7 @@ class RoomPlaybackController(
     var manualDeckBPlaying by mutableStateOf(false)
     var manualGliding by mutableStateOf(false)
     var manualCuePending by mutableStateOf(false)
+    var manualDeckBFailed by mutableStateOf(false)
     var manualMixPos by mutableFloatStateOf(0f)
     internal var crossfadeTriggeredForVideoId = ""
     var autoVoiceAttempted = false
@@ -154,6 +155,11 @@ class RoomPlaybackController(
         player.prepareManualDeckB(nextVideoId, isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value)
     }
 
+    fun retryManualDeckB(nextVideoId: String) {
+        if (nextVideoId.isBlank()) return
+        player.retryManualDeckB(nextVideoId, isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value)
+    }
+
     fun setManualMixPosition(pos: Float, nextVideoId: String) {
         player.setManualMixPosition(
             rawPos = pos,
@@ -166,6 +172,13 @@ class RoomPlaybackController(
         player.finishManualMixIfReady(nextVideoId)
     }
 
+    fun forceDropManualMix(nextVideoId: String) {
+        player.forceDropManualMix(
+            nextVideoId = nextVideoId,
+            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
+        )
+    }
+
     fun restartManualDeckB() {
         player.restartManualDeckB()
     }
@@ -173,6 +186,8 @@ class RoomPlaybackController(
     fun readDeckATimeMs(): Pair<Long, Long> = player.readDeckATimeMs()
 
     fun readDeckBTimeMs(): Pair<Long, Long> = player.readDeckBTimeMs()
+
+    fun readDeckBpms(): Pair<Int, Int> = player.readDeckBpms()
 
     fun toggleManualDeckBCue(nextVideoId: String) {
         player.toggleManualDeckBCue(
@@ -592,12 +607,13 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         player.exoPlayer?.let { attachBridge(it) }
         player.onActiveExoPlayerChanged = { newExo -> attachBridge(newExo) }
         player.onCrossfadeActiveChanged = { active -> controller.crossfadeActive = active }
-        player.onManualMixStateChanged = { active, ready, playingB, gliding, cuePending, pos ->
+        player.onManualMixStateChanged = { active, ready, playingB, gliding, cuePending, failedB, pos ->
             controller.manualMixActive = active
             controller.manualDeckBReady = ready
             controller.manualDeckBPlaying = playingB
             controller.manualGliding = gliding
             controller.manualCuePending = cuePending
+            controller.manualDeckBFailed = failedB
             controller.manualMixPos = pos
         }
         player.onManualMixCompleted = { vid ->
@@ -608,10 +624,11 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             controller.lastPaused = false
             controller.intendedPlaying = true
             controller.refPlaying = true
-            controller.refT = ((player.exoPlayer?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
+            val dropPosSec = ((player.exoPlayer?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
+            controller.refT = dropPosSec
             controller.refAt = controller.nowMs()
             controller.showReplay = false
-            vm.playFromQueue(vid)
+            vm.playFromQueue(vid, startPosSec = dropPosSec)
             vm.addVideoSystemMessage(vid, "Mixed in · ${DjMixStyle.shortLabel(controller.djMixStyle)}")
         }
         player.onStatus = { msg -> controller.playerStatus = msg }
@@ -669,22 +686,29 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.lastLeaderSeenAt = controller.nowMs()
                     if (cmd.videoId != controller.loadedVideoId) {
                         val wasPlaying = !controller.paused && controller.loadedVideoId.isNotBlank()
-                        val cfSec = if (wasPlaying) {
+                        val rawCf = if (wasPlaying) {
                             controller.computeCrossfadeSeconds(
                                 isSpotifyTrack = controller.loadedVideoId in vm.spotifyVideoIds.value,
                                 isManualSkip = true,
                             )
                         } else 0.0
+                        // If Leader dropped in mid-song (e.g. Manual Mix Drop), keep transition crisp so beats align quickly
+                        val cfSec = if (cmd.t >= 2.0) rawCf.coerceAtMost(1.5) else rawCf
+                        val startAtMs = (cmd.t * 1000.0).toLong().coerceAtLeast(0L)
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
-                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec) else player.load(cmd.videoId)
-                        controller.doPlay(0.0)
+                        if (cfSec >= 0.8) {
+                            player.loadWithCrossfade(cmd.videoId, cfSec, startAtMs = startAtMs)
+                        } else {
+                            player.load(cmd.videoId)
+                        }
+                        controller.doPlay(cmd.t)
                         if (cmd.by != vm.clientId) {
                             vm.addVideoSystemMessage(cmd.videoId, "${controller.peerName(cmd.by)} loaded")
                         }
                     } else {
                         controller.showReplay = false
-                        controller.doPlay(0.0)
+                        controller.doPlay(cmd.t)
                     }
                 }
                 is PlayerCmd.Play -> {
@@ -827,6 +851,20 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         if (currentVideoId.isNotBlank() && !nextId.isNullOrBlank()) {
             delay(1_200L)
             player.preloadNext(nextId)
+            // Let active song finish loading first so standby pre-buffer doesn't compete for bandwidth,
+            // then pre-buffer next track on BOTH phones shortly after playback starts.
+            var waitedMs = 0L
+            while (!player.isReady() && controller.intendedPlaying && waitedMs < 8_000L) {
+                delay(250L)
+                waitedMs += 250L
+            }
+            delay(1_500L)
+            if ((!controller.paused || controller.intendedPlaying) && nextId != currentVideoId) {
+                player.prebufferNext(
+                    videoId = nextId,
+                    isSpotifyTrack = nextId in vm.spotifyVideoIds.value,
+                )
+            }
         }
     }
 
@@ -855,8 +893,11 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     }
 
     LaunchedEffect(player, currentVideoId, connection, controller.leaderId) {
+        var firstSync = true
         while (true) {
-            delay(15_000L)
+            // Quick initial sync (~3.2s) after song load/drop so any cold-buffer drift locks rapidly, then every 7s.
+            delay(if (firstSync) 3_200L else 7_000L)
+            firstSync = false
             if (currentVideoId.isBlank() || connection != "Connected") continue
             if (controller.leaderId != vm.clientId) continue
             val n = controller.nowMs()
@@ -930,9 +971,11 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     }
                     return@readState
                 }
+                val isFollower = controller.leaderId.isNotBlank() && controller.leaderId != vm.clientId
                 if (n <= controller.suppressUntil || isBuf) {
                     controller.lastT = t
-                    if (isBuf && controller.refPlaying) {
+                    // Keep Follower anchored to Leader's live clock during buffering instead of resetting refT to stalled pos.
+                    if (isBuf && controller.refPlaying && !isFollower) {
                         controller.refT = t
                         controller.refAt = n
                     }

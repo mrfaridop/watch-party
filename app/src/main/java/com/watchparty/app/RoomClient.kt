@@ -67,7 +67,7 @@ data class ReactionEvent(
 )
 
 sealed interface PlayerCmd {
-    data class Load(val videoId: String, val by: String) : PlayerCmd
+    data class Load(val videoId: String, val by: String, val t: Double = 0.0) : PlayerCmd
     data class Play(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Pause(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Seek(val t: Double, val ts: Long, val by: String) : PlayerCmd
@@ -561,7 +561,7 @@ class RoomClient(
                         lastT = adjT
 
                         playerCmdToEmit = when (action) {
-                            "load" -> if (videoId.isNotBlank()) PlayerCmd.Load(videoId, actionBy) else null
+                            "load" -> if (videoId.isNotBlank()) PlayerCmd.Load(videoId, actionBy, t = adjT) else null
                             "play" -> PlayerCmd.Play(adjT, now, actionBy)
                             "pause" -> PlayerCmd.Pause(pos, now, actionBy)
                             "seek" -> PlayerCmd.Seek(pos, now, actionBy)
@@ -973,8 +973,8 @@ class RoomClient(
         updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "load")
     }
 
-    fun sendLoadWithQueue(videoId: String, queue: List<String>) {
-        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "load", queue = queue)
+    fun sendLoadWithQueue(videoId: String, queue: List<String>, startPosSec: Double = 0.0) {
+        updatePlayback(videoId = videoId, playing = true, position = startPosSec.coerceAtLeast(0.0), action = "load", queue = queue)
     }
 
     fun sendPlay(t: Double) {

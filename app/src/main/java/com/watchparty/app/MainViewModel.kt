@@ -2135,12 +2135,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Atomically removes a chosen video from the queue and loads it for both phones. */
-    fun playFromQueue(videoId: String) {
+    fun playFromQueue(videoId: String, startPosSec: Double = 0.0) {
         if (videoId.isBlank()) return
         val updatedQueue = _videoQueue.value.filterNot { it == videoId }
         _videoQueue.value = updatedQueue
         switchCurrentVideo(videoId)
-        client?.sendLoadWithQueue(videoId, updatedQueue)
+        client?.sendLoadWithQueue(videoId, updatedQueue, startPosSec = startPosSec)
     }
 
     fun playNextFromQueue(): String? {

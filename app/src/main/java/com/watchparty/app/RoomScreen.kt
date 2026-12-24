@@ -1081,12 +1081,16 @@ fun RoomScreen(
             manualDeckBPlaying = controller.manualDeckBPlaying,
             manualGliding = controller.manualGliding,
             manualCuePending = controller.manualCuePending,
+            manualDeckBFailed = controller.manualDeckBFailed,
             manualMixPos = controller.manualMixPos,
             readDeckATimeMs = { controller.readDeckATimeMs() },
             readDeckBTimeMs = { controller.readDeckBTimeMs() },
+            readDeckBpms = { controller.readDeckBpms() },
             onPrepareManualDeckB = { controller.prepareManualDeckB(mixNextVid) },
+            onRetryManualDeckB = { controller.retryManualDeckB(mixNextVid) },
             onManualMixPosChange = { pos -> controller.setManualMixPosition(pos, mixNextVid) },
             onManualMixPosFinished = { controller.finishManualMix(mixNextVid) },
+            onForceDropManualMix = { controller.forceDropManualMix(mixNextVid) },
             onToggleManualDeckBCue = { controller.toggleManualDeckBCue(mixNextVid) },
             onRestartManualDeckB = { controller.restartManualDeckB() },
             onStartManualMixAutoGlide = { sec -> controller.startManualMixAutoGlide(mixNextVid, sec) },
@@ -1874,6 +1878,7 @@ private fun NowPlayingActionStrip(
             Text(
                 text = when {
                     !hasVideo -> "Tap + Add for YouTube, Spotify, or Drive"
+                    manualMixActive && manualMixPos <= 0.01f -> "Cueing Deck B · Tap to adjust"
                     manualMixActive -> "Deck B mixed · ${(manualMixPos * 100f).toInt().coerceIn(0, 100)}% · Tap to adjust"
                     crossfadeActive -> "Mixing · ${DjMixStyle.label(djStyle)}"
                     isDriveTrack -> "Google Drive · Live Sync"

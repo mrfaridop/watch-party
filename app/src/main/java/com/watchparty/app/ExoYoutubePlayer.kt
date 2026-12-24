@@ -288,7 +288,7 @@ class ExoYoutubePlayer(context: Context) {
     private var beatmatchGlideJob: kotlinx.coroutines.Job? = null
 
     // Manual DJ Mix Deck (crossfader slider between Deck A = player and Deck B = standbyPlayer)
-    var onManualMixStateChanged: ((active: Boolean, ready: Boolean, playingB: Boolean, gliding: Boolean, cuePending: Boolean, pos: Float) -> Unit)? = null
+    var onManualMixStateChanged: ((active: Boolean, ready: Boolean, playingB: Boolean, gliding: Boolean, cuePending: Boolean, failedB: Boolean, pos: Float) -> Unit)? = null
     var onManualMixCompleted: ((videoId: String) -> Unit)? = null
     @Volatile private var manualMixActive = false
     @Volatile private var manualMixPos = 0f
@@ -299,7 +299,9 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var manualDeckBCueAudible = false
     @Volatile private var manualGliding = false
     @Volatile private var manualCuePending = false
+    @Volatile private var manualDeckBFailed = false
     @Volatile private var manualMixStyle = djMixStyle
+    @Volatile private var manualDeckBBeatmatchRatio = 1.0f
     private var manualGlideJob: kotlinx.coroutines.Job? = null
 
     // Pre-buffered standby deck (prepared ~20s before next song plays for 0ms crossfade start)
@@ -421,7 +423,7 @@ class ExoYoutubePlayer(context: Context) {
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,
-                    /* maxBufferMs = */ if (isStandby) 30_000 else 45_000,
+                    /* maxBufferMs = */ if (isStandby) 45_000 else 60_000,
                     /* bufferForPlaybackMs = */ 1_000,
                     /* bufferForPlaybackAfterRebufferMs = */ 2_000,
                 )
@@ -499,6 +501,9 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var mediaReady = false
     private var pendingPlayState: Boolean? = null
     private var pendingSeekMs: Long? = null
+    @Volatile private var pendingSeekAnchorMs: Long = 0L
+    @Volatile private var recentInternalSeekMs: Long = -1L
+    @Volatile private var recentInternalSeekAtMs: Long = 0L
     @Volatile private var pendingTarget = ""
     @Volatile private var resolveGen = 0L
     @Volatile private var appliedInitialTrackGen = -1L
@@ -855,11 +860,19 @@ class ExoYoutubePlayer(context: Context) {
                         mediaReady = true
                         val queuedPlay = pendingPlayState
                         val queuedSeek = pendingSeekMs
+                        val seekAnchorMs = pendingSeekAnchorMs
                         pendingPlayState = null
                         pendingSeekMs = null
+                        pendingSeekAnchorMs = 0L
                         if (queuedSeek != null) {
+                            val elapsedWait = if (queuedPlay == true && seekAnchorMs > 0L) {
+                                (android.os.SystemClock.elapsedRealtime() - seekAnchorMs).coerceIn(0L, 15_000L)
+                            } else 0L
+                            val targetMs = (queuedSeek + elapsedWait).coerceAtLeast(0L)
+                            val dur = try { exo.duration } catch (_: Throwable) { C.TIME_UNSET }
+                            val safeMs = if (dur > 1_000L) targetMs.coerceAtMost(dur - 500L) else targetMs
                             try {
-                                exo.seekTo(queuedSeek.coerceAtLeast(0L))
+                                exo.seekTo(safeMs.coerceAtLeast(0L))
                             } catch (_: Throwable) {
                             }
                         }
@@ -1193,8 +1206,29 @@ class ExoYoutubePlayer(context: Context) {
             manualDeckBPlaying,
             manualGliding,
             manualCuePending,
+            manualDeckBFailed,
             manualMixPos,
         )
+    }
+
+    /** Returns Deck A (main) and Deck B (standby) detected BPMs when Auto BPM is enabled. */
+    fun readDeckBpms(): Pair<Int, Int> {
+        val aBpm = if (djBeatmatchEnabled) (mainDjProcessor?.estimatedBpm?.toInt() ?: 0) else 0
+        val bBpm = if (djBeatmatchEnabled) (standbyDjProcessor?.estimatedBpm?.toInt() ?: 0) else 0
+        return (if (aBpm in 55..210) aBpm else 0) to (if (bBpm in 55..210) bBpm else 0)
+    }
+
+    /** Gently locks Deck B playback tempo to match Deck A's detected BPM when enabled. */
+    private fun syncManualDeckBTempo(bExo: ExoPlayer?) {
+        if (bExo == null) return
+        val ratio = computeBeatmatchMultiplier(
+            outBpm = mainDjProcessor?.estimatedBpm ?: 0f,
+            inBpm = standbyDjProcessor?.estimatedBpm ?: 0f,
+        )
+        manualDeckBBeatmatchRatio = ratio
+        try {
+            bExo.playbackParameters = PlaybackParameters(ratio, 1.0f)
+        } catch (_: Throwable) {}
     }
 
     /** Returns Deck A (main) current position and duration in milliseconds. */
@@ -1220,9 +1254,21 @@ class ExoYoutubePlayer(context: Context) {
             return
         }
         if (standbyVideoId == videoId && (standbyPlayer != null || standbyJob?.isActive == true)) {
+            manualDeckBFailed = false
             notifyManualMixState()
             return
         }
+        manualDeckBFailed = false
+        prebufferNext(videoId, isSpotifyTrack)
+        notifyManualMixState()
+    }
+
+    /** Clears stream cache and retries resolving/buffering Deck B after a failed load. */
+    fun retryManualDeckB(videoId: String, isSpotifyTrack: Boolean = false) {
+        if (videoId.isBlank() || videoId.length != 11 || videoId == currentVideoId) return
+        YoutubeResolver.invalidateCache(videoId)
+        manualDeckBFailed = false
+        clearStandbyDeck()
         prebufferNext(videoId, isSpotifyTrack)
         notifyManualMixState()
     }
@@ -1270,14 +1316,17 @@ class ExoYoutubePlayer(context: Context) {
             }
         } else {
             manualCuePending = false
+            manualDeckBFailed = false
             manualMixActive = true
             manualMixVideoId = videoId
             manualDeckBPlaying = true
             if (manualMixPos <= 0.01f) {
                 manualDeckBCueAudible = true
-                manualGainA = 1.0f
-                manualGainB = 0.45f
+                // Gently duck Deck A during Cue B so intro preview cuts cleanly through loud music.
+                manualGainA = 0.72f
+                manualGainB = 0.55f
             }
+            syncManualDeckBTempo(bExo)
             try {
                 val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
                     standbyDjProcessor!!.detectedIntroCueMs
@@ -1307,10 +1356,11 @@ class ExoYoutubePlayer(context: Context) {
 
         if (pos <= 0.01f) {
             manualMixPos = 0f
-            manualGainA = 1.0f
-            manualGainB = if (manualDeckBCueAudible && manualDeckBPlaying) 0.45f else 0.0f
+            manualGainA = if (manualDeckBCueAudible && manualDeckBPlaying) 0.72f else 1.0f
+            manualGainB = if (manualDeckBCueAudible && manualDeckBPlaying) 0.55f else 0.0f
             mainDjProcessor?.resetFx()
             standbyDjProcessor?.resetFx()
+            applyEffectivePlaybackSpeed()
             if (!manualDeckBCueAudible) {
                 manualMixActive = false
                 if (manualDeckBPlaying) {
@@ -1343,6 +1393,7 @@ class ExoYoutubePlayer(context: Context) {
         val bExo = standbyPlayer
         val bReady = bExo != null && (standbyReady || bExo.playbackState == Player.STATE_READY)
         if (bReady && bExo != null && !manualDeckBPlaying) {
+            syncManualDeckBTempo(bExo)
             try {
                 val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
                     standbyDjProcessor!!.detectedIntroCueMs
@@ -1358,7 +1409,8 @@ class ExoYoutubePlayer(context: Context) {
             style = manualMixStyle,
             outDj = mainDjProcessor,
             inDj = standbyDjProcessor,
-            useBrake = false,
+            outExo = if (fromGlide) player else null,
+            useBrake = fromGlide && manualMixStyle == DjMixStyle.ECHO_CUT && djBrakeEnabled,
         )
         manualGainA = gainA
         manualGainB = gainB
@@ -1380,13 +1432,25 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    /** Called on slider release: drops Deck B seamlessly only when released at >= 92%. */
+    /** Called on slider release: drops Deck B seamlessly when released at >= 90%. */
     fun finishManualMixIfReady(nextVideoId: String) {
         if (manualGliding) return
         val bExo = standbyPlayer
         val bReady = bExo != null && (standbyReady || bExo.playbackState == Player.STATE_READY)
-        if (manualMixActive && manualMixPos >= 0.92f && bReady && standbyVideoId == nextVideoId) {
+        if (manualMixActive && manualMixPos >= 0.90f && bReady && standbyVideoId == nextVideoId) {
             completeManualMix()
+        }
+    }
+
+    /** One-tap drop: promotes Deck B cleanly from mid-mix (or quick-glides in 1.2s). */
+    fun forceDropManualMix(nextVideoId: String, isSpotifyTrack: Boolean = false) {
+        if (nextVideoId.isBlank() || nextVideoId == currentVideoId) return
+        val bExo = standbyPlayer
+        val bReady = bExo != null && (standbyReady || bExo.playbackState == Player.STATE_READY)
+        if (manualMixActive && manualMixPos >= 0.85f && bReady && standbyVideoId == nextVideoId) {
+            completeManualMix()
+        } else {
+            startManualMixAutoGlide(nextVideoId, durationSec = 1.5, isSpotifyTrack = isSpotifyTrack)
         }
     }
 
@@ -1405,6 +1469,7 @@ class ExoYoutubePlayer(context: Context) {
     fun cancelManualMixGlide() {
         manualGlideJob?.cancel()
         manualGlideJob = null
+        applyEffectivePlaybackSpeed()
         if (manualGliding) {
             manualGliding = false
             notifyManualMixState()
@@ -1426,7 +1491,7 @@ class ExoYoutubePlayer(context: Context) {
         manualGlideJob = scope.launch(Dispatchers.Main) {
             val waitStart = android.os.SystemClock.elapsedRealtime()
             while (standbyVideoId != nextVideoId || !(standbyReady || standbyPlayer?.playbackState == Player.STATE_READY)) {
-                if (android.os.SystemClock.elapsedRealtime() - waitStart > 6_000L) {
+                if (manualDeckBFailed || android.os.SystemClock.elapsedRealtime() - waitStart > 6_000L) {
                     manualGliding = false
                     resetManualMix(keepStandby = true)
                     onStatus?.invoke("Deck B buffering failed — please try again")
@@ -1434,7 +1499,7 @@ class ExoYoutubePlayer(context: Context) {
                 }
                 delay(60L)
             }
-            val startPos = manualMixPos.coerceIn(0f, 0.94f)
+            val startPos = maxOf(manualMixPos, 0.02f).coerceIn(0.02f, 0.94f)
             val remainingMs = (clampedMs * (1f - startPos)).toLong().coerceAtLeast(600L)
             val rampStart = android.os.SystemClock.elapsedRealtime()
             while (true) {
@@ -1466,12 +1531,15 @@ class ExoYoutubePlayer(context: Context) {
         manualDeckBPlaying = false
         mainDjProcessor?.resetFx()
         standbyDjProcessor?.resetFx()
+        manualDeckBBeatmatchRatio = 1.0f
         if (keepStandby) {
             try {
                 standbyPlayer?.playWhenReady = false
                 standbyPlayer?.volume = 0f
+                standbyPlayer?.playbackParameters = PlaybackParameters.DEFAULT
             } catch (_: Throwable) {}
         }
+        applyEffectivePlaybackSpeed()
         swapSurfaceToMainPlayer()
         applyVolume()
         notifyManualMixState()
@@ -1482,6 +1550,7 @@ class ExoYoutubePlayer(context: Context) {
         manualGlideJob = null
         manualGliding = false
         manualCuePending = false
+        manualDeckBFailed = false
         val targetVid = standbyVideoId
         if (targetVid.isBlank()) {
             resetManualMix(keepStandby = true)
@@ -1491,6 +1560,10 @@ class ExoYoutubePlayer(context: Context) {
             resetManualMix(keepStandby = true)
             return
         }
+        val carryBeatmatch = if (djBeatmatchEnabled && kotlin.math.abs(manualDeckBBeatmatchRatio - 1.0f) >= 0.005f) {
+            manualDeckBBeatmatchRatio
+        } else 1.0f
+        manualDeckBBeatmatchRatio = 1.0f
         val oldMain = player
         val oldListener = mainPlayerListener
         val oldDj = mainDjProcessor
@@ -1512,10 +1585,14 @@ class ExoYoutubePlayer(context: Context) {
         crossfadeInGain = 1.0f
         crossfadeOutGain = 0.0f
         pendingCrossfadeSec = 0.0
+        djTempSpeedMultiplier = carryBeatmatch
         promoted.djProcessor.resetFx()
         applyPromotedDeckAsMain(promoted, autoStartPlay = true, preservePosition = true)
         swapSurfaceToMainPlayer()
         applyVolume()
+        if (kotlin.math.abs(djTempSpeedMultiplier - 1.0f) >= 0.005f) {
+            startBeatmatchGlideBack()
+        }
         notifyManualMixState()
         onManualMixCompleted?.invoke(targetVid)
     }
@@ -1849,11 +1926,12 @@ class ExoYoutubePlayer(context: Context) {
      * seamlessly in an audio-only outgoing deck and blending them with an equal-power
      * cosine/sine crossfade over [crossfadeSec] seconds.
      */
-    fun loadWithCrossfade(videoId: String, crossfadeSec: Double) {
+    fun loadWithCrossfade(videoId: String, crossfadeSec: Double, startAtMs: Long = 0L) {
         if (videoId.isBlank()) return
         if (videoId == currentVideoId && (mediaReady || resolving)) return
         val currentExo = player
         val canOverlap = crossfadeSec >= 0.8 &&
+            startAtMs <= 28_000L &&
             currentExo != null &&
             mediaReady &&
             currentExo.playWhenReady &&
@@ -1945,11 +2023,16 @@ class ExoYoutubePlayer(context: Context) {
         pendingSurfaceSwap = true
 
         if (promoted != null) {
-            applyPromotedDeckAsMain(promoted, autoStartPlay = true)
+            if (startAtMs > 0L) {
+                recentInternalSeekMs = startAtMs.coerceAtLeast(0L)
+                recentInternalSeekAtMs = android.os.SystemClock.elapsedRealtime()
+                try { newExo.seekTo(recentInternalSeekMs) } catch (_: Throwable) {}
+            }
+            applyPromotedDeckAsMain(promoted, autoStartPlay = true, preservePosition = startAtMs > 0L)
             setCrossfadeActive(true)
             val alreadyReady = promoted.isReady || newExo.playbackState == Player.STATE_READY
             if (alreadyReady) {
-                // Zero-delay crossfade! Standby deck is already pre-buffered at 0:00.
+                // Zero-delay crossfade! Standby deck is already pre-buffered up to ~45s.
                 pendingCrossfadeSec = 0.0
                 startEqualPowerCrossfadeRamp(clampedCfSec)
                 return
@@ -2026,7 +2109,18 @@ class ExoYoutubePlayer(context: Context) {
                 } catch (_: Throwable) {
                     null
                 }
-                if (streams == null || !streams.playable() || !streams.error.isNullOrBlank()) return@launch
+                if (streams == null || !streams.playable() || !streams.error.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        if (standbyGen == gen && standbyVideoId == videoId) {
+                            standbyJob = null
+                            standbyVideoId = ""
+                            manualCuePending = false
+                            manualDeckBFailed = true
+                            notifyManualMixState()
+                        }
+                    }
+                    return@launch
+                }
                 if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@launch
 
                 withContext(Dispatchers.Main) {
@@ -2115,7 +2209,10 @@ class ExoYoutubePlayer(context: Context) {
 
                             override fun onPlayerError(error: PlaybackException) {
                                 if (sExo !== standbyPlayer || standbyGen != gen) return
+                                manualDeckBFailed = true
+                                manualCuePending = false
                                 clearStandbyDeck()
+                                notifyManualMixState()
                             }
                         }
 
@@ -2141,16 +2238,33 @@ class ExoYoutubePlayer(context: Context) {
                         sExo.prepare()
                     } catch (_: Throwable) {
                         try { sExo.release() } catch (_: Throwable) {}
-                        if (standbyGen == gen) clearStandbyDeck()
+                        if (standbyGen == gen) {
+                            manualDeckBFailed = true
+                            manualCuePending = false
+                            clearStandbyDeck()
+                            notifyManualMixState()
+                        }
                     }
                 }
             } catch (_: Throwable) {
+                withContext(Dispatchers.Main) {
+                    if (standbyGen == gen && standbyVideoId == videoId) {
+                        standbyJob = null
+                        standbyVideoId = ""
+                        manualCuePending = false
+                        manualDeckBFailed = true
+                        notifyManualMixState()
+                    }
+                }
             }
         }
     }
 
     /** Releases the standby deck if the next queued song changed or was removed. */
     fun clearStandbyIfNot(expectedNextVideoId: String?) {
+        if (standbyVideoId != expectedNextVideoId) {
+            manualDeckBFailed = false
+        }
         if (standbyVideoId.isNotBlank() && standbyVideoId != expectedNextVideoId) {
             clearStandbyDeck()
         }
@@ -2292,6 +2406,7 @@ class ExoYoutubePlayer(context: Context) {
         appliedInitialAudioGen = if (promoted.audioKbps > 0 || promoted.audioCodec.isNotBlank()) gen else -1L
         pendingPlayState = null
         pendingSeekMs = null
+        pendingSeekAnchorMs = 0L
         errorRetries = 0
         retrySeq = 0
         retrySeekMs = 0L
@@ -2574,9 +2689,14 @@ class ExoYoutubePlayer(context: Context) {
 
                         val queuedPlay = pendingPlayState
                         val queuedSeek = pendingSeekMs
+                        val seekAnchorMs = pendingSeekAnchorMs
                         pendingPlayState = null
                         pendingSeekMs = null
+                        pendingSeekAnchorMs = 0L
                         var startPosMs = (queuedSeek ?: retrySeekMs).coerceAtLeast(0L)
+                        if (queuedSeek != null && queuedPlay == true && seekAnchorMs > 0L) {
+                            startPosMs += (android.os.SystemClock.elapsedRealtime() - seekAnchorMs).coerceIn(0L, 15_000L)
+                        }
                         retrySeekMs = 0L
                         var shouldPlay = queuedPlay ?: resumeAfterRetry
                         if (queuedPlay != null) {
@@ -2741,9 +2861,14 @@ class ExoYoutubePlayer(context: Context) {
 
                 val queuedPlay = pendingPlayState
                 val queuedSeek = pendingSeekMs
+                val seekAnchorMs = pendingSeekAnchorMs
                 pendingPlayState = null
                 pendingSeekMs = null
-                val startPosMs = (queuedSeek ?: retrySeekMs).coerceAtLeast(0L)
+                pendingSeekAnchorMs = 0L
+                var startPosMs = (queuedSeek ?: retrySeekMs).coerceAtLeast(0L)
+                if (queuedSeek != null && queuedPlay == true && seekAnchorMs > 0L) {
+                    startPosMs += (android.os.SystemClock.elapsedRealtime() - seekAnchorMs).coerceIn(0L, 15_000L)
+                }
                 retrySeekMs = 0L
                 val shouldPlay = queuedPlay ?: resumeAfterRetry
                 if (queuedPlay != null) {
@@ -3014,12 +3139,17 @@ class ExoYoutubePlayer(context: Context) {
         if (!isReadyForControl()) {
             pendingPlayState = true
             pendingSeekMs = tMs
+            pendingSeekAnchorMs = android.os.SystemClock.elapsedRealtime()
             return
         }
         val p = player ?: return
         endedGen = -1L
+        val recentlySoughtSame = recentInternalSeekMs >= 0L &&
+            (android.os.SystemClock.elapsedRealtime() - recentInternalSeekAtMs) < 350L &&
+            kotlin.math.abs(recentInternalSeekMs - tMs) <= 450L
+        recentInternalSeekMs = -1L
         val deltaMs = kotlin.math.abs(p.currentPosition - tMs)
-        if (deltaMs > 600L || (tMs == 0L && p.currentPosition > 500L)) {
+        if (!recentlySoughtSame && (deltaMs > 600L || (tMs == 0L && p.currentPosition > 500L))) {
             p.seekTo(tMs)
         }
         p.playWhenReady = true
@@ -3029,10 +3159,12 @@ class ExoYoutubePlayer(context: Context) {
     fun pause(t: Double) {
         val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
         microSyncMultiplier = 1.0f
+        if (manualMixActive) resetManualMix(keepStandby = true)
         cancelCrossfade(snapToFull = true)
         if (!isReadyForControl()) {
             pendingPlayState = false
             pendingSeekMs = tMs
+            pendingSeekAnchorMs = 0L
             return
         }
         val p = player ?: return
@@ -3046,8 +3178,10 @@ class ExoYoutubePlayer(context: Context) {
 
     fun pauseAtEnd() {
         pendingPlayState = false
+        pendingSeekAnchorMs = 0L
         resumeAfterRetry = false
         microSyncMultiplier = 1.0f
+        if (manualMixActive) resetManualMix(keepStandby = true)
         cancelCrossfade(snapToFull = true)
         try {
             applyEffectivePlaybackSpeed()
@@ -3062,6 +3196,7 @@ class ExoYoutubePlayer(context: Context) {
         cancelCrossfade(snapToFull = true)
         if (!isReadyForControl()) {
             pendingSeekMs = tMs
+            pendingSeekAnchorMs = if (pendingPlayState == true) android.os.SystemClock.elapsedRealtime() else 0L
             return
         }
         val p = player ?: return
