@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 135
-        versionName = "1.1.19"
+        versionCode = 136
+        versionName = "1.1.20"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.19 (Build 135): Fixed washed-out song history & system pills in Room chat with crisp dark glass contrast, added tap-to-play support for both old and new song history items, and improved deleted outgoing message readability.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.20 (Build 136): Upgraded Agora Voice-Only SDK from 4.6.4 to 4.7.1 via Agora Maven CDN for improved 1-to-1 low-latency voice stability, pure audio bitrate efficiency, and libaosl v1.3.16.")
     }
 
     val unifiedKeystoreB64 = (
@@ -292,5 +292,5 @@ dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.2.2")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     // Agora Voice SDK for ultra-low-latency APAC/India live voice calls
-    implementation("io.agora.rtc:voice-sdk:4.6.4")
+    implementation("io.agora.rtc:voice-sdk:4.7.1")
 }
