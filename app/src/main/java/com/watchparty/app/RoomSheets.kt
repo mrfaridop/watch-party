@@ -144,7 +144,6 @@ internal fun LiveVoiceWaveform(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AudioMixerBottomSheet(
-    palette: AmbientPalette,
     musicVolume: Float,
     musicMuted: Boolean,
     voiceEnabled: Boolean,
@@ -208,7 +207,7 @@ internal fun AudioMixerBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
-    val accent by animateColorAsState(palette.accent, tween(350), label = "mixerAccent")
+    val accent = Wa.Accent
     val friendLabel = remoteVoiceName.ifBlank { "Friend" }
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     var showingCrossfade by remember { mutableStateOf(false) }
@@ -294,9 +293,7 @@ internal fun AudioMixerBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(palette.container.copy(alpha = 0.52f))
-                    .border(1.dp, palette.border.copy(alpha = 0.48f), RoundedCornerShape(22.dp))
+                    .iosGlassSurface(RoundedCornerShape(22.dp), dark = true)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Row(
@@ -1473,7 +1470,6 @@ private fun CrossfadeRadioRing(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueBottomSheet(
-    palette: AmbientPalette,
     currentVideoId: String,
     currentSongTitle: String,
     isSpotifyTrack: Boolean,
@@ -1493,7 +1489,7 @@ internal fun QueueBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val accent by animateColorAsState(palette.accent, tween(350), label = "queueAccent")
+    val accent = Wa.Accent
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2054,7 +2050,6 @@ internal fun QueueBottomSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun UnifiedAddSongSheet(
-    palette: AmbientPalette,
     onPlayLink: (String) -> Unit,
     onQueueLink: (String) -> Unit,
     onPlaySearchResult: (MusicSearchResult) -> Unit,
@@ -2066,7 +2061,7 @@ internal fun UnifiedAddSongSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val accent by animateColorAsState(palette.accent, tween(350), label = "addAccent")
+    val accent = Wa.Accent
 
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }

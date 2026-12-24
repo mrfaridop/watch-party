@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 133
-        versionName = "1.1.17"
+        versionCode = 134
+        versionName = "1.1.18"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.17 (Build 133): Fixed the startup/message-update crash caused by an invalid SQLite column name (is_mine -> mine) in WatchPartyDb room_meta refresh, which triggered SQLiteException: no such column: is_mine.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.18 (Build 134): Removed dynamic thumbnail-based ambient UI color extraction and tinting across Room and Home surfaces for a consistent Quiet iOS Glass theme while preserving MicroSyncMath playback sync.")
     }
 
     val unifiedKeystoreB64 = (

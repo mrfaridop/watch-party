@@ -16,7 +16,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -273,22 +272,6 @@ fun RoomScreen(
     val vnPlayingPath by voiceNoteEngine.playingPath.collectAsState()
     val vnPlayProgress by voiceNoteEngine.playbackProgress.collectAsState()
     val vnPlaySpeed by voiceNoteEngine.playbackSpeed.collectAsState()
-
-    val rawPalette = controller.ambientPalette
-    val animAccent by animateColorAsState(rawPalette.accent, tween(450), label = "ambientAccent")
-    val animSurfaceTop by animateColorAsState(rawPalette.surfaceTop, tween(550), label = "ambientTop")
-    val animSurfaceMid by animateColorAsState(rawPalette.surfaceMid, tween(550), label = "ambientMid")
-    val animContainer by animateColorAsState(rawPalette.container, tween(500), label = "ambientContainer")
-    val animBorder by animateColorAsState(rawPalette.border, tween(500), label = "ambientBorder")
-    val livePalette = remember(animAccent, animSurfaceTop, animSurfaceMid, animContainer, animBorder) {
-        AmbientPalette(
-            accent = animAccent,
-            surfaceTop = animSurfaceTop,
-            surfaceMid = animSurfaceMid,
-            container = animContainer,
-            border = animBorder,
-        )
-    }
 
     fun playPastedLink(rawText: String): Boolean {
         val text = rawText.trim()
@@ -619,7 +602,7 @@ fun RoomScreen(
             onPlayRecommended = { rec, auto -> playRecommendedVideo(rec, auto) },
             onReact = { vm.sendReaction(it) },
             onExitFullscreen = { controller.isFullscreen = false },
-            accentColor = livePalette.accent,
+            accentColor = Wa.Accent,
         )
         return
     }
@@ -639,7 +622,7 @@ fun RoomScreen(
         }
     }
 
-    SystemBars(light = false, color = livePalette.surfaceTop)
+    SystemBars(light = false, color = Color(0xFF0E1622))
 
     val connected = connection == "Connected"
     val showRetryConnect = connection == "Connection error" || connection == "Reconnecting…"
@@ -648,7 +631,6 @@ fun RoomScreen(
         modifier = Modifier
             .fillMaxSize()
             .ambientAuroraBackground(
-                palette = livePalette,
                 playing = currentVideoId.isNotBlank() && !controller.paused,
                 crossfading = controller.crossfadeActive,
             ),
@@ -667,7 +649,6 @@ fun RoomScreen(
             remoteSpeaking = voiceManager.remoteSpeaking,
             microSyncActive = controller.microSyncActive,
             mixerHighlight = voiceManager.voiceEnabled || controller.crossfadeMode != CrossfadeMode.OFF,
-            palette = livePalette,
             showRetry = showRetryConnect,
             canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
             onBack = { handleMinimizeOrLeave() },
@@ -685,7 +666,7 @@ fun RoomScreen(
             visible = showSearchBar && controller.tab == 1,
             query = searchQuery,
             matchCount = filteredChatMessages.size,
-            accentColor = livePalette.accent,
+            accentColor = Wa.Accent,
             onQueryChange = { searchQuery = it.take(80) },
             onClose = {
                 showSearchBar = false
@@ -697,7 +678,6 @@ fun RoomScreen(
             RoomTabs(
                 tab = controller.tab,
                 unreadCount = controller.unreadChatCount,
-                palette = livePalette,
                 onSelect = {
                     controller.tab = it
                     if (it == 1) controller.unreadChatCount = 0
@@ -822,7 +802,6 @@ fun RoomScreen(
                         videoQueue = videoQueue,
                         videoTitles = videoTitles,
                         floatingReactions = controller.floatingReactions,
-                        palette = livePalette,
                         compactForKeyboard = imeVisible,
                         showQueueStrip = false,
                         onOpenAddSong = { showAddSongSheet = true },
@@ -888,7 +867,6 @@ fun RoomScreen(
                             manualMixActive = controller.manualMixActive,
                             manualMixPos = controller.manualMixPos,
                             queueCount = videoQueue.size,
-                            palette = livePalette,
                             onOpenQueue = { showQueueSheet = true },
                             onOpenAddSong = { showAddSongSheet = true },
                             onOpenAudioMixer = { showAudioMixerSheet = true },
@@ -898,7 +876,6 @@ fun RoomScreen(
                             hasVideo = currentVideoId.isNotBlank(),
                             progress = progress,
                             playerStatus = controller.playerStatus,
-                            palette = livePalette,
                             onRetry = { player.retry() },
                             onOpenYoutubeSignIn = {
                                 controller.tab = 0
@@ -908,7 +885,6 @@ fun RoomScreen(
                         )
 
                         ReactionsBar(
-                            palette = livePalette,
                             expanded = reactionsExpanded,
                             onToggleExpanded = { reactionsExpanded = !reactionsExpanded },
                             onReact = { vm.sendReaction(it) },
@@ -928,7 +904,6 @@ fun RoomScreen(
                     vnPlayingPath = vnPlayingPath,
                     vnPlayProgress = vnPlayProgress,
                     vnPlaySpeed = vnPlaySpeed,
-                    palette = livePalette,
                     voiceEnabled = voiceManager.voiceEnabled,
                     voiceStatus = voiceManager.voiceStatus,
                     voiceMuted = voiceManager.selfMuted,
@@ -1039,7 +1014,6 @@ fun RoomScreen(
                 ?: mixNextVid
         } else ""
         AudioMixerBottomSheet(
-            palette = livePalette,
             musicVolume = controller.musicVolume,
             musicMuted = controller.muted,
             voiceEnabled = voiceManager.voiceEnabled,
@@ -1109,7 +1083,6 @@ fun RoomScreen(
     if (showQueueSheet) {
         val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: currentVideoId
         QueueBottomSheet(
-            palette = livePalette,
             currentVideoId = currentVideoId,
             currentSongTitle = currentSongTitle,
             isSpotifyTrack = isSpotifyTrack,
@@ -1139,7 +1112,6 @@ fun RoomScreen(
 
     if (showAddSongSheet) {
         UnifiedAddSongSheet(
-            palette = livePalette,
             onPlayLink = { link ->
                 playPastedLink(link)
                 controller.tab = 1
@@ -1173,7 +1145,7 @@ fun RoomScreen(
             state = driveState,
             firebaseSignedIn = googleAccount.signedIn,
             inRoom = true,
-            accentColor = livePalette.accent,
+            accentColor = Wa.Accent,
             onConnectDrive = {
                 val act = context.findActivity()
                 if (act != null) {
@@ -1251,7 +1223,7 @@ fun RoomScreen(
         val parsedAction = remember(actionTarget.id, actionTarget.text) { parseQuotedChatMessage(actionTarget.text) }
         MessageActionSheet(
             msg = actionTarget,
-            accentColor = livePalette.accent,
+            accentColor = Wa.Accent,
             onReact = { emoji -> vm.sendReactionOnMessage(actionTarget.id, emoji) },
             onReply = {
                 replyingTo = actionTarget
@@ -1294,7 +1266,7 @@ fun RoomScreen(
             starredMessages = starredMessages,
             isMuted = roomMeta?.muted == true,
             wallpaperId = effectiveWallpaperId,
-            accentColor = livePalette.accent,
+            accentColor = Wa.Accent,
             onCopyRoomCode = {
                 try {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1331,7 +1303,6 @@ private fun RoomHeader(
     remoteSpeaking: Boolean,
     microSyncActive: Boolean,
     mixerHighlight: Boolean,
-    palette: AmbientPalette,
     showRetry: Boolean,
     canPip: Boolean,
     onBack: () -> Unit,
@@ -1363,7 +1334,7 @@ private fun RoomHeader(
             InitialsAvatar(
                 name = title,
                 size = 34.dp,
-                colors = listOf(palette.accent, palette.surfaceMid),
+                colors = listOf(Wa.Accent, Color(0xFF0B1016)),
                 modifier = Modifier.align(Alignment.Center),
             )
             Box(
@@ -1379,7 +1350,7 @@ private fun RoomHeader(
                     online = connected,
                     size = 8.dp,
                     color = when {
-                        remoteSpeaking -> palette.accent
+                        remoteSpeaking -> Wa.Accent
                         connected -> Wa.Green
                         else -> Wa.Red
                     },
@@ -1426,7 +1397,7 @@ private fun RoomHeader(
                     color = when {
                         typingName.isNotBlank() -> Wa.Green
                         voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> Wa.Amber
-                        remoteSpeaking || microSyncActive -> palette.accent
+                        remoteSpeaking || microSyncActive -> Wa.Accent
                         voiceStatus == VoiceStatus.CONNECTED -> Wa.Green
                         friendHere -> Wa.Green
                         connected -> Wa.DarkMuted
@@ -1457,14 +1428,14 @@ private fun RoomHeader(
                     .iosGlassSurface(
                         CircleShape,
                         dark = true,
-                        accentBorder = palette.accent.copy(alpha = 0.44f),
+                        accentBorder = Wa.Accent.copy(alpha = 0.44f),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Filled.Refresh,
                     contentDescription = "Retry connection",
-                    tint = palette.accent,
+                    tint = Wa.Accent,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -1478,12 +1449,12 @@ private fun RoomHeader(
                 .iosGlassSurface(
                     CircleShape,
                     dark = true,
-                    accentBorder = if (mixerHighlight) palette.accent else null,
+                    accentBorder = if (mixerHighlight) Wa.Accent else null,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             MixerVectorIcon(
-                color = palette.accent,
+                color = Wa.Accent,
                 modifier = Modifier.size(18.dp),
             )
             if (mixerHighlight) {
@@ -1493,7 +1464,7 @@ private fun RoomHeader(
                         .padding(6.dp)
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(palette.accent),
+                        .background(Wa.Accent),
                 )
             }
         }
@@ -1519,7 +1490,6 @@ private fun RoomHeader(
 private fun RoomTabs(
     tab: Int,
     unreadCount: Int,
-    palette: AmbientPalette,
     onSelect: (Int) -> Unit,
 ) {
     val partyLabel = if (unreadCount > 0 && tab != 1) "Party · $unreadCount" else "Party"
@@ -1527,7 +1497,7 @@ private fun RoomTabs(
         labels = listOf("Browse", partyLabel),
         selectedIndex = tab,
         activeBg = Color(0x28FFFFFF),
-        activeBorder = palette.accent.copy(alpha = 0.48f),
+        activeBorder = Wa.Accent.copy(alpha = 0.48f),
         activeTextColor = Color.White,
         inactiveTextColor = Wa.DarkMuted,
         trackBg = IosGlass.DarkGlass,
@@ -1571,7 +1541,6 @@ private fun PartyVideoCard(
     videoQueue: List<String>,
     videoTitles: Map<String, String>,
     floatingReactions: List<FloatingReaction>,
-    palette: AmbientPalette = AmbientPalette.Default,
     compactForKeyboard: Boolean = false,
     showQueueStrip: Boolean = true,
     onOpenAddSong: () -> Unit = {},
@@ -1622,7 +1591,7 @@ private fun PartyVideoCard(
             .background(Color.Black)
             .border(
                 width = if (crossfadeActive) 1.5.dp else 1.dp,
-                color = if (crossfadeActive) palette.accent.copy(alpha = cfGlowAlpha) else Color(0x24FFFFFF),
+                color = if (crossfadeActive) Wa.Accent.copy(alpha = cfGlowAlpha) else Color(0x24FFFFFF),
                 shape = videoShape,
             ),
     ) {
@@ -1634,7 +1603,7 @@ private fun PartyVideoCard(
                         .aspectRatio(16f / 9f)
                         .background(
                             Brush.verticalGradient(
-                                listOf(palette.surfaceTop, IosGlass.DarkBg),
+                                listOf(Color(0xFF0E1622), IosGlass.DarkBg),
                             ),
                         ),
                     contentAlignment = Alignment.Center,
@@ -1649,14 +1618,14 @@ private fun PartyVideoCard(
                                 .iosGlassSurface(
                                     CircleShape,
                                     dark = true,
-                                    accentBorder = palette.accent.copy(alpha = 0.34f),
+                                    accentBorder = Wa.Accent.copy(alpha = 0.34f),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                tint = palette.accent,
+                                tint = Wa.Accent,
                                 modifier = Modifier.size(28.dp),
                             )
                         }
@@ -1684,20 +1653,20 @@ private fun PartyVideoCard(
                             modifier = Modifier
                                 .hyperClickable(pressedScale = 0.94f, onClick = onOpenAddSong)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(palette.accent)
+                                .background(Wa.Accent)
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 Icons.Filled.Add,
                                 contentDescription = null,
-                                tint = palette.accent.onAccentInk(),
+                                tint = Wa.Accent.onAccentInk(),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 "Add Song or Link",
-                                color = palette.accent.onAccentInk(),
+                                color = Wa.Accent.onAccentInk(),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.SansSerif,
@@ -1729,7 +1698,7 @@ private fun PartyVideoCard(
                             onPlayRecommended = onPlayRecommended,
                             isFullscreen = false,
                             compact = compactForKeyboard,
-                            accentColor = palette.accent,
+                            accentColor = Wa.Accent,
                             modifier = Modifier.matchParentSize(),
                         )
                     } else {
@@ -1756,7 +1725,7 @@ private fun PartyVideoCard(
                             captionsEnabled = captionsEnabled,
                             playbackSpeed = playbackSpeed,
                             tempBoost2x = tempBoost2x,
-                            accentColor = palette.accent,
+                            accentColor = Wa.Accent,
                             onPrev = onPrev,
                             onNext = onNext,
                             onTogglePlay = onTogglePlay,
@@ -1788,7 +1757,7 @@ private fun PartyVideoCard(
                     QueueStrip(
                         videoQueue = videoQueue,
                         videoTitles = videoTitles,
-                        accentColor = palette.accent,
+                        accentColor = Wa.Accent,
                         onPlayFromQueue = onPlayFromQueue,
                         onRemoveFromQueue = onRemoveFromQueue,
                         onClearQueue = onClearQueue,
@@ -1800,7 +1769,7 @@ private fun PartyVideoCard(
         if (floatingReactions.isNotEmpty()) {
             FloatingReactionsOverlay(
                 reactions = floatingReactions,
-                accentColor = palette.accent,
+                accentColor = Wa.Accent,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -1818,23 +1787,17 @@ private fun NowPlayingActionStrip(
     manualMixActive: Boolean = false,
     manualMixPos: Float = 0f,
     queueCount: Int,
-    palette: AmbientPalette,
     onOpenQueue: () -> Unit,
     onOpenAddSong: () -> Unit,
     onOpenAudioMixer: () -> Unit = {},
 ) {
     val djStyle by AppSettingsStore.djMixStyleFlow.collectAsState()
     val mixVisualActive = crossfadeActive || manualMixActive
-    val stripBorderColor by animateColorAsState(
-        targetValue = if (mixVisualActive) palette.accent.copy(alpha = 0.72f) else palette.border,
-        animationSpec = tween(320),
-        label = "stripBorder",
-    )
     val eqColor = when {
-        mixVisualActive -> palette.accent
+        mixVisualActive -> Wa.Accent
         isDriveTrack -> Color(0xFF4285F4)
         isSpotifyTrack -> Color(0xFF1DB954)
-        else -> palette.accent
+        else -> Wa.Accent
     }
 
     Row(
@@ -1844,7 +1807,7 @@ private fun NowPlayingActionStrip(
             .iosGlassSurface(
                 shape = RoundedCornerShape(18.dp),
                 dark = true,
-                accentBorder = if (mixVisualActive) palette.accent else null,
+                accentBorder = if (mixVisualActive) Wa.Accent else null,
             )
             .clickable(enabled = manualMixActive) { onOpenAudioMixer() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1889,7 +1852,7 @@ private fun NowPlayingActionStrip(
                     isSpotifyTrack -> "Spotify Sync · High Clarity"
                     else -> "YouTube Sync · Live"
                 },
-                color = if (mixVisualActive) palette.accent else Wa.DarkMuted,
+                color = if (mixVisualActive) Wa.Accent else Wa.DarkMuted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1903,7 +1866,7 @@ private fun NowPlayingActionStrip(
                 .iosGlassSurface(
                     shape = RoundedCornerShape(12.dp),
                     dark = true,
-                    accentBorder = if (queueCount > 0) palette.accent.copy(alpha = 0.36f) else null,
+                    accentBorder = if (queueCount > 0) Wa.Accent.copy(alpha = 0.36f) else null,
                 )
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
@@ -1911,7 +1874,7 @@ private fun NowPlayingActionStrip(
                 AnimatedCounterText(
                     count = queueCount,
                     prefix = "Queue · ",
-                    color = palette.accent,
+                    color = Wa.Accent,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.SansSerif,
@@ -1931,12 +1894,12 @@ private fun NowPlayingActionStrip(
             modifier = Modifier
                 .hyperClickable(pressedScale = 0.93f, onClick = onOpenAddSong)
                 .clip(RoundedCornerShape(12.dp))
-                .background(palette.accent)
+                .background(Wa.Accent)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
             Text(
                 text = "+ Add",
-                color = palette.accent.onAccentInk(),
+                color = Wa.Accent.onAccentInk(),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,
@@ -1950,7 +1913,6 @@ private fun PlayerStatusBanner(
     hasVideo: Boolean,
     progress: PlayerProgressState,
     playerStatus: String,
-    palette: AmbientPalette = AmbientPalette.Default,
     onRetry: () -> Unit,
     onOpenYoutubeSignIn: () -> Unit,
     onOpenGoogleDrive: () -> Unit = {},
@@ -1963,8 +1925,8 @@ private fun PlayerStatusBanner(
     val isDrivePrompt = playerStatus.contains("drive", ignoreCase = true)
     val isBlockMsg = !isDrivePrompt && (playerStatus.contains("block", ignoreCase = true) ||
         playerStatus.contains("sign-in", ignoreCase = true))
-    val bannerBg = if (infoOnly) palette.surfaceMid.copy(alpha = 0.72f) else Color(0xFF281219)
-    val bannerBorder = if (infoOnly) palette.border else Wa.Red.copy(alpha = 0.45f)
+    val bannerBg = if (infoOnly) Color(0xFF0B1016).copy(alpha = 0.72f) else Color(0xFF281219)
+    val bannerBorder = if (infoOnly) Color(0xFF24364E) else Wa.Red.copy(alpha = 0.45f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2024,11 +1986,11 @@ private fun PlayerStatusBanner(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(9.dp))
-                    .background(palette.accent)
+                    .background(Wa.Accent)
                     .clickable(onClick = onRetry)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Text("Retry", color = palette.accent.onAccentInk(), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
+                Text("Retry", color = Wa.Accent.onAccentInk(), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
             }
         }
     }
@@ -2114,7 +2076,6 @@ private fun ChatDatePill(label: String) {
 
 @Composable
 private fun ReactionsBar(
-    palette: AmbientPalette = AmbientPalette.Default,
     expanded: Boolean = true,
     onToggleExpanded: () -> Unit = {},
     onReact: (String) -> Unit,
@@ -2129,8 +2090,8 @@ private fun ReactionsBar(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .background(palette.surfaceMid.copy(alpha = 0.65f))
-                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0B1016).copy(alpha = 0.65f))
+                    .border(1.dp, Color(0xFF24364E), RoundedCornerShape(12.dp))
                     .clickable(onClick = onToggleExpanded)
                     .padding(horizontal = 10.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2163,8 +2124,8 @@ private fun ReactionsBar(
                         onReact(emoji)
                     }
                     .clip(RoundedCornerShape(16.dp))
-                    .background(palette.surfaceMid.copy(alpha = 0.75f))
-                    .border(1.dp, palette.border, RoundedCornerShape(16.dp)),
+                    .background(Color(0xFF0B1016).copy(alpha = 0.75f))
+                    .border(1.dp, Color(0xFF24364E), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(text = emoji, fontSize = 15.5.sp)
@@ -2174,8 +2135,8 @@ private fun ReactionsBar(
             modifier = Modifier
                 .size(28.dp)
                 .clip(CircleShape)
-                .background(palette.surfaceMid.copy(alpha = 0.65f))
-                .border(1.dp, palette.border, CircleShape)
+                .background(Color(0xFF0B1016).copy(alpha = 0.65f))
+                .border(1.dp, Color(0xFF24364E), CircleShape)
                 .clickable(onClick = onToggleExpanded),
             contentAlignment = Alignment.Center,
         ) {
@@ -2203,7 +2164,6 @@ private fun RoomChatSection(
     vnPlayingPath: String?,
     vnPlayProgress: Float,
     vnPlaySpeed: Float,
-    palette: AmbientPalette,
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
@@ -2290,7 +2250,7 @@ private fun RoomChatSection(
                             val msg = entry.msg
                             ChatMessageRow(
                                 msg = msg,
-                                accentColor = palette.accent,
+                                accentColor = Wa.Accent,
                                 vnPlayingPath = vnPlayingPath,
                                 vnPlayProgress = vnPlayProgress,
                                 vnPlaySpeed = vnPlaySpeed,
@@ -2351,7 +2311,7 @@ private fun RoomChatSection(
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = "Jump to latest",
-                        tint = palette.accent,
+                        tint = Wa.Accent,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -2359,7 +2319,6 @@ private fun RoomChatSection(
         }
 
         VoiceStatusStrip(
-            palette = palette,
             voiceEnabled = voiceEnabled,
             voiceStatus = voiceStatus,
             voiceMuted = voiceMuted,
@@ -2390,8 +2349,8 @@ private fun RoomChatSection(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 3.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(palette.surfaceMid.copy(alpha = 0.92f))
-                        .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                        .background(Color(0xFF0B1016).copy(alpha = 0.92f))
+                        .border(1.dp, Color(0xFF24364E), RoundedCornerShape(14.dp))
                         .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2400,13 +2359,13 @@ private fun RoomChatSection(
                             .width(3.dp)
                             .height(30.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(palette.accent),
+                            .background(Wa.Accent),
                     )
                     Spacer(Modifier.width(9.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (target.mine) "Replying to yourself" else "Replying to ${target.name}",
-                            color = palette.accent,
+                            color = Wa.Accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -2441,7 +2400,7 @@ private fun RoomChatSection(
             VoiceRecordBar(
                 elapsedSec = vnElapsedSec,
                 liveAmplitude = vnLiveAmp,
-                accentColor = palette.accent,
+                accentColor = Wa.Accent,
                 onCancel = onCancelVoiceNoteRecord,
                 onSend = onSendVoiceNoteRecord,
             )
@@ -2467,7 +2426,6 @@ private fun RoomChatSection(
                         voiceMuted = voiceMuted,
                         remoteSpeaking = remoteSpeaking,
                         remoteAudioLevel = remoteAudioLevel,
-                        palette = palette,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onMicButtonClick()
@@ -2481,14 +2439,14 @@ private fun RoomChatSection(
                             .iosGlassSurface(
                                 CircleShape,
                                 dark = true,
-                                accentBorder = palette.accent.copy(alpha = 0.32f),
+                                accentBorder = Wa.Accent.copy(alpha = 0.32f),
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.Add,
                             contentDescription = "Add song",
-                            tint = palette.accent,
+                            tint = Wa.Accent,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -2507,7 +2465,7 @@ private fun RoomChatSection(
                     }
                     Spacer(Modifier.width(6.dp))
                     val hasText = chatInput.isNotBlank()
-                    val onActionInk = palette.accent.onAccentInk()
+                    val onActionInk = Wa.Accent.onAccentInk()
                     Box(
                         modifier = Modifier
                             .size(42.dp)
@@ -2523,7 +2481,7 @@ private fun RoomChatSection(
                                 },
                             )
                             .clip(CircleShape)
-                            .background(palette.accent)
+                            .background(Wa.Accent)
                             .border(0.75.dp, Color(0x38FFFFFF), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2551,7 +2509,6 @@ private fun VoiceMicButton(
     voiceMuted: Boolean,
     remoteSpeaking: Boolean,
     remoteAudioLevel: Float,
-    palette: AmbientPalette,
     onClick: () -> Unit,
 ) {
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
@@ -2577,23 +2534,23 @@ private fun VoiceMicButton(
     val bgColor = when {
         voiceEnabled && voiceMuted -> Color(0xFF3E1822)
         isError -> Color(0xFF3E1822)
-        isLive -> palette.accent
-        isConnectingOrWaiting -> palette.accent.copy(alpha = 0.22f)
+        isLive -> Wa.Accent
+        isConnectingOrWaiting -> Wa.Accent.copy(alpha = 0.22f)
         else -> Color(0x16FFFFFF)
     }
     val borderColor = when {
         voiceEnabled && voiceMuted -> Wa.Red
         isError -> Wa.Red
         isLive && remoteSpeaking -> Color.White.copy(alpha = pulseAlpha)
-        isLive -> palette.accent
-        isConnectingOrWaiting -> palette.accent.copy(alpha = pulseAlpha)
+        isLive -> Wa.Accent
+        isConnectingOrWaiting -> Wa.Accent.copy(alpha = pulseAlpha)
         else -> Color(0x28FFFFFF)
     }
     val iconColor = when {
         voiceEnabled && voiceMuted -> Color(0xFFFF8AA1)
         isError -> Color(0xFFFF8AA1)
-        isLive -> palette.accent.onAccentInk()
-        isConnectingOrWaiting -> palette.accent
+        isLive -> Wa.Accent.onAccentInk()
+        isConnectingOrWaiting -> Wa.Accent
         else -> Wa.DarkText
     }
 
@@ -2606,7 +2563,7 @@ private fun VoiceMicButton(
                 active = true,
                 speaking = remoteSpeaking,
                 audioLevel = remoteAudioLevel,
-                color = palette.accent,
+                color = Wa.Accent,
                 modifier = Modifier.size(56.dp),
             )
         }
@@ -2631,7 +2588,6 @@ private fun VoiceMicButton(
 
 @Composable
 private fun VoiceStatusStrip(
-    palette: AmbientPalette,
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
@@ -2674,13 +2630,13 @@ private fun VoiceStatusStrip(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accent)
+                        .background(Wa.Accent)
                         .clickable(onClick = onRequestMicPermission)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
                         if (micPermissionBlocked) "Settings" else "Allow",
-                        color = palette.accent.onAccentInk(),
+                        color = Wa.Accent.onAccentInk(),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -2719,18 +2675,18 @@ private fun VoiceStatusStrip(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accent)
+                        .background(Wa.Accent)
                         .clickable(onClick = onRetryVoice)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Retry", color = palette.accent.onAccentInk(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Retry", color = Wa.Accent.onAccentInk(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         } else if (voiceEnabled) {
             val isLive = voiceStatus == VoiceStatus.CONNECTED
             val dotColor = when {
                 voiceMuted -> Wa.Red
-                isLive -> palette.accent
+                isLive -> Wa.Accent
                 else -> Wa.Amber
             }
             val friendLabel = remoteVoiceName.ifBlank { "Friend" }
@@ -2748,8 +2704,8 @@ private fun VoiceStatusStrip(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 3.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isLive && remoteSpeaking) palette.container else palette.surfaceMid.copy(alpha = 0.85f))
-                    .border(1.dp, if (isLive && remoteSpeaking) palette.accent.copy(alpha = 0.55f) else palette.border, RoundedCornerShape(14.dp))
+                    .background(if (isLive && remoteSpeaking) Color(0xFF142132) else Color(0xFF0B1016).copy(alpha = 0.85f))
+                    .border(1.dp, if (isLive && remoteSpeaking) Wa.Accent.copy(alpha = 0.55f) else Color(0xFF24364E), RoundedCornerShape(14.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2763,7 +2719,7 @@ private fun VoiceStatusStrip(
                         LiveVoiceWaveform(
                             active = remoteSpeaking,
                             level = remoteAudioLevel,
-                            color = if (remoteSpeaking) palette.accent else Wa.DarkMuted,
+                            color = if (remoteSpeaking) Wa.Accent else Wa.DarkMuted,
                             modifier = Modifier.height(16.dp),
                         )
                     } else {
@@ -2772,7 +2728,7 @@ private fun VoiceStatusStrip(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = label,
-                        color = if (isLive && remoteSpeaking) palette.accent else Wa.DarkText,
+                        color = if (isLive && remoteSpeaking) Wa.Accent else Wa.DarkText,
                         fontSize = 11.5.sp,
                         fontWeight = if (isLive && remoteSpeaking) FontWeight.Bold else FontWeight.Medium,
                         fontFamily = FontFamily.SansSerif,

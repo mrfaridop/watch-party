@@ -798,8 +798,6 @@ private fun HomeMiniPlayerBar(
     }
 
     val wp = LocalWpColors.current
-    val palette = controller.ambientPalette
-    val miniAccent = palette.accent
     val actionInk = if (wp.isDark) Wa.Sky else wp.accent
     val actionFill = if (wp.isDark) Color(0x290A84FF) else Color(0x1F007AFF)
     val actionBorder = if (wp.isDark) Color(0x5C0A84FF) else Color(0x52007AFF)
@@ -819,7 +817,7 @@ private fun HomeMiniPlayerBar(
             .iosGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 dark = wp.isDark,
-                accentBorder = if (controller.crossfadeActive) miniAccent.copy(alpha = 0.6f) else null,
+                accentBorder = if (controller.crossfadeActive) wp.accent.copy(alpha = 0.6f) else null,
                 strong = false,
             ),
     ) {

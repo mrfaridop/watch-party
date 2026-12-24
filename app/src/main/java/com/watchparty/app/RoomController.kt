@@ -83,7 +83,6 @@ class RoomPlaybackController(
     var tempBoost2x by mutableStateOf(false)
     var videoAspectNum by mutableIntStateOf(16)
     var videoAspectDen by mutableIntStateOf(9)
-    var ambientPalette by mutableStateOf(AmbientPalette.Default)
     var microSyncActive by mutableStateOf(false)
     var crossfadeMode by mutableIntStateOf(AppSettingsStore.getCrossfadeMode(appContext))
     var crossfadeSeconds by mutableIntStateOf(AppSettingsStore.getCrossfadeSeconds(appContext))
@@ -514,14 +513,6 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     LaunchedEffect(player, currentVideoId, isSpotifyTrack) {
         player.setTrackSource(isSpotifyTrack)
-    }
-
-    LaunchedEffect(currentVideoId, isSpotifyTrack) {
-        if (currentVideoId.isBlank()) {
-            controller.ambientPalette = AmbientPalette.Default
-        } else {
-            controller.ambientPalette = AlbumColorExtractor.extractForVideo(currentVideoId, isSpotifyTrack)
-        }
     }
 
     LaunchedEffect(syncedMusicVolume) {

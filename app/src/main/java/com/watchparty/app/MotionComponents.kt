@@ -446,7 +446,6 @@ internal fun ShimmerLoadingRow(
  * Intensifies softly during Crossfade blends while staying ultra-lightweight.
  */
 internal fun Modifier.ambientAuroraBackground(
-    palette: AmbientPalette,
     playing: Boolean,
     crossfading: Boolean,
 ): Modifier = composed {
@@ -480,10 +479,10 @@ internal fun Modifier.ambientAuroraBackground(
     )
 
     drawBehind {
-        // Base ambient vertical gradient
+        // Fixed dark Quiet iOS Glass vertical gradient
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(palette.surfaceTop, palette.surfaceMid, Wa.DarkBg),
+                colors = listOf(Color(0xFF0E1622), Color(0xFF0B1016), Wa.DarkBg),
             ),
         )
         val w = size.width
@@ -492,7 +491,7 @@ internal fun Modifier.ambientAuroraBackground(
         val cy1 = h * (0.14f + 0.05f * sin(drift))
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(palette.accent.copy(alpha = boostAlpha), Color.Transparent),
+                colors = listOf(Wa.Accent.copy(alpha = boostAlpha), Color.Transparent),
                 center = Offset(cx1, cy1),
                 radius = w * 0.72f,
             ),
@@ -503,7 +502,7 @@ internal fun Modifier.ambientAuroraBackground(
         val cy2 = h * (0.36f + 0.06f * cos(drift))
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(palette.accent.copy(alpha = boostAlpha * 0.65f), Color.Transparent),
+                colors = listOf(Wa.Accent.copy(alpha = boostAlpha * 0.65f), Color.Transparent),
                 center = Offset(cx2, cy2),
                 radius = w * 0.58f,
             ),
