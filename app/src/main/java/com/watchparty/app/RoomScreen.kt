@@ -95,6 +95,7 @@ import com.watchparty.app.feature.chat.VoiceNoteBubble
 import com.watchparty.app.feature.chat.VoiceRecordBar
 import com.watchparty.app.feature.drive.GoogleDriveSheet
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -203,6 +204,7 @@ fun RoomScreen(
     val peerTypingName by vm.peerTypingName.collectAsState()
     val roomMetaMap by vm.roomMetaMap.collectAsState()
     val starredMessages by vm.starredMessages.collectAsState()
+    val loadingHistoryMsgId by vm.loadingHistoryMsgId.collectAsState()
     val globalWallpaperId by vm.chatWallpaperIdFlow.collectAsState()
     val googleAccount by vm.googleAccount.collectAsState()
     val driveState by vm.driveState.collectAsState()
@@ -904,6 +906,7 @@ fun RoomScreen(
                     vnPlayingPath = vnPlayingPath,
                     vnPlayProgress = vnPlayProgress,
                     vnPlaySpeed = vnPlaySpeed,
+                    loadingHistoryMsgId = loadingHistoryMsgId,
                     voiceEnabled = voiceManager.voiceEnabled,
                     voiceStatus = voiceManager.voiceStatus,
                     voiceMuted = voiceManager.selfMuted,
@@ -929,6 +932,11 @@ fun RoomScreen(
                     onReplyToMessage = { replyingTo = it },
                     onLongPressMessage = { selectedActionMsg = it },
                     onToggleReaction = { msgId, emoji -> vm.sendReactionOnMessage(msgId, emoji) },
+                    onPlaySongHistory = { msg ->
+                        vm.playSongHistoryMessage(msg) { vid ->
+                            controller.startLocalPlayback(vid)
+                        }
+                    },
                     onToggleVoiceNotePlay = { path -> voiceNoteEngine.togglePlayback(path) },
                     onCycleVoiceNoteSpeed = { voiceNoteEngine.cycleSpeed() },
                     onStartVoiceNoteRecord = {
@@ -2164,6 +2172,7 @@ private fun RoomChatSection(
     vnPlayingPath: String?,
     vnPlayProgress: Float,
     vnPlaySpeed: Float,
+    loadingHistoryMsgId: String? = null,
     voiceEnabled: Boolean,
     voiceStatus: VoiceStatus,
     voiceMuted: Boolean,
@@ -2183,6 +2192,7 @@ private fun RoomChatSection(
     onReplyToMessage: (ChatMsg) -> Unit,
     onLongPressMessage: (ChatMsg) -> Unit,
     onToggleReaction: (String, String) -> Unit,
+    onPlaySongHistory: (ChatMsg) -> Unit = {},
     onToggleVoiceNotePlay: (String) -> Unit,
     onCycleVoiceNoteSpeed: () -> Unit,
     onStartVoiceNoteRecord: () -> Unit,
@@ -2254,6 +2264,8 @@ private fun RoomChatSection(
                                 vnPlayingPath = vnPlayingPath,
                                 vnPlayProgress = vnPlayProgress,
                                 vnPlaySpeed = vnPlaySpeed,
+                                isHistoryLoading = loadingHistoryMsgId == msg.id,
+                                onPlaySongHistory = { onPlaySongHistory(msg) },
                                 onSwipeReply = { onReplyToMessage(msg) },
                                 onLongPress = { onLongPressMessage(msg) },
                                 onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
@@ -2952,6 +2964,8 @@ private fun ChatMessageRow(
     vnPlayingPath: String? = null,
     vnPlayProgress: Float = 0f,
     vnPlaySpeed: Float = 1f,
+    isHistoryLoading: Boolean = false,
+    onPlaySongHistory: () -> Unit = {},
     onSwipeReply: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onToggleReaction: (String) -> Unit = {},
@@ -2989,33 +3003,108 @@ private fun ChatMessageRow(
     }
 
     if (msg.name == "System") {
-        val isJoined = msg.text.contains("joined the room", ignoreCase = true) || msg.text.startsWith("✅")
-        val isCancelled = msg.text.contains("declined the invite", ignoreCase = true) || msg.text.startsWith("❌")
-        val pillBg = when {
-            isJoined -> Wa.Green.copy(alpha = 0.2f)
-            isCancelled -> Color(0xFFEF5350).copy(alpha = 0.2f)
-            else -> Wa.DarkLine.copy(alpha = 0.7f)
-        }
-        val pillTextColor = when {
-            isJoined -> Wa.Green
-            isCancelled -> Color(0xFFFFB4B4)
-            else -> Wa.DarkMuted
-        }
-        Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(pillBg)
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    msg.text,
-                    color = pillTextColor,
-                    fontSize = 11.sp,
-                    fontWeight = if (isJoined || isCancelled) FontWeight.SemiBold else FontWeight.Normal,
-                    fontFamily = FontFamily.SansSerif,
-                    textAlign = TextAlign.Center,
-                )
+        val songHistory = remember(msg.id, msg.text) { ChatProtocol.parseSongHistory(msg.text) }
+        if (songHistory != null) {
+            Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 316.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE0111824))
+                        .border(
+                            width = 1.dp,
+                            color = if (isHistoryLoading) Wa.Sky else Wa.Accent.copy(alpha = 0.38f),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .clickable(enabled = !isHistoryLoading) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlaySongHistory()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Wa.Accent.copy(alpha = 0.20f))
+                            .border(1.dp, Wa.Accent.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isHistoryLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                color = Wa.Sky,
+                                strokeWidth = 1.8.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Play song",
+                                tint = Wa.Sky,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Text(
+                            text = if (isHistoryLoading) "${songHistory.actionLabel} · Loading…" else "${songHistory.actionLabel} · Tap to play",
+                            color = Wa.Sky,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                        Text(
+                            text = songHistory.songTitle,
+                            color = Wa.DarkText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 16.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            fontFamily = FontFamily.SansSerif,
+                        )
+                    }
+                }
+            }
+        } else {
+            val isJoined = msg.text.contains("joined the room", ignoreCase = true) || msg.text.startsWith("✅")
+            val isCancelled = msg.text.contains("declined the invite", ignoreCase = true) || msg.text.startsWith("❌")
+            val pillBg = when {
+                isJoined -> Wa.Green.copy(alpha = 0.22f)
+                isCancelled -> Color(0xFFEF5350).copy(alpha = 0.22f)
+                else -> Color(0xD8141A24)
+            }
+            val pillBorder = when {
+                isJoined -> Wa.Green.copy(alpha = 0.36f)
+                isCancelled -> Color(0xFFEF5350).copy(alpha = 0.36f)
+                else -> Color(0x24FFFFFF)
+            }
+            val pillTextColor = when {
+                isJoined -> Wa.Green
+                isCancelled -> Color(0xFFFFB4B4)
+                else -> Color(0xFFD5DCE6)
+            }
+            Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(pillBg)
+                        .border(0.75.dp, pillBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        msg.text,
+                        color = pillTextColor,
+                        fontSize = 11.sp,
+                        fontWeight = if (isJoined || isCancelled) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     } else {
@@ -3180,7 +3269,7 @@ private fun ChatMessageRow(
                         if (msg.deleted) {
                             Text(
                                 text = ChatProtocol.DELETED_PLACEHOLDER,
-                                color = Wa.DarkMuted,
+                                color = if (isMe) Color(0xFFD6E9FF) else Wa.DarkMuted,
                                 fontSize = 13.sp,
                                 fontFamily = FontFamily.SansSerif,
                             )

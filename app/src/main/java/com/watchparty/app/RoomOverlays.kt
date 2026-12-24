@@ -2372,7 +2372,7 @@ internal fun QueueStrip(
                             ),
                         )
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.DarkLine.copy(alpha = 0.65f))
+                        .background(Color(0xFF1A222E))
                         .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

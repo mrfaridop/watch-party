@@ -264,6 +264,19 @@ object SpotifyResolver {
         }
     }
 
+    /** Searches YouTube directly for an exact video/song title when replaying song history. */
+    fun searchYoutubeVideos(query: String, limit: Int = 5): List<MusicSearchResult> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        return searchYoutubeInnerTube(clean).take(limit).map { c ->
+            MusicSearchResult(
+                videoId = c.videoId,
+                title = c.title,
+                subtitle = c.channel,
+            )
+        }
+    }
+
     private fun parseEmbedEntity(
         nextDataRaw: String,
         link: ParsedSpotifyLink,

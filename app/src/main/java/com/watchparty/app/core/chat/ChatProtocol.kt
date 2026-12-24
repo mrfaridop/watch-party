@@ -41,6 +41,13 @@ data class ParsedVoiceNote(
     val remoteUrl: String? = null,
 )
 
+data class ParsedSongHistory(
+    val actionLabel: String,
+    val songTitle: String,
+    val isSpotifyHint: Boolean = false,
+    val isDriveHint: Boolean = false,
+)
+
 /**
  * Zero-schema-change wire protocol encoded inside the existing Firestore `messages.text` field
  * (strictly <= 500 chars) so read receipts, reactions, edits, deletes, typing indicators,
@@ -166,6 +173,56 @@ object ChatProtocol {
             if (nl in 1 until raw.length - 1) return raw.substring(nl + 1).trim()
         }
         return raw.trim()
+    }
+
+    private val SONGS_COUNT_SUFFIX_REGEX = Regex("""\(\d+\s+songs?\)$""", RegexOption.IGNORE_CASE)
+    private val EXACT_YOUTUBE_HISTORY_PREFIXES = setOf(
+        "you loaded",
+        "added to queue",
+        "playing from queue",
+        "previous",
+        "next",
+        "next from queue",
+    )
+    private val EXACT_SPOTIFY_HISTORY_PREFIXES = setOf(
+        "spotify",
+        "playing",
+        "added from spotify",
+    )
+    private val EXACT_DRIVE_HISTORY_PREFIXES = setOf(
+        "you loaded from drive",
+        "added from drive",
+    )
+
+    fun parseSongHistory(raw: String): ParsedSongHistory? {
+        val text = raw.trim()
+        val sep = text.indexOf(": ")
+        if (sep <= 0 || sep >= text.length - 2) return null
+        val prefix = text.substring(0, sep).trim()
+        val lowerPrefix = prefix.lowercase()
+        val title = text.substring(sep + 2).trim()
+        if (title.length < 2) return null
+        if (lowerPrefix.contains("playlist") ||
+            lowerPrefix.startsWith("couldn't") ||
+            lowerPrefix.startsWith("matching spotify") ||
+            SONGS_COUNT_SUFFIX_REGEX.containsMatchIn(title) ||
+            title.contains("songs…", ignoreCase = true)
+        ) {
+            return null
+        }
+        val isDrive = lowerPrefix in EXACT_DRIVE_HISTORY_PREFIXES
+        val isSpotify = lowerPrefix in EXACT_SPOTIFY_HISTORY_PREFIXES
+        val isYoutube = lowerPrefix in EXACT_YOUTUBE_HISTORY_PREFIXES ||
+            lowerPrefix.startsWith("mixing (") ||
+            lowerPrefix.startsWith("mixed in · ") ||
+            (lowerPrefix.endsWith(" loaded") && !lowerPrefix.startsWith("playlist"))
+        if (!isDrive && !isSpotify && !isYoutube) return null
+        return ParsedSongHistory(
+            actionLabel = prefix,
+            songTitle = title,
+            isSpotifyHint = isSpotify,
+            isDriveHint = isDrive,
+        )
     }
 
     private fun sanitizeId(raw: String): String =

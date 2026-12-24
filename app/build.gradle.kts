@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 134
-        versionName = "1.1.18"
+        versionCode = 135
+        versionName = "1.1.19"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.18 (Build 134): Removed dynamic thumbnail-based ambient UI color extraction and tinting across Room and Home surfaces for a consistent Quiet iOS Glass theme while preserving MicroSyncMath playback sync.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.19 (Build 135): Fixed washed-out song history & system pills in Room chat with crisp dark glass contrast, added tap-to-play support for both old and new song history items, and improved deleted outgoing message readability.")
     }
 
     val unifiedKeystoreB64 = (

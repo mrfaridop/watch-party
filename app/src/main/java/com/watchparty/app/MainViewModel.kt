@@ -2,6 +2,7 @@ package com.watchparty.app
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface Screen {
     object Home : Screen
@@ -130,6 +132,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _roomCrossfade = MutableStateFlow<Triple<Int, Int, Int>?>(null)
     val roomCrossfade: StateFlow<Triple<Int, Int, Int>?> = _roomCrossfade.asStateFlow()
 
+    /** Message ID currently resolving a tapped song-history pill in chat, if any. */
+    private val _loadingHistoryMsgId = MutableStateFlow<String?>(null)
+    val loadingHistoryMsgId: StateFlow<String?> = _loadingHistoryMsgId.asStateFlow()
+
     val playerCmd = MutableSharedFlow<PlayerCmd>(extraBufferCapacity = 64)
     val peerJoined = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val reactions = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
@@ -156,9 +162,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var nameSyncJob: Job? = null
     private var playlistLoadJob: Job? = null
     private var playlistQueueJob: Job? = null
+    private var historyLoadJob: Job? = null
     private var relatedFetchJob: Job? = null
     private var relatedForVideoId: String = ""
     private val titleInFlight = Collections.synchronizedSet(HashSet<String>())
+    private val titleToVideoHistory = ConcurrentHashMap<String, Pair<String, Long>>()
 
     // Per-launch identity so dual-app / cloned installs never collide.
     val clientId: String = UUID.randomUUID().toString()
@@ -168,6 +176,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         AppSettingsStore.init(appContext)
         refreshLocalDbSnapshots()
+        viewModelScope.launch(Dispatchers.IO) {
+            loadPersistedTitleHistory()
+        }
         viewModelScope.launch {
             googleAccount.collect { acc ->
                 if (acc.signedIn && acc.email.isNotBlank()) {
@@ -458,6 +469,78 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _videoTitles.update { current ->
             if (current[videoId] == clean) current else current + (videoId to clean)
         }
+        rememberTitleForHistory(clean, videoId)
+    }
+
+    private fun normalizeHistoryTitle(raw: String): String =
+        raw.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    private fun rememberTitleForHistory(title: String, videoId: String) {
+        val key = normalizeHistoryTitle(title)
+        if (key.length < 2 || videoId.isBlank()) return
+        val now = System.currentTimeMillis()
+        titleToVideoHistory[key] = videoId to now
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val prefs = appContext.getSharedPreferences("wp_title_history", Context.MODE_PRIVATE)
+                val all = prefs.all
+                val editor = prefs.edit()
+                if (all.size >= 150) {
+                    all.entries
+                        .sortedBy { (_, v) -> (v as? String)?.substringAfter('|', "0")?.toLongOrNull() ?: 0L }
+                        .take(30)
+                        .forEach { (k, _) -> editor.remove(k) }
+                }
+                editor.putString(key, "$videoId|$now").apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun loadPersistedTitleHistory() {
+        try {
+            val prefs = appContext.getSharedPreferences("wp_title_history", Context.MODE_PRIVATE)
+            prefs.all.forEach { (k, v) ->
+                val raw = v as? String ?: return@forEach
+                val vid = raw.substringBefore('|').trim()
+                val ts = raw.substringAfter('|', "0").toLongOrNull() ?: 0L
+                if (vid.isNotBlank() && k.isNotBlank()) {
+                    titleToVideoHistory[k] = vid to ts
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun findCachedVideoIdByTitle(title: String, preferDrive: Boolean): String? {
+        val needle = normalizeHistoryTitle(title)
+        if (needle.length < 2) return null
+
+        fun matches(candidateNorm: String): Boolean =
+            candidateNorm == needle ||
+                (needle.length >= 18 && candidateNorm.length >= 18 &&
+                    (candidateNorm.startsWith(needle) || needle.startsWith(candidateNorm)))
+
+        if (preferDrive) {
+            GoogleDriveManager.state.value.files.firstOrNull { matches(normalizeHistoryTitle(it.name)) }
+                ?.let { return GoogleDriveManager.driveVideoKey(it.id) }
+        }
+
+        // Prefer active room title cache (most recent insertion first via lastOrNull).
+        _videoTitles.value.entries
+            .lastOrNull { (_, v) -> matches(normalizeHistoryTitle(v)) }
+            ?.key
+            ?.let { return it }
+
+        titleToVideoHistory[needle]?.first?.let { return it }
+        titleToVideoHistory.entries
+            .filter { (k, _) -> matches(k) }
+            .maxByOrNull { (_, v) -> v.second }
+            ?.value
+            ?.first
+            ?.let { return it }
+
+        return null
     }
 
     fun markSpotifyVideo(videoId: String) {
@@ -1168,6 +1251,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         googleSync.setActiveRoomCode(null)
         CrashReporter.setRoomContext(roomCode = null, videoId = "", source = "")
         CrashReporter.log("Left room")
+        historyLoadJob?.cancel()
+        historyLoadJob = null
+        _loadingHistoryMsgId.value = null
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
         _activeRoom.value = null
@@ -1492,6 +1578,93 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    /** Plays a song tapped from a system song-history pill in room chat (supports old persisted titles). */
+    fun playSongHistoryMessage(
+        msg: ChatMsg,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        val parsed = ChatProtocol.parseSongHistory(msg.text) ?: return
+        val targetRoomCode = _activeRoom.value?.code ?: return
+        historyLoadJob?.cancel()
+        _loadingHistoryMsgId.value = msg.id
+
+        val cachedId = findCachedVideoIdByTitle(parsed.songTitle, parsed.isDriveHint)
+        if (cachedId != null) {
+            _loadingHistoryMsgId.value = null
+            val keepSpotify = parsed.isSpotifyHint || (cachedId in _spotifyVideoIds.value)
+            playResolvedHistoryVideo(cachedId, keepSpotify, parsed.songTitle, onPlayVideo)
+            return
+        }
+
+        val normalizedQuery = normalizeHistoryTitle(parsed.songTitle)
+        historyLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val resolved: Pair<String, Boolean>? = when {
+                parsed.isDriveHint -> {
+                    val driveHit = GoogleDriveManager.state.value.files.firstOrNull { f ->
+                        val fNorm = normalizeHistoryTitle(f.name)
+                        fNorm == normalizedQuery ||
+                            (normalizedQuery.length >= 12 &&
+                                (fNorm.startsWith(normalizedQuery) || normalizedQuery.startsWith(fNorm)))
+                    }
+                    driveHit?.let { GoogleDriveManager.driveVideoKey(it.id) to false }
+                }
+                parsed.isSpotifyHint -> {
+                    val musicHit = SpotifyResolver.searchMusicSongs(parsed.songTitle, limit = 5).firstOrNull()
+                    if (musicHit != null) {
+                        musicHit.videoId to true
+                    } else {
+                        SpotifyResolver.searchYoutubeVideos(parsed.songTitle, limit = 3).firstOrNull()?.videoId?.let { it to false }
+                    }
+                }
+                else -> {
+                    val ytHit = SpotifyResolver.searchYoutubeVideos(parsed.songTitle, limit = 5).firstOrNull()
+                    if (ytHit != null) {
+                        ytHit.videoId to false
+                    } else {
+                        SpotifyResolver.searchMusicSongs(parsed.songTitle, limit = 3).firstOrNull()?.videoId?.let { it to true }
+                    }
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                if (_loadingHistoryMsgId.value == msg.id) {
+                    _loadingHistoryMsgId.value = null
+                }
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                if (resolved == null) {
+                    Toast.makeText(
+                        appContext,
+                        if (parsed.isDriveHint) "Open Drive to play archived Drive file" else "Couldn't find song to play",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return@withContext
+                }
+                playResolvedHistoryVideo(
+                    videoId = resolved.first,
+                    isSpotify = resolved.second,
+                    fallbackTitle = parsed.songTitle,
+                    onPlayVideo = onPlayVideo,
+                )
+            }
+        }
+    }
+
+    private fun playResolvedHistoryVideo(
+        videoId: String,
+        isSpotify: Boolean,
+        fallbackTitle: String,
+        onPlayVideo: (String) -> Unit,
+    ) {
+        if (videoId.isBlank()) return
+        if (isSpotify) markSpotifyVideo(videoId) else markYoutubeVideo(videoId)
+        if (fallbackTitle.isNotBlank() && _videoTitles.value[videoId].isNullOrBlank()) {
+            cacheVideoTitle(videoId, fallbackTitle)
+        }
+        loadVideo(videoId)
+        onPlayVideo(videoId)
+        addVideoSystemMessage(videoId, "You loaded")
     }
 
     fun prefetchRelatedVideos(videoId: String) {
