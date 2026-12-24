@@ -16,6 +16,7 @@ import com.watchparty.app.core.voice.AdaptiveVoiceQualityController
 import com.watchparty.app.core.voice.VoiceQualityTier
 import io.agora.rtc2.ChannelMediaOptions
 import io.agora.rtc2.Constants
+import io.agora.rtc2.DataStreamConfig
 import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
@@ -53,6 +54,7 @@ class VoiceCallManager(
     private val onSendVoiceActive: (active: Boolean, force: Boolean) -> Unit,
     private val onVoiceCallModeChanged: (Boolean) -> Unit,
     private val onMusicDuckChanged: (Float) -> Unit = {},
+    private val onDataStreamMessage: (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "WatchPartyAgora"
@@ -100,6 +102,8 @@ class VoiceCallManager(
 
     @Volatile
     private var agoraEngine: RtcEngine? = null
+    @Volatile
+    private var agoraDataStreamId: Int = -1
     @Volatile
     private var agoraActive: Boolean = false
     @Volatile
@@ -246,7 +250,7 @@ class VoiceCallManager(
     fun retryVoice() {
         AgoraTokenProvider.invalidateCache()
         if (voiceEnabled) {
-            stopVoiceMode(stopForegroundService = false)
+            stopVoiceMode(stopForegroundService = true)
         }
         startVoiceMode()
     }
@@ -258,17 +262,39 @@ class VoiceCallManager(
         }
     }
 
+    private fun hasMultipleJoinedUsers(): Boolean =
+        latestPeers.size >= 2 && latestPeers.any { it.id != myClientId }
+
     fun onPeersUpdated(peers: List<Peer>) {
         latestPeers = peers
         val remotePeer = peers.firstOrNull { it.id != myClientId }
         val remoteOnVoice = peers.firstOrNull { it.id != myClientId && it.voiceActive }
         remoteFriendWaiting = remoteOnVoice != null
         remoteVoiceName = (remoteOnVoice ?: remotePeer)?.name?.takeIf { it.isNotBlank() } ?: "Friend"
-        if (!voiceEnabled) {
+        if (!voiceEnabled || !hasMultipleJoinedUsers()) {
             prefetchToken()
         }
 
-        if (!voiceEnabled || !agoraActive) return
+        if (!voiceEnabled) return
+
+        // Never open or hold an Agora RTC channel while alone in the room (saves Agora minutes).
+        if (!hasMultipleJoinedUsers()) {
+            if (agoraActive || agoraConnecting || reconnectJob != null) {
+                pauseAgoraForWaitingFriend()
+            } else if (voiceStatus != VoiceStatus.ERROR) {
+                voiceStatus = VoiceStatus.WAITING_FRIEND
+                statusMessage = "Voice ready · Waiting for friend…"
+            }
+            return
+        }
+
+        // 2+ users are now joined in the room: join the Agora channel immediately if waiting.
+        if (!agoraActive && !agoraConnecting && reconnectJob == null && voiceStatus != VoiceStatus.ERROR) {
+            connectAgoraChannel()
+            return
+        }
+
+        if (!agoraActive) return
         if (remoteAgoraUid != 0) {
             voiceStatus = VoiceStatus.CONNECTED
             statusMessage = if (pausedForExternalCall) {
@@ -278,11 +304,7 @@ class VoiceCallManager(
             }
         } else {
             voiceStatus = VoiceStatus.WAITING_FRIEND
-            statusMessage = if (remotePeer == null) {
-                "Voice ready · Waiting for friend…"
-            } else {
-                "Voice ready · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}'s mic…"
-            }
+            statusMessage = "Voice ready · Waiting for ${remoteVoiceName.ifBlank { "Friend" }}'s mic…"
         }
     }
 
@@ -294,13 +316,14 @@ class VoiceCallManager(
             return
         }
 
-        val gen = ++agoraGeneration
+        agoraGeneration++
         agoraTokenJob?.cancel()
         reconnectJob?.cancel(); reconnectJob = null
         reconnectAttempt = 0
         qualityController.reset(VoiceQualityTier.BALANCED)
         agoraActive = false
-        agoraConnecting = true
+        agoraConnecting = false
+        agoraDataStreamId = -1
         remoteAgoraUid = 0
         voicePingMs = null
         remoteSpeaking = false
@@ -309,13 +332,39 @@ class VoiceCallManager(
         voiceEnabled = true
         selfMuted = false
         pausedForExternalCall = isExternalPhoneCallActive()
+        onSendVoiceActive(true, true)
+
+        if (!hasMultipleJoinedUsers()) {
+            voiceStatus = VoiceStatus.WAITING_FRIEND
+            statusMessage = "Voice ready · Waiting for friend…"
+            prefetchToken()
+            return
+        }
+
+        connectAgoraChannel()
+    }
+
+    private fun connectAgoraChannel() {
+        if (!voiceEnabled || !hasMultipleJoinedUsers()) return
+        val gen = ++agoraGeneration
+        agoraTokenJob?.cancel()
+        reconnectJob?.cancel(); reconnectJob = null
+        reconnectAttempt = 0
+        qualityController.reset(VoiceQualityTier.BALANCED)
+        agoraActive = false
+        agoraConnecting = true
+        agoraDataStreamId = -1
+        remoteAgoraUid = 0
+        voicePingMs = null
+        remoteSpeaking = false
+        remoteAudioLevel = 0f
+        pausedForExternalCall = isExternalPhoneCallActive()
         voiceStatus = VoiceStatus.CONNECTING
         statusMessage = "Connecting Agora HD…"
 
         startSystemCallbacks()
         VoiceForegroundService.start(appCtx)
         onVoiceCallModeChanged(true)
-        onSendVoiceActive(true, true)
 
         agoraTokenJob = scope.launch {
             val bundle = AgoraTokenProvider.fetchToken(
@@ -323,20 +372,50 @@ class VoiceCallManager(
                 uid = agoraLocalUid,
             )
             if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!hasMultipleJoinedUsers()) {
+                pauseAgoraForWaitingFriend()
+                return@launch
+            }
             if (bundle == null) {
                 scheduleAutoReconnect("Token error", forceRefreshToken = true)
                 return@launch
             }
             val joined = startAgoraEngineSuspend(bundle, gen)
             if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!hasMultipleJoinedUsers()) {
+                pauseAgoraForWaitingFriend()
+                return@launch
+            }
             if (!joined) {
                 scheduleAutoReconnect("Voice connect failed", forceRefreshToken = true)
             }
         }
     }
 
+    private fun pauseAgoraForWaitingFriend() {
+        reconnectJob?.cancel(); reconnectJob = null
+        reconnectAttempt = 0
+        remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
+        teardownAgoraEngineAsync(cancelReconnect = true)
+        stopSystemCallbacks()
+        agoraDataStreamId = -1
+        voicePingMs = null
+        remoteSpeaking = false
+        remoteAudioLevel = 0f
+        voiceStatus = VoiceStatus.WAITING_FRIEND
+        statusMessage = "Voice ready · Waiting for friend…"
+        VoiceForegroundService.stop(appCtx)
+        onVoiceCallModeChanged(false)
+        onMusicDuckChanged(1.0f)
+        prefetchToken()
+    }
+
     private fun scheduleAutoReconnect(reason: String, forceRefreshToken: Boolean = true) {
         if (!voiceEnabled) return
+        if (!hasMultipleJoinedUsers()) {
+            pauseAgoraForWaitingFriend()
+            return
+        }
         if (reconnectAttempt >= maxAutoReconnectAttempts) {
             failVoice("Connection lost · Tap to retry")
             return
@@ -362,18 +441,30 @@ class VoiceCallManager(
         reconnectJob = scope.launch {
             delay(delayMs)
             if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!hasMultipleJoinedUsers()) {
+                pauseAgoraForWaitingFriend()
+                return@launch
+            }
             val bundle = AgoraTokenProvider.fetchToken(
                 channel = roomCode,
                 uid = agoraLocalUid,
                 forceRefresh = forceRefreshToken,
             )
             if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!hasMultipleJoinedUsers()) {
+                pauseAgoraForWaitingFriend()
+                return@launch
+            }
             if (bundle == null) {
                 scheduleAutoReconnect("Token refresh failed", forceRefreshToken = true)
                 return@launch
             }
             val joined = startAgoraEngineSuspend(bundle, gen)
             if (!voiceEnabled || gen != agoraGeneration) return@launch
+            if (!hasMultipleJoinedUsers()) {
+                pauseAgoraForWaitingFriend()
+                return@launch
+            }
             if (!joined) {
                 scheduleAutoReconnect("Rejoin failed", forceRefreshToken = true)
             }
@@ -444,10 +535,34 @@ class VoiceCallManager(
                 override fun onJoinChannelSuccess(channel: String?, uid: Int, elapsed: Int) {
                     mainHandler.post {
                         if (!voiceEnabled || gen != agoraGeneration) return@post
+                        if (!hasMultipleJoinedUsers()) {
+                            pauseAgoraForWaitingFriend()
+                            return@post
+                        }
                         reconnectJob?.cancel(); reconnectJob = null
                         reconnectAttempt = 0
                         agoraConnecting = false
                         agoraActive = true
+                        try {
+                            agoraLifecycleExecutor.execute {
+                                val eng = agoraEngine
+                                if (eng != null && voiceEnabled && agoraGeneration == gen && agoraDataStreamId < 0) {
+                                    val cfg = DataStreamConfig().apply {
+                                        syncWithAudio = false
+                                        ordered = true
+                                    }
+                                    val sid = try {
+                                        eng.createDataStream(cfg)
+                                    } catch (_: Throwable) {
+                                        -1
+                                    }
+                                    if (voiceEnabled && agoraGeneration == gen) {
+                                        agoraDataStreamId = if (sid >= 0) sid else -1
+                                    }
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        }
                         if (remoteAgoraUid != 0) {
                             voiceStatus = VoiceStatus.CONNECTED
                             statusMessage = if (pausedForExternalCall) "Phone call · Mic paused" else formatConnectedStatus()
@@ -471,6 +586,20 @@ class VoiceCallManager(
                         voiceStatus = VoiceStatus.CONNECTED
                         statusMessage = if (pausedForExternalCall) "Phone call · Mic paused" else formatConnectedStatus()
                         refreshAudioRouting()
+                    }
+                }
+
+                override fun onStreamMessage(uid: Int, streamId: Int, data: ByteArray?) {
+                    val bytes = data ?: return
+                    if (bytes.isEmpty() || bytes.size > 1024 || uid == 0 || uid == agoraLocalUid) return
+                    val payload = try {
+                        String(bytes, Charsets.UTF_8)
+                    } catch (_: Throwable) {
+                        return
+                    }
+                    mainHandler.post {
+                        if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        onDataStreamMessage(payload)
                     }
                 }
 
@@ -663,7 +792,7 @@ class VoiceCallManager(
 
             val mediaOpts = ChannelMediaOptions().apply {
                 autoSubscribeAudio = true
-                publishMicrophoneTrack = true
+                publishMicrophoneTrack = !selfMuted && !pausedForExternalCall
                 clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
             }
             val rc = engine.joinChannel(bundle.token, bundle.channel, agoraLocalUid, mediaOpts)
@@ -676,7 +805,7 @@ class VoiceCallManager(
                 }
                 return@withContext false
             }
-            if (!voiceEnabled || gen != agoraGeneration) {
+            if (!voiceEnabled || gen != agoraGeneration || !hasMultipleJoinedUsers()) {
                 if (agoraEngine === engine) agoraEngine = null
                 try {
                     engine.leaveChannel()
@@ -715,6 +844,7 @@ class VoiceCallManager(
         }
         agoraActive = false
         agoraConnecting = false
+        agoraDataStreamId = -1
         remoteAgoraUid = 0
         val engineToStop = agoraEngine
         agoraEngine = null
@@ -732,6 +862,40 @@ class VoiceCallManager(
                 }
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    fun canSendDataStream(): Boolean =
+        voiceEnabled &&
+            agoraActive &&
+            hasMultipleJoinedUsers() &&
+            remoteAgoraUid != 0 &&
+            agoraDataStreamId >= 0 &&
+            agoraEngine != null
+
+    /**
+     * Transmits an ephemeral or fast-lane sync packet over the active Agora RTC `DataStream`
+     * (~30–60 ms). Returns `true` only when a live 2+ peer Agora stream accepted the enqueue.
+     */
+    fun sendDataStreamMessage(payload: String): Boolean {
+        if (!canSendDataStream()) return false
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > 960) return false
+        val expectedGen = agoraGeneration
+        return try {
+            agoraLifecycleExecutor.execute {
+                val eng = agoraEngine
+                val sid = agoraDataStreamId
+                if (eng != null && sid >= 0 && voiceEnabled && agoraActive && agoraGeneration == expectedGen) {
+                    try {
+                        eng.sendStreamMessage(sid, bytes)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 

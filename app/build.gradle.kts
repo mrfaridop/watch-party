@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 136
-        versionName = "1.1.20"
+        versionCode = 137
+        versionName = "1.1.21"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.20 (Build 136): Upgraded Agora Voice-Only SDK from 4.6.4 to 4.7.1 via Agora Maven CDN for improved 1-to-1 low-latency voice stability, pure audio bitrate efficiency, and libaosl v1.3.16.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.21 (Build 137): Added 0-minute wait Smart Voice Hold (Agora connects only when 2+ peers are in the room) and ultra-low-latency Agora DataStream sync for Play/Pause/Seek/Queue, Crossfade/Style, live Music Volume slider, Reactions, Typing, and live Manual Mix Deck (Cue B, slider, Auto-Glide, Force Drop, Reset) with automatic Firestore fallback.")
     }
 
     val unifiedKeystoreB64 = (

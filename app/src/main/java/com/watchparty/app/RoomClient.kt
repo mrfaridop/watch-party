@@ -14,6 +14,8 @@ import com.google.firebase.firestore.Query
 import com.watchparty.app.core.chat.ChatControlEvent
 import com.watchparty.app.core.chat.ChatProtocol
 import com.watchparty.app.core.chat.MessageStatus
+import com.watchparty.app.core.voice.AgoraDataPacket
+import com.watchparty.app.core.voice.AgoraDataSyncCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +113,8 @@ class RoomClient(
     private val onControl: (ChatControlEvent, senderUid: String, senderClientId: String, mine: Boolean) -> Unit = { _, _, _, _ -> },
     private val onMessageAcked: (msgId: String, status: MessageStatus) -> Unit = { _, _ -> },
     private val isGroupRoom: Boolean = false,
+    private val onFastPacket: (String) -> Boolean = { false },
+    private val oneWayLatencyMs: () -> Int = { 30 },
 ) {
     companion object {
         private const val TAG = "WatchPartyRoomFS"
@@ -213,11 +217,16 @@ class RoomClient(
     private var lastHandledActionKey = ""
     private var lastHandledReactionId = ""
     private var lastHandledVolumeSeq = 0L
+    private var lastHandledLiveVolumeSeq = 0L
     private var lastHandledCrossfadeSeq = 0L
+    private var lastHandledQueueSeq = 0L
     private var lastEmittedQueue: List<String> = emptyList()
     private var lastServerQueue: List<String> = emptyList()
     private var inFlightQueueWrites = 0
     private val knownPeerIds = HashSet<String>()
+    private val handledFastActionKeys = LinkedHashSet<String>()
+    private val handledFastReactionIds = LinkedHashSet<String>()
+    private val lastFastCmdSeqByPeer = HashMap<String, Long>()
 
     private val peerLock = Any()
     private val trackedPeers = HashMap<String, TrackedPeer>()
@@ -267,6 +276,22 @@ class RoomClient(
             if (prev >= remoteSeq) return
             if (seqCounter.compareAndSet(prev, remoteSeq)) return
         }
+    }
+
+    fun nextClientSeq(): Long = nextSeq()
+
+    fun bumpFastSeqAbove(remoteSeq: Long) = bumpSeqAbove(remoteSeq)
+
+    private fun recordBoundedKey(set: LinkedHashSet<String>, key: String) {
+        if (key in set) return
+        if (set.size >= 64) {
+            val it = set.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+        set.add(key)
     }
 
     fun start() {
@@ -460,6 +485,8 @@ class RoomClient(
             ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
             ?.take(MAX_QUEUE_SIZE)
             ?: emptyList()
+        val queueSeq = snap.getLong("queueSeq") ?: 0L
+        bumpSeqAbove(queueSeq)
 
         val reactionId = snap.getString("lastReactionId").orEmpty()
         val reactionEmoji = snap.getString("lastReactionEmoji").orEmpty()
@@ -515,37 +542,43 @@ class RoomClient(
 
         synchronized(stateLock) {
             lastServerQueue = rawQueue
-            if (inFlightQueueWrites == 0 && rawQueue != lastEmittedQueue) {
+            val allowQueueFromSnap = queueSeq == 0L || queueSeq >= lastHandledQueueSeq
+            if (inFlightQueueWrites == 0 && allowQueueFromSnap && rawQueue != lastEmittedQueue) {
                 lastEmittedQueue = rawQueue
+                if (queueSeq > lastHandledQueueSeq) lastHandledQueueSeq = queueSeq
                 queueChangedToEmit = rawQueue
             }
 
             if (!initializedRoomSnap) {
                 initializedRoomSnap = true
                 isInitial = true
-                lastHandledActionKey = actionKey
                 lastHandledReactionId = reactionId
-                lastHandledVolumeSeq = volumeSeq
-                lastHandledCrossfadeSeq = crossfadeSeq
-                if (hasMusicVolume) {
+                if (hasMusicVolume && volumeSeq >= lastHandledVolumeSeq) {
+                    lastHandledVolumeSeq = volumeSeq
+                    lastHandledLiveVolumeSeq = maxOf(lastHandledLiveVolumeSeq, volumeSeq)
                     shouldEmitVolume = true
                 }
-                if (hasCrossfade && crossfadeSeq > 0L) {
+                if (hasCrossfade && crossfadeSeq > 0L && crossfadeSeq >= lastHandledCrossfadeSeq) {
+                    lastHandledCrossfadeSeq = crossfadeSeq
                     shouldEmitCrossfade = true
                 }
-                if (videoId.isNotBlank() && actionBy != clientId) {
-                    currentVid = videoId
-                    lastPlaying = playing
-                    val refMs = serverUpdatedMs ?: actionAt
-                    val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
-                    val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
-                    lastT = adjT
-                    initialAdjT = adjT
-                    shouldEmitInitialVideo = true
+                if (handledFastActionKeys.isEmpty()) {
+                    lastHandledActionKey = actionKey
+                    if (videoId.isNotBlank() && actionBy != clientId) {
+                        currentVid = videoId
+                        lastPlaying = playing
+                        val refMs = serverUpdatedMs ?: actionAt
+                        val elapsedSec = if (playing) ((refNow - refMs).coerceIn(0L, 30_000L) / 1000.0) else 0.0
+                        val adjT = (pos + elapsedSec).coerceAtLeast(0.0)
+                        lastT = adjT
+                        initialAdjT = adjT
+                        shouldEmitInitialVideo = true
+                    }
                 }
             } else {
                 if (hasMusicVolume && volumeSeq > lastHandledVolumeSeq) {
                     lastHandledVolumeSeq = volumeSeq
+                    lastHandledLiveVolumeSeq = maxOf(lastHandledLiveVolumeSeq, volumeSeq)
                     if (volumeBy != clientId) {
                         shouldEmitVolume = true
                     }
@@ -557,8 +590,12 @@ class RoomClient(
                     }
                 }
 
-                if (reactionId.isNotBlank() && reactionId != lastHandledReactionId) {
+                if (reactionId.isNotBlank() &&
+                    reactionId != lastHandledReactionId &&
+                    reactionId !in handledFastReactionIds
+                ) {
                     lastHandledReactionId = reactionId
+                    recordBoundedKey(handledFastReactionIds, reactionId)
                     if (reactionBy != clientId && reactionEmoji.isNotBlank()) {
                         reactionEvent = ReactionEvent(
                             id = reactionId,
@@ -571,8 +608,10 @@ class RoomClient(
                 }
 
                 // If local cache initially had empty videoId and server later delivers an active video, always sync it.
-                if (actionKey == lastHandledActionKey) {
-                    if (videoId.isNotBlank() && currentVid.isBlank() && actionBy != clientId) {
+                val alreadyFastHandled = actionKey in handledFastActionKeys ||
+                    actionSeq < (lastFastCmdSeqByPeer[actionBy] ?: 0L)
+                if (actionKey == lastHandledActionKey || alreadyFastHandled) {
+                    if (actionKey == lastHandledActionKey && videoId.isNotBlank() && currentVid.isBlank() && actionBy != clientId) {
                         currentVid = videoId
                         lastPlaying = playing
                         val refMs = serverUpdatedMs ?: actionAt
@@ -946,6 +985,7 @@ class RoomClient(
         position: Double,
         action: String,
         queue: List<String>? = null,
+        writeFirestore: Boolean = true,
     ) {
         if (!running) return
         val safePos = if (position.isFinite() && position >= 0.0) position else 0.0
@@ -954,7 +994,8 @@ class RoomClient(
             ?.distinct()
             ?.take(MAX_QUEUE_SIZE)
 
-        val trackQueueWrite = cleanQueue != null && roomReady
+        val seq = nextSeq()
+        val trackQueueWrite = writeFirestore && cleanQueue != null && roomReady
         val resolvedVid: String
         synchronized(stateLock) {
             if (cleanVid.isNotBlank()) currentVid = cleanVid
@@ -962,10 +1003,26 @@ class RoomClient(
             lastPlaying = playing
             if (cleanQueue != null) {
                 lastEmittedQueue = cleanQueue
+                lastHandledQueueSeq = maxOf(lastHandledQueueSeq, seq)
                 if (trackQueueWrite) inFlightQueueWrites++
             }
             resolvedVid = currentVid
         }
+
+        if (roomReady && action != "init") {
+            val fastJson = AgoraDataSyncCodec.encodeCmd(
+                action = action,
+                videoId = resolvedVid,
+                position = safePos,
+                playing = playing,
+                seq = seq,
+                by = clientId,
+                queue = cleanQueue,
+            )
+            onFastPacket(fastJson)
+        }
+
+        if (!writeFirestore) return
 
         if (!roomReady) {
             synchronized(pendingLock) {
@@ -980,7 +1037,6 @@ class RoomClient(
             var failed = false
             try {
                 roomWriteMutex.withLock {
-                    val seq = nextSeq()
                     val payload = hashMapOf<String, Any>(
                         "videoId" to resolvedVid,
                         "playing" to playing,
@@ -993,6 +1049,7 @@ class RoomClient(
                     )
                     if (cleanQueue != null) {
                         payload["queue"] = cleanQueue
+                        payload["queueSeq"] = seq
                     }
                     roomRef.update(payload).await()
                 }
@@ -1054,9 +1111,15 @@ class RoomClient(
     fun sendSync(videoId: String, t: Double, playing: Boolean) {
         if (videoId.isBlank()) return
         val now = System.currentTimeMillis()
-        if (now - lastSyncWriteAt < SYNC_THROTTLE_MS) return
-        lastSyncWriteAt = now
-        updatePlayback(videoId = videoId, playing = playing, position = t, action = "sync")
+        val allowFirestore = now - lastSyncWriteAt >= SYNC_THROTTLE_MS
+        if (allowFirestore) lastSyncWriteAt = now
+        updatePlayback(
+            videoId = videoId,
+            playing = playing,
+            position = t,
+            action = "sync",
+            writeFirestore = allowFirestore,
+        )
     }
 
     fun sendQueue(videoIds: List<String>) {
@@ -1064,10 +1127,15 @@ class RoomClient(
         val clean = videoIds.mapNotNull { it.trim().take(32).takeIf { s -> s.isNotEmpty() } }
             .distinct()
             .take(MAX_QUEUE_SIZE)
+        val seq = nextSeq()
         val readyNow = roomReady
         synchronized(stateLock) {
             lastEmittedQueue = clean
+            lastHandledQueueSeq = maxOf(lastHandledQueueSeq, seq)
             if (readyNow) inFlightQueueWrites++
+        }
+        if (readyNow) {
+            AgoraDataSyncCodec.encodeQueue(clean, seq, clientId)?.let { onFastPacket(it) }
         }
         if (!readyNow) {
             synchronized(pendingLock) { pendingQueue = clean }
@@ -1080,6 +1148,7 @@ class RoomClient(
                     roomRef.update(
                         mapOf(
                             "queue" to clean,
+                            "queueSeq" to seq,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()
@@ -1108,7 +1177,11 @@ class RoomClient(
         if (cleanEmoji.isBlank() || !running || !roomReady) return
         val now = System.currentTimeMillis()
         val rid = "r-${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        synchronized(stateLock) { lastHandledReactionId = rid }
+        synchronized(stateLock) {
+            lastHandledReactionId = rid
+            recordBoundedKey(handledFastReactionIds, rid)
+        }
+        onFastPacket(AgoraDataSyncCodec.encodeReaction(rid, cleanEmoji, safeDisplayName, clientId))
         val local = ReactionEvent(id = rid, emoji = cleanEmoji, name = safeDisplayName, mine = true, ts = now)
         postMain { onReaction(local) }
 
@@ -1136,13 +1209,15 @@ class RoomClient(
             synchronized(pendingLock) { pendingVolume = clamped.toFloat() }
             return
         }
+        val seq = nextSeq()
+        synchronized(stateLock) {
+            lastHandledVolumeSeq = maxOf(lastHandledVolumeSeq, seq)
+            lastHandledLiveVolumeSeq = maxOf(lastHandledLiveVolumeSeq, seq)
+        }
+        onFastPacket(AgoraDataSyncCodec.encodeVolume(clamped.toFloat(), finalWrite = true, seq = seq, by = clientId))
         scope.launch {
             try {
                 roomWriteMutex.withLock {
-                    val seq = nextSeq()
-                    synchronized(stateLock) {
-                        lastHandledVolumeSeq = seq
-                    }
                     roomRef.update(
                         mapOf(
                             "musicVolume" to clamped,
@@ -1167,13 +1242,14 @@ class RoomClient(
             synchronized(pendingLock) { pendingCrossfade = Triple(clampedMode, clampedSec, clampedStyle) }
             return
         }
+        val seq = nextSeq()
+        synchronized(stateLock) {
+            lastHandledCrossfadeSeq = maxOf(lastHandledCrossfadeSeq, seq)
+        }
+        onFastPacket(AgoraDataSyncCodec.encodeCrossfade(clampedMode, clampedSec, clampedStyle, seq, clientId))
         scope.launch {
             try {
                 roomWriteMutex.withLock {
-                    val seq = nextSeq()
-                    synchronized(stateLock) {
-                        lastHandledCrossfadeSeq = seq
-                    }
                     roomRef.update(
                         mapOf(
                             "crossfadeMode" to clampedMode,
@@ -1188,6 +1264,122 @@ class RoomClient(
             } catch (t: Throwable) {
                 logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
             }
+        }
+    }
+
+    /**
+     * Applies an ultra-low-latency Agora DataStream packet on the receiver while deduplicating
+     * against the slower authoritative Firestore snapshot carrying the same `seq` or `id`.
+     */
+    fun applyRemoteFastPacket(packet: AgoraDataPacket) {
+        if (!running) return
+        val now = System.currentTimeMillis()
+        when (packet) {
+            is AgoraDataPacket.Cmd -> {
+                if (packet.by == clientId || packet.action == "init") return
+                bumpSeqAbove(packet.seq)
+                val actionKey = "${packet.seq}:${packet.by}:${packet.action}"
+                val transitSec = if (packet.playing || packet.action == "load") {
+                    (oneWayLatencyMs().coerceIn(0, 400) / 1000.0)
+                } else {
+                    0.0
+                }
+                val adjT = (packet.position + transitSec).coerceAtLeast(0.0)
+                var queueToEmit: List<String>? = null
+                var cmdToEmit: PlayerCmd? = null
+                synchronized(stateLock) {
+                    if (actionKey == lastHandledActionKey || actionKey in handledFastActionKeys) {
+                        return
+                    }
+                    val prevPeerSeq = lastFastCmdSeqByPeer[packet.by] ?: 0L
+                    if (packet.seq < prevPeerSeq) return
+                    lastFastCmdSeqByPeer[packet.by] = packet.seq
+                    lastHandledActionKey = actionKey
+                    recordBoundedKey(handledFastActionKeys, actionKey)
+                    if (packet.videoId.isNotBlank()) currentVid = packet.videoId
+                    lastPlaying = packet.playing
+                    lastT = adjT
+                    if (packet.queue != null && packet.seq > lastHandledQueueSeq) {
+                        lastHandledQueueSeq = packet.seq
+                        if (packet.queue != lastEmittedQueue) {
+                            lastEmittedQueue = packet.queue
+                            queueToEmit = packet.queue
+                        }
+                    }
+                    cmdToEmit = when (packet.action) {
+                        "load" -> if (packet.videoId.isNotBlank()) PlayerCmd.Load(packet.videoId, packet.by, t = adjT) else null
+                        "play" -> PlayerCmd.Play(adjT, now, packet.by)
+                        "pause" -> PlayerCmd.Pause(packet.position, now, packet.by)
+                        "seek" -> PlayerCmd.Seek(packet.position, now, packet.by)
+                        "prev" -> if (packet.videoId.isNotBlank()) PlayerCmd.Previous(packet.videoId, packet.by) else null
+                        "next" -> if (packet.videoId.isNotBlank()) PlayerCmd.Next(packet.videoId, packet.by) else null
+                        "sync" -> if (packet.videoId.isNotBlank()) PlayerCmd.Sync(packet.videoId, adjT, packet.playing, now, packet.by) else null
+                        else -> null
+                    }
+                }
+                queueToEmit?.let { q -> postMain { onQueue(q) } }
+                cmdToEmit?.let { cmd -> postMain { onPlayer(cmd) } }
+            }
+
+            is AgoraDataPacket.Queue -> {
+                if (packet.by == clientId) return
+                bumpSeqAbove(packet.seq)
+                var emit: List<String>? = null
+                synchronized(stateLock) {
+                    if (packet.seq <= lastHandledQueueSeq) return
+                    lastHandledQueueSeq = packet.seq
+                    if (packet.queue != lastEmittedQueue) {
+                        lastEmittedQueue = packet.queue
+                        emit = packet.queue
+                    }
+                }
+                emit?.let { q -> postMain { onQueue(q) } }
+            }
+
+            is AgoraDataPacket.Volume -> {
+                if (packet.by == clientId) return
+                bumpSeqAbove(packet.seq)
+                synchronized(stateLock) {
+                    if (packet.finalWrite) {
+                        if (packet.seq <= lastHandledVolumeSeq) return
+                        lastHandledVolumeSeq = packet.seq
+                        lastHandledLiveVolumeSeq = maxOf(lastHandledLiveVolumeSeq, packet.seq)
+                    } else {
+                        if (packet.seq <= lastHandledLiveVolumeSeq || packet.seq <= lastHandledVolumeSeq) return
+                        lastHandledLiveVolumeSeq = packet.seq
+                    }
+                }
+                postMain { onMusicVolume(packet.volume) }
+            }
+
+            is AgoraDataPacket.Crossfade -> {
+                if (packet.by == clientId) return
+                bumpSeqAbove(packet.seq)
+                synchronized(stateLock) {
+                    if (packet.seq <= lastHandledCrossfadeSeq) return
+                    lastHandledCrossfadeSeq = packet.seq
+                }
+                postMain { onCrossfade(packet.mode, packet.seconds, packet.style) }
+            }
+
+            is AgoraDataPacket.Reaction -> {
+                if (packet.by == clientId) return
+                synchronized(stateLock) {
+                    if (packet.id == lastHandledReactionId || packet.id in handledFastReactionIds) return
+                    lastHandledReactionId = packet.id
+                    recordBoundedKey(handledFastReactionIds, packet.id)
+                }
+                val ev = ReactionEvent(
+                    id = packet.id,
+                    emoji = packet.emoji,
+                    name = packet.name,
+                    mine = false,
+                    ts = now,
+                )
+                postMain { onReaction(ev) }
+            }
+
+            else -> Unit
         }
     }
 

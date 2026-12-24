@@ -13,10 +13,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.watchparty.app.core.voice.AgoraDataPacket
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
@@ -39,7 +41,22 @@ class RoomPlaybackController(
         onSendVoiceActive = { active, force -> vm.setVoiceActive(active, force) },
         onVoiceCallModeChanged = { active -> player.setVoiceCallMode(active) },
         onMusicDuckChanged = { factor -> player.setVoiceDuckFactor(factor) },
+        onDataStreamMessage = { raw -> vm.handleIncomingAgoraData(raw) },
     )
+    private var lastDjPosSentAtMs = 0L
+    private var lastDjPosSentPct = -1
+    private var lastDjStyleSent = -1
+    private val lastRemoteDjSeqByPeer = HashMap<String, Long>()
+    private val fastDataSender: (String) -> Boolean = { json -> voiceManager.sendDataStreamMessage(json) }
+
+    init {
+        vm.attachFastDataBridge(
+            roomCode = roomCode,
+            sender = fastDataSender,
+            pingMsProvider = { voiceManager.voicePingMs ?: 60 },
+        )
+        vm.onRemoteDjPacket = { pkt -> handleRemoteDjPacket(pkt) }
+    }
     internal val progress = PlayerProgressState()
 
     var loadAt by mutableLongStateOf(0L)
@@ -152,11 +169,13 @@ class RoomPlaybackController(
     fun prepareManualDeckB(nextVideoId: String) {
         if (nextVideoId.isBlank()) return
         player.prepareManualDeckB(nextVideoId, isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value)
+        vm.sendDjPacketFast("prep", nextVideoId, djMixStyle)
     }
 
     fun retryManualDeckB(nextVideoId: String) {
         if (nextVideoId.isBlank()) return
         player.retryManualDeckB(nextVideoId, isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value)
+        vm.sendDjPacketFast("retry", nextVideoId, djMixStyle)
     }
 
     fun setManualMixPosition(pos: Float, nextVideoId: String) {
@@ -165,6 +184,29 @@ class RoomPlaybackController(
             nextVideoId = nextVideoId,
             isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
         )
+        emitDjPosFast(pos, nextVideoId, gliding = false)
+    }
+
+    fun emitDjPosFast(pos: Float, nextVideoId: String, gliding: Boolean) {
+        if (nextVideoId.isBlank() || !voiceManager.canSendDataStream()) return
+        val pct = (pos.coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100)
+        val now = nowMs()
+        val atEdge = pct <= 1 || pct >= 90
+        val styleChanged = djMixStyle != lastDjStyleSent
+        if (!atEdge && !styleChanged) {
+            if (pct == lastDjPosSentPct && now - lastDjPosSentAtMs < 250L) return
+            if (now - lastDjPosSentAtMs < 40L) return
+        }
+        lastDjPosSentAtMs = now
+        lastDjPosSentPct = pct
+        lastDjStyleSent = djMixStyle
+        vm.sendDjPacketFast(
+            op = "pos",
+            videoId = nextVideoId,
+            style = djMixStyle,
+            pos = pos,
+            gliding = gliding,
+        )
     }
 
     fun finishManualMix(nextVideoId: String) {
@@ -172,6 +214,11 @@ class RoomPlaybackController(
     }
 
     fun forceDropManualMix(nextVideoId: String) {
+        if (nextVideoId.isBlank()) return
+        val immediateDrop = manualMixActive && manualMixPos >= 0.85f && manualDeckBReady
+        if (!immediateDrop) {
+            vm.sendDjPacketFast("prep", nextVideoId, djMixStyle, gliding = true)
+        }
         player.forceDropManualMix(
             nextVideoId = nextVideoId,
             isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
@@ -180,6 +227,8 @@ class RoomPlaybackController(
 
     fun restartManualDeckB() {
         player.restartManualDeckB()
+        val targetVid = vm.videoQueue.value.firstOrNull().orEmpty()
+        vm.sendDjPacketFast("restart", targetVid, djMixStyle)
     }
 
     fun readDeckATimeMs(): Pair<Long, Long> = player.readDeckATimeMs()
@@ -189,13 +238,22 @@ class RoomPlaybackController(
     fun readDeckBpms(): Pair<Int, Int> = player.readDeckBpms()
 
     fun toggleManualDeckBCue(nextVideoId: String) {
+        if (nextVideoId.isBlank()) return
         player.toggleManualDeckBCue(
             videoId = nextVideoId,
             isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
         )
+        vm.sendDjPacketFast(
+            op = "cue",
+            videoId = nextVideoId,
+            style = djMixStyle,
+            cueOn = player.isManualCueWanted(),
+        )
     }
 
     fun startManualMixAutoGlide(nextVideoId: String, durationSec: Double) {
+        if (nextVideoId.isBlank()) return
+        vm.sendDjPacketFast("prep", nextVideoId, djMixStyle, gliding = true)
         player.startManualMixAutoGlide(
             nextVideoId = nextVideoId,
             durationSec = durationSec.coerceIn(1.5, 12.0),
@@ -205,10 +263,32 @@ class RoomPlaybackController(
 
     fun cancelManualMixGlide() {
         player.cancelManualMixGlide()
+        val targetVid = vm.videoQueue.value.firstOrNull().orEmpty()
+        vm.sendDjPacketFast("cancel", targetVid, djMixStyle)
     }
 
     fun resetManualMix() {
         player.resetManualMix(keepStandby = true)
+        val targetVid = vm.videoQueue.value.firstOrNull().orEmpty()
+        vm.sendDjPacketFast("reset", targetVid, djMixStyle)
+    }
+
+    fun handleRemoteDjPacket(pkt: AgoraDataPacket.Dj) {
+        if (pkt.by == vm.clientId) return
+        val prevSeq = lastRemoteDjSeqByPeer[pkt.by] ?: 0L
+        if (pkt.seq <= prevSeq) return
+        lastRemoteDjSeqByPeer[pkt.by] = pkt.seq
+        val vid = pkt.videoId.ifBlank { vm.videoQueue.value.firstOrNull().orEmpty() }
+        val isSpotify = pkt.isSpotify || (vid.isNotBlank() && vid in vm.spotifyVideoIds.value)
+        when (pkt.op) {
+            "prep" -> if (vid.isNotBlank()) player.applyRemoteManualPrep(vid, isSpotify, pkt.style, pkt.gliding)
+            "retry" -> if (vid.isNotBlank()) player.retryManualDeckB(vid, isSpotifyTrack = isSpotify)
+            "cue" -> if (vid.isNotBlank()) player.applyRemoteManualCue(vid, isSpotify, pkt.cueOn, pkt.style)
+            "restart" -> player.restartManualDeckB()
+            "pos" -> if (vid.isNotBlank()) player.applyRemoteManualMixPosition(pkt.pos, vid, isSpotify, pkt.style, pkt.gliding)
+            "cancel" -> player.applyRemoteManualCancelGlide()
+            "reset" -> player.resetManualMix(keepStandby = true)
+        }
     }
 
     fun commitCrossfadeSettings() {
@@ -398,6 +478,9 @@ class RoomPlaybackController(
         if (snapped > 0.02f) lastNonZeroVolume = snapped
         muted = snapped <= 0.005f
         player.setMusicVolume(snapped)
+        if (userAdjustingVolume) {
+            vm.sendLiveMusicVolumeFast(snapped)
+        }
     }
 
     fun commitMusicVolume() {
@@ -485,7 +568,29 @@ class RoomPlaybackController(
         zoomFill = player.toggleZoomFill()
     }
 
+    /** Syncs playback progress/clock state right after Deck B promotes seamlessly to main. */
+    fun syncFromPromotedDeck(fallbackPosSec: Double = 0.0) {
+        val activeExo = player.exoPlayer
+        val posSec = ((activeExo?.currentPosition ?: (fallbackPosSec * 1000.0).toLong()) / 1000.0)
+            .coerceAtLeast(0.0)
+        val durSec = ((activeExo?.duration?.takeIf { it > 0L } ?: 0L) / 1000.0).coerceAtLeast(0.0)
+        resetForLoad()
+        buffering = false
+        progress.position = posSec
+        progress.duration = durSec
+        progress.bufferedPosition = posSec
+        lastT = posSec
+        paused = false
+        lastPaused = false
+        intendedPlaying = true
+        refPlaying = true
+        refT = posSec
+        refAt = nowMs()
+        showReplay = false
+    }
+
     fun destroy() {
+        vm.detachFastDataBridge(roomCode, fastDataSender)
         voiceManager.destroy()
         ActivePlayerBridge.detach(appContext, player.exoPlayer)
         player.destroy()
@@ -607,26 +712,14 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             controller.manualDeckBFailed = failedB
             controller.manualMixPos = pos
         }
+        player.onManualMixGlideStep = { pos, nextVid, gliding ->
+            controller.emitDjPosFast(pos, nextVid, gliding)
+        }
         player.onManualMixCompleted = { vid ->
             controller.leaderId = vm.clientId
             controller.loadedVideoId = vid
-            val prevExo = player.exoPlayer
-            val dropPosSec = ((prevExo?.currentPosition ?: 0L) / 1000.0).coerceAtLeast(0.0)
-            val dropDurSec = ((prevExo?.duration?.takeIf { it > 0L } ?: 0L) / 1000.0).coerceAtLeast(0.0)
-            controller.resetForLoad()
-            controller.buffering = false
-            controller.progress.position = dropPosSec
-            controller.progress.duration = dropDurSec
-            controller.progress.bufferedPosition = dropPosSec
-            controller.lastT = dropPosSec
-            controller.paused = false
-            controller.lastPaused = false
-            controller.intendedPlaying = true
-            controller.refPlaying = true
-            controller.refT = dropPosSec
-            controller.refAt = controller.nowMs()
-            controller.showReplay = false
-            vm.playFromQueue(vid, startPosSec = dropPosSec)
+            controller.syncFromPromotedDeck(fallbackPosSec = 0.0)
+            vm.playFromQueue(vid, startPosSec = controller.progress.position)
             vm.addVideoSystemMessage(vid, "Mixed in · ${DjMixStyle.shortLabel(controller.djMixStyle)}")
         }
         player.onStatus = { msg -> controller.playerStatus = msg }
@@ -694,13 +787,17 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         val cfSec = if (cmd.t >= 2.0) rawCf.coerceAtMost(1.5) else rawCf
                         val startAtMs = (cmd.t * 1000.0).toLong().coerceAtLeast(0L)
                         controller.loadedVideoId = cmd.videoId
-                        controller.resetForLoad()
-                        if (cfSec >= 0.8) {
-                            player.loadWithCrossfade(cmd.videoId, cfSec, startAtMs = startAtMs)
+                        if (player.promoteRemoteManualMixIfReady(cmd.videoId, targetPosMs = startAtMs)) {
+                            controller.syncFromPromotedDeck(fallbackPosSec = cmd.t)
                         } else {
-                            player.load(cmd.videoId)
+                            controller.resetForLoad()
+                            if (cfSec >= 0.8) {
+                                player.loadWithCrossfade(cmd.videoId, cfSec, startAtMs = startAtMs)
+                            } else {
+                                player.load(cmd.videoId)
+                            }
+                            controller.doPlay(cmd.t)
                         }
-                        controller.doPlay(cmd.t)
                         if (cmd.by != vm.clientId) {
                             vm.addVideoSystemMessage(cmd.videoId, "${controller.peerName(cmd.by)} loaded")
                         }
@@ -893,8 +990,14 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     LaunchedEffect(player, currentVideoId, connection, controller.leaderId) {
         var firstSync = true
         while (true) {
-            // Quick initial sync (~3.2s) after song load/drop so any cold-buffer drift locks rapidly, then every 7s.
-            delay(if (firstSync) 3_200L else 7_000L)
+            // Quick initial sync (~3.2s) after song load/drop so any cold-buffer drift locks rapidly,
+            // then every 4.5s over Agora DataStream (0 Firestore writes) or 7s over Firestore.
+            val intervalMs = when {
+                firstSync -> 3_200L
+                controller.voiceManager.canSendDataStream() -> 4_500L
+                else -> 7_000L
+            }
+            delay(intervalMs)
             firstSync = false
             if (currentVideoId.isBlank() || connection != "Connected") continue
             if (controller.leaderId != vm.clientId) continue

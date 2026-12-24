@@ -18,6 +18,8 @@ import com.watchparty.app.core.drive.DriveFileItem
 import com.watchparty.app.core.drive.DriveFilter
 import com.watchparty.app.core.drive.DriveUiState
 import com.watchparty.app.core.drive.GoogleDriveManager
+import com.watchparty.app.core.voice.AgoraDataPacket
+import com.watchparty.app.core.voice.AgoraDataSyncCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,6 +35,7 @@ import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface Screen {
     object Home : Screen
@@ -159,6 +162,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val dismissedBroadcastId: StateFlow<String> = AppSettingsStore.dismissedBroadcastIdFlow
 
     private var client: RoomClient? = null
+    private var fastDataRoomCode: String = ""
+    private var fastDataSender: ((String) -> Boolean)? = null
+    private var fastPingMsProvider: (() -> Int)? = null
+    var onRemoteDjPacket: ((AgoraDataPacket.Dj) -> Unit)? = null
+    private val fastSeqFallback = AtomicLong(System.currentTimeMillis() * 10L)
+    private var lastLiveVolumeFastAtMs = 0L
     private var nameSyncJob: Job? = null
     private var playlistLoadJob: Job? = null
     private var playlistQueueJob: Job? = null
@@ -643,6 +652,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         typingClearJob?.cancel(); typingClearJob = null
         _peerTypingName.value = ""
         lastReadAckSentTs = 0L
+        lastLiveVolumeFastAtMs = 0L
         stopClient()
         synchronized(msgSeen) { msgSeen.clear() }
         lastSysAtByText.clear()
@@ -749,6 +759,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             },
             isGroupRoom = resolvedIsGroup,
+            onFastPacket = { json -> sendFastPacket(json) },
+            oneWayLatencyMs = { ((fastPingMsProvider?.invoke() ?: 60) / 2).coerceIn(10, 400) },
         )
         client = c
         c.start()
@@ -1338,8 +1350,125 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!isTyping && !lastTypingSentState) return
         lastTypingSentState = isTyping
         lastTypingSentAtMs = now
+        if (sendFastPacket(AgoraDataSyncCodec.encodeTyping(isTyping, clientId))) return
         client?.sendControlMessage(ChatProtocol.encodeTyping(isTyping))
     }
+
+    fun attachFastDataBridge(
+        roomCode: String,
+        sender: (String) -> Boolean,
+        pingMsProvider: () -> Int,
+    ) {
+        fastDataRoomCode = roomCode
+        fastDataSender = sender
+        fastPingMsProvider = pingMsProvider
+    }
+
+    fun detachFastDataBridge(
+        roomCode: String,
+        sender: (String) -> Boolean,
+    ) {
+        if (fastDataRoomCode == roomCode && fastDataSender === sender) {
+            fastDataRoomCode = ""
+            fastDataSender = null
+            fastPingMsProvider = null
+            onRemoteDjPacket = null
+        }
+    }
+
+    private fun nextFastSeq(): Long {
+        client?.let { return it.nextClientSeq() }
+        val base = System.currentTimeMillis() * 10L
+        while (true) {
+            val prev = fastSeqFallback.get()
+            val next = maxOf(base, prev + 1L)
+            if (fastSeqFallback.compareAndSet(prev, next)) return next
+        }
+    }
+
+    private fun bumpFastFallbackAbove(remoteSeq: Long) {
+        if (remoteSeq <= 0L) return
+        while (true) {
+            val prev = fastSeqFallback.get()
+            if (prev >= remoteSeq) return
+            if (fastSeqFallback.compareAndSet(prev, remoteSeq)) return
+        }
+    }
+
+    private fun sendFastPacket(payload: String): Boolean {
+        val sender = fastDataSender ?: return false
+        return try {
+            sender(payload)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Routes an incoming Agora DataStream JSON packet to the room sync engine, typing UI, or DJ deck. */
+    fun handleIncomingAgoraData(raw: String) {
+        val pkt = AgoraDataSyncCodec.decode(raw, clientId) ?: return
+        when (pkt) {
+            is AgoraDataPacket.Cmd,
+            is AgoraDataPacket.Queue,
+            is AgoraDataPacket.Volume,
+            is AgoraDataPacket.Crossfade,
+            is AgoraDataPacket.Reaction -> client?.applyRemoteFastPacket(pkt)
+
+            is AgoraDataPacket.Typing -> {
+                if (typingIndicatorsEnabledFlow.value) {
+                    handleControlEvent(
+                        roomCode = _activeRoom.value?.code.orEmpty(),
+                        event = ChatControlEvent.Typing(pkt.isTyping),
+                        senderUid = "",
+                        mine = false,
+                    )
+                }
+            }
+
+            is AgoraDataPacket.Dj -> {
+                client?.bumpFastSeqAbove(pkt.seq)
+                bumpFastFallbackAbove(pkt.seq)
+                onRemoteDjPacket?.invoke(pkt)
+            }
+        }
+    }
+
+    fun sendLiveMusicVolumeFast(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val atEdge = clamped <= 0.02f || clamped >= 0.98f
+        if (!atEdge && now - lastLiveVolumeFastAtMs < 65L) return
+        lastLiveVolumeFastAtMs = now
+        sendFastPacket(
+            AgoraDataSyncCodec.encodeVolume(
+                volume = clamped,
+                finalWrite = false,
+                seq = nextFastSeq(),
+                by = clientId,
+            ),
+        )
+    }
+
+    fun sendDjPacketFast(
+        op: String,
+        videoId: String,
+        style: Int,
+        pos: Float = 0f,
+        cueOn: Boolean = false,
+        gliding: Boolean = false,
+    ): Boolean = sendFastPacket(
+        AgoraDataSyncCodec.encodeDj(
+            op = op,
+            videoId = videoId,
+            isSpotify = videoId.isNotBlank() && videoId in _spotifyVideoIds.value,
+            style = style,
+            pos = pos,
+            cueOn = cueOn,
+            gliding = gliding,
+            seq = nextFastSeq(),
+            by = clientId,
+        ),
+    )
 
     fun markRoomChatRead() {
         val room = _activeRoom.value ?: return
@@ -2410,6 +2539,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         nameSyncJob?.cancel()
         playlistLoadJob?.cancel()
         playlistQueueJob?.cancel()
+        fastDataRoomCode = ""
+        fastDataSender = null
+        fastPingMsProvider = null
+        onRemoteDjPacket = null
         stopClient()
         adminControls.close()
         deviceTracker.close()
