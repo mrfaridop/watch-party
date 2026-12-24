@@ -54,7 +54,7 @@ object IosGlass {
     val DarkBg = Color(0xFF0D1015)
     val DarkGlass = Color(0x11FFFFFF)
     val DarkGlassElevated = Color(0x17FFFFFF)
-    val DarkGlassStrong = Color(0xCC161A22)
+    val DarkGlassStrong = Color(0xD1141922)
     val DarkSheet = Color(0xF2141820)
 
     val LightBg = Color(0xFFEEF2F7)
@@ -72,6 +72,22 @@ object IosGlass {
     val Rose = Color(0xFFFF453A)
     val Purple = Color(0xFFBF5AF2)
     val Cyan = Color(0xFF64D2FF)
+
+    val GroupGradient = listOf(Color(0xFF0A84FF), Color(0xFF6366F1))
+
+    private val AvatarGradients: List<List<Color>> = listOf(
+        listOf(Color(0xFF0A84FF), Color(0xFF005FC4)),
+        listOf(Color(0xFF8B5CF6), Color(0xFFEC4899)),
+        listOf(Color(0xFF10B981), Color(0xFF0284C7)),
+        listOf(Color(0xFF0A84FF), Color(0xFF6366F1)),
+        listOf(Color(0xFF6366F1), Color(0xFF0EA5E9)),
+        listOf(Color(0xFFF43F5E), Color(0xFFF59E0B)),
+    )
+
+    fun avatarGradient(seed: String): List<Color> {
+        val idx = (seed.hashCode() and 0x7FFFFFFF) % AvatarGradients.size
+        return AvatarGradients[idx]
+    }
 
     private val DarkSheen = Brush.verticalGradient(
         colors = listOf(Color(0x18FFFFFF), Color(0x05FFFFFF), Color.Transparent),
@@ -117,21 +133,39 @@ fun IosGlassBackdrop(
         drawRect(base)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(topGlow.copy(alpha = if (dark) 0.15f else 0.11f), Color.Transparent),
-                center = Offset(size.width * 0.84f, size.height * 0.04f),
-                radius = size.width * 0.88f,
+                colors = listOf(topGlow.copy(alpha = if (dark) 0.19f else 0.12f), Color.Transparent),
+                center = Offset(size.width * 0.88f, size.height * 0.05f),
+                radius = size.width * 0.86f,
             ),
-            radius = size.width * 0.88f,
-            center = Offset(size.width * 0.84f, size.height * 0.04f),
+            radius = size.width * 0.86f,
+            center = Offset(size.width * 0.88f, size.height * 0.05f),
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(bottomGlow.copy(alpha = if (dark) 0.09f else 0.14f), Color.Transparent),
-                center = Offset(size.width * 0.12f, size.height * 0.92f),
-                radius = size.width * 0.92f,
+                colors = listOf(bottomGlow.copy(alpha = if (dark) 0.12f else 0.14f), Color.Transparent),
+                center = Offset(size.width * 0.08f, size.height * 0.36f),
+                radius = size.width * 0.78f,
             ),
-            radius = size.width * 0.92f,
-            center = Offset(size.width * 0.12f, size.height * 0.92f),
+            radius = size.width * 0.78f,
+            center = Offset(size.width * 0.08f, size.height * 0.36f),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(topGlow.copy(alpha = if (dark) 0.10f else 0.08f), Color.Transparent),
+                center = Offset(size.width * 0.86f, size.height * 0.90f),
+                radius = size.width * 0.82f,
+            ),
+            radius = size.width * 0.82f,
+            center = Offset(size.width * 0.86f, size.height * 0.90f),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF38BDF8).copy(alpha = if (dark) 0.07f else 0.06f), Color.Transparent),
+                center = Offset(size.width * 0.44f, size.height * 0.74f),
+                radius = size.width * 0.56f,
+            ),
+            radius = size.width * 0.56f,
+            center = Offset(size.width * 0.44f, size.height * 0.74f),
         )
     }
 }
@@ -179,12 +213,13 @@ fun IosGlassCircleIcon(
     size: Dp = 38.dp,
     iconSize: Dp = 18.dp,
     enabled: Boolean = true,
+    accentBorder: Color? = null,
 ) {
     val resolvedTint = tint ?: if (dark) Wa.DarkText else Wa.Ink
     Box(
         modifier = modifier
             .size(size)
-            .iosGlassSurface(CircleShape, dark = dark, strong = false)
+            .iosGlassSurface(CircleShape, dark = dark, accentBorder = accentBorder, strong = false)
             .hyperClickable(enabled = enabled, pressedScale = 0.92f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -211,12 +246,12 @@ fun IosSegmentedBar(
     if (labels.isEmpty()) return
     val haptic = LocalHapticFeedback.current
     val safeSelected = selectedIndex.coerceIn(0, labels.lastIndex)
-    val outerCorner = if (pillStyle) 999.dp else 12.dp
-    val innerCorner = if (pillStyle) 999.dp else 9.dp
+    val outerCorner = if (pillStyle) 999.dp else 14.dp
+    val innerCorner = if (pillStyle) 999.dp else 11.dp
     val outerShape = RoundedCornerShape(outerCorner)
     val thumbShape = RoundedCornerShape(innerCorner)
-    val thumbBg = if (dark) Color(0x28FFFFFF) else Color.White
-    val thumbBorder = if (dark) Color(0x2EFFFFFF) else Color(0x180F172A)
+    val thumbBg = if (dark) Color(0x2EFFFFFF) else Color.White
+    val thumbBorder = if (dark) Color(0x38FFFFFF) else Color(0x180F172A)
     val activeText = if (dark) Color.White else Wa.Ink
     val inactiveText = if (dark) Wa.DarkMuted else Wa.Muted
 

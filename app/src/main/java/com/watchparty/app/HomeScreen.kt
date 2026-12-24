@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -169,9 +171,17 @@ fun HomeScreen(
     val selectedTab = pagerTabs[pagerState.currentPage.coerceIn(0, pagerTabs.lastIndex)]
     var showStarredSheet by remember { mutableStateOf(false) }
     var showDriveSheet by remember { mutableStateOf(false) }
+    var chatsSearchExpanded by remember { mutableStateOf(false) }
+    var chatsSearchQuery by remember { mutableStateOf("") }
     val appLockSupported = remember(context) { AppLockManager.canAuthenticate(context) }
     val totalUnread = remember(roomMetaMap) { roomMetaMap.values.sumOf { it.unreadCount } }
     val missedCallsCount = remember(callLogs) { callLogs.count { it.direction == CallDirection.MISSED } }
+    val onlineFriendsCount = remember(savedFriends, nowMs) {
+        savedFriends.count { f ->
+            val d = nowMs - f.friendActiveAtMs
+            f.friendActiveAtMs > 0L && d in -30_000L until HOME_LIVE_TTL_MS
+        }
+    }
 
     val hasActiveMedia = activeRoom != null && (
         currentVideoId.isNotBlank() ||
@@ -245,11 +255,24 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+                .windowInsetsPadding(WindowInsets.ime),
         ) {
         val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
+        val showChatsSearchAction = selectedTab == HomeTab.CHATS && googleAccount.configured && googleAccount.signedIn
         HomeHeader(
             selectedTab = selectedTab,
+            onlineFriendsCount = onlineFriendsCount,
+            versionLabel = "v${updateState.currentVersionName} (Build ${updateState.currentVersionCode})",
+            showSearchAction = showChatsSearchAction,
+            searchActive = chatsSearchExpanded || chatsSearchQuery.isNotBlank(),
+            onSearchClick = {
+                if (chatsSearchExpanded || chatsSearchQuery.isNotBlank()) {
+                    chatsSearchQuery = ""
+                    chatsSearchExpanded = false
+                } else {
+                    chatsSearchExpanded = true
+                }
+            },
             updateAvailable = updateState.updateAvailable,
             checkingUpdate = updateState.checking,
             onUpdateIconClick = {
@@ -267,6 +290,18 @@ fun HomeScreen(
                 }
             },
         )
+
+        if (activeRoom != null && activeController != null && selectedTab != HomeTab.SETTINGS) {
+            HomeMiniPlayerBar(
+                roomTitle = activeRoom.title,
+                currentVideoId = currentVideoId,
+                songTitle = videoTitles[currentVideoId],
+                controller = activeController,
+                onOpenRoom = { vm.reopenRoom() },
+                onCloseRoom = { vm.leaveRoom() },
+            )
+            Spacer(Modifier.height(8.dp))
+        }
 
         val remoteBroadcast = adminControlState.remoteSettings
         val effectiveBroadcastId = remoteBroadcast.broadcastId.ifBlank {
@@ -331,6 +366,13 @@ fun HomeScreen(
                             roomMetaMap = roomMetaMap,
                             starredCount = starredMessages.size,
                             nowMs = nowMs,
+                            searchExpanded = chatsSearchExpanded,
+                            searchQuery = chatsSearchQuery,
+                            onSearchQueryChange = { chatsSearchQuery = it.take(80) },
+                            onCloseSearch = {
+                                chatsSearchQuery = ""
+                                chatsSearchExpanded = false
+                            },
                             onJoinFriend = { friend -> vm.joinGoogleFriendRoom(friend, name) },
                             onJoinGroup = { group -> vm.joinGroupRoom(group, name) },
                             onCreateGroup = { title, emails, onDone -> vm.createGroupRoom(title, emails, onDone) },
@@ -351,7 +393,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(bottom = 20.dp),
+                                .padding(bottom = 112.dp),
                         ) {
                             HomeHeroCard()
                             Spacer(Modifier.height(14.dp))
@@ -560,17 +602,6 @@ fun HomeScreen(
                 }
             }
         }
-
-        if (activeRoom != null && activeController != null) {
-            HomeMiniPlayerBar(
-                roomTitle = activeRoom.title,
-                currentVideoId = currentVideoId,
-                songTitle = videoTitles[currentVideoId],
-                hasNext = videoQueue.isNotEmpty(),
-                controller = activeController,
-                onOpenRoom = { vm.reopenRoom() },
-                onCloseRoom = { vm.leaveRoom() },
-            )
         }
 
         WpBottomNavBar(
@@ -583,8 +614,10 @@ fun HomeScreen(
                     pagerScope.launch { pagerState.animateScrollToPage(target) }
                 }
             },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding(),
         )
-        }
     }
 
     if (showStarredSheet) {
@@ -693,7 +726,6 @@ private fun HomeMiniPlayerBar(
     roomTitle: String,
     currentVideoId: String,
     songTitle: String?,
-    hasNext: Boolean,
     controller: RoomPlaybackController,
     onOpenRoom: () -> Unit,
     onCloseRoom: () -> Unit,
@@ -703,8 +735,8 @@ private fun HomeMiniPlayerBar(
     val dur = controller.progress.duration
     val unread = controller.unreadChatCount
     val headline = when {
-        !songTitle.isNullOrBlank() -> songTitle
-        currentVideoId.isNotBlank() -> "Playing in $roomTitle"
+        !songTitle.isNullOrBlank() -> "$songTitle · Live Sync"
+        currentVideoId.isNotBlank() -> "$roomTitle · Live Sync"
         else -> "$roomTitle · Room active"
     }
     val voiceEnabled = controller.voiceManager.voiceEnabled
@@ -718,24 +750,32 @@ private fun HomeMiniPlayerBar(
     } else {
         null
     }
-    val subline = buildString {
-        append(roomTitle)
-        if (dur > 0.0) {
-            append(" · ")
-            append(fmtDuration(pos))
-            append(" / ")
-            append(fmtDuration(dur))
-        }
-        if (unread > 0) {
-            append(" · $unread new")
+    val subline = when {
+        controller.crossfadeActive -> "Crossfading Deck B · Tap Room"
+        controller.manualDeckBReady -> "Deck B ready (45s RAM) · Tap Room"
+        else -> buildString {
+            append(roomTitle)
+            if (dur > 0.0) {
+                append(" · ")
+                append(fmtDuration(pos))
+                append(" / ")
+                append(fmtDuration(dur))
+            }
+            if (unread > 0) {
+                append(" · $unread new")
+            } else {
+                append(" · Tap Room")
+            }
         }
     }
 
     val wp = LocalWpColors.current
     val palette = controller.ambientPalette
     val miniAccent = palette.accent
-    val playIconTint = if (miniAccent.luminance() > 0.45f) Wa.DarkBg else Color.White
-    val btnFill = if (wp.isDark) Color(0x1EFFFFFF) else Color(0x140F172A)
+    val actionInk = if (wp.isDark) Wa.Sky else wp.accent
+    val actionFill = if (wp.isDark) Color(0x290A84FF) else Color(0x1F007AFF)
+    val actionBorder = if (wp.isDark) Color(0x5C0A84FF) else Color(0x52007AFF)
+    val closeFill = if (wp.isDark) Color(0x1AFFFFFF) else Color(0x140F172A)
     val rawProgress = if (dur > 0.0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
     val progressFraction by animateFloatAsState(
         targetValue = rawProgress,
@@ -746,40 +786,41 @@ private fun HomeMiniPlayerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .hyperClickable(pressedScale = 0.98f, onClick = onOpenRoom)
+            .padding(horizontal = 14.dp, vertical = 2.dp)
+            .hyperClickable(pressedScale = 0.985f, onClick = onOpenRoom)
             .iosGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 dark = wp.isDark,
-                accentBorder = miniAccent.copy(alpha = 0.55f),
-                strong = true,
+                accentBorder = if (controller.crossfadeActive) miniAccent.copy(alpha = 0.6f) else null,
+                strong = false,
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 11.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(13.dp))
-                    .background(miniAccent.copy(alpha = 0.18f)),
+                    .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
+                    .border(0.75.dp, Color(0x47FFFFFF), RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (currentVideoId.isNotBlank()) {
                     AnimatedEqualizerBars(
                         playing = !paused,
-                        color = if (!paused) miniAccent else Wa.Amber,
+                        color = Color.White,
                         barCount = 3,
-                        maxHeight = 14.dp,
-                        barWidth = 3.dp,
-                        barSpacing = 2.5.dp,
+                        maxHeight = 13.dp,
+                        barWidth = 2.6.dp,
+                        barSpacing = 2.2.dp,
                         crossfading = controller.crossfadeActive,
                     )
                 } else {
-                    StatusDot(online = !paused, size = 10.dp, color = if (!paused) miniAccent else Wa.Amber)
+                    StatusDot(online = !paused, size = 9.dp, color = Color.White)
                 }
             }
             Spacer(Modifier.width(10.dp))
@@ -787,11 +828,12 @@ private fun HomeMiniPlayerBar(
                 Text(
                     text = headline,
                     color = wp.ink,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(1.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -806,8 +848,8 @@ private fun HomeMiniPlayerBar(
                     }
                     Text(
                         text = subline,
-                        color = if (unread > 0) miniAccent else wp.muted,
-                        fontSize = 11.sp,
+                        color = if (unread > 0) actionInk else wp.muted,
+                        fontSize = 10.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(fontFeatureSettings = "tnum"),
@@ -815,47 +857,32 @@ private fun HomeMiniPlayerBar(
                 }
             }
             if (currentVideoId.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(miniAccent)
+                        .background(actionFill)
+                        .border(1.dp, actionBorder, CircleShape)
                         .clickable { controller.togglePlay() },
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedPlayPauseIcon(
                         paused = paused,
-                        tint = playIconTint,
-                        playIconSize = 21.dp,
-                        pauseBarWidth = 3.2.dp,
-                        pauseBarHeight = 13.dp,
-                        pauseBarGap = 3.2.dp,
-                    )
-                }
-            }
-            if (hasNext) {
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(btnFill)
-                        .clickable { controller.handleNext() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SkipNextVectorIcon(
-                        color = wp.ink,
-                        modifier = Modifier.size(15.dp),
+                        tint = actionInk,
+                        playIconSize = 18.dp,
+                        pauseBarWidth = 2.8.dp,
+                        pauseBarHeight = 11.dp,
+                        pauseBarGap = 2.8.dp,
                     )
                 }
             }
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
-                    .background(btnFill)
+                    .background(closeFill)
                     .clickable(onClick = onCloseRoom),
                 contentAlignment = Alignment.Center,
             ) {
@@ -863,7 +890,7 @@ private fun HomeMiniPlayerBar(
                     imageVector = Icons.Filled.Close,
                     contentDescription = "Leave room",
                     tint = wp.muted,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
@@ -871,14 +898,14 @@ private fun HomeMiniPlayerBar(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(wp.line),
+                    .height(2.dp)
+                    .background(wp.line.copy(alpha = 0.55f)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progressFraction)
-                        .height(2.5.dp)
-                        .background(miniAccent),
+                        .height(2.dp)
+                        .background(Wa.Accent),
                 )
             }
         }
@@ -911,95 +938,121 @@ private fun SkipNextVectorIcon(
 @Composable
 private fun HomeHeader(
     selectedTab: HomeTab,
+    onlineFriendsCount: Int,
+    versionLabel: String,
+    showSearchAction: Boolean,
+    searchActive: Boolean,
+    onSearchClick: () -> Unit,
     updateAvailable: Boolean,
     checkingUpdate: Boolean,
     onUpdateIconClick: () -> Unit,
 ) {
     val wp = LocalWpColors.current
+    val chatsSub = when (onlineFriendsCount) {
+        0 -> "Glass sync · Ready"
+        1 -> "1 friend online · Glass sync"
+        else -> "$onlineFriendsCount friends online · Glass sync"
+    }
     val (headerTitle, headerSubtitle) = when (selectedTab) {
-        HomeTab.CHATS -> stringResource(R.string.nav_chats) to stringResource(R.string.header_sub_chats)
-        HomeTab.WATCH -> stringResource(R.string.nav_watch) to stringResource(R.string.header_sub_watch)
-        HomeTab.CALLS -> stringResource(R.string.nav_calls) to stringResource(R.string.header_sub_calls)
-        HomeTab.SETTINGS -> stringResource(R.string.nav_settings) to stringResource(R.string.header_sub_settings)
+        HomeTab.CHATS -> stringResource(R.string.app_name) to chatsSub
+        HomeTab.WATCH -> stringResource(R.string.nav_watch) to "Instant synced playback"
+        HomeTab.CALLS -> stringResource(R.string.nav_calls) to "Recent invites & voice rooms"
+        HomeTab.SETTINGS -> stringResource(R.string.nav_settings) to "Watch Party $versionLabel"
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 18.dp, top = 12.dp, bottom = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = headerTitle,
-                style = MaterialTheme.typography.headlineLarge,
                 color = wp.ink,
-                fontWeight = FontWeight.Bold,
+                fontSize = 25.sp,
+                lineHeight = 27.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                StatusDot(online = true, size = 7.dp)
-                Text(
-                    text = headerSubtitle,
-                    color = wp.muted,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Text(
+                text = headerSubtitle,
+                color = wp.muted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TabularNumStyle,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showSearchAction) {
+                IosGlassCircleIcon(
+                    icon = if (searchActive) Icons.Filled.Close else Icons.Filled.Search,
+                    contentDescription = if (searchActive) "Close search" else "Search chats",
+                    onClick = onSearchClick,
+                    dark = wp.isDark,
+                    tint = if (searchActive) (if (wp.isDark) Wa.Sky else wp.accent) else wp.ink,
+                    size = 38.dp,
+                    iconSize = 18.dp,
+                    accentBorder = if (searchActive) wp.accent else null,
                 )
             }
-        }
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .hyperClickable(pressedScale = 0.92f, onClick = onUpdateIconClick),
-            contentAlignment = Alignment.Center,
-        ) {
             Box(
-                Modifier
+                modifier = Modifier
                     .size(40.dp)
-                    .iosGlassSurface(
-                        shape = CircleShape,
-                        dark = wp.isDark,
-                        accentBorder = if (updateAvailable) wp.accent else null,
-                        strong = false,
-                    ),
+                    .hyperClickable(pressedScale = 0.92f, onClick = onUpdateIconClick),
                 contentAlignment = Alignment.Center,
             ) {
-                if (checkingUpdate) {
-                    CircularProgressIndicator(
-                        color = wp.accent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else {
-                    Icon(
-                        Icons.Filled.Notifications,
-                        contentDescription = "App updates",
-                        tint = if (updateAvailable) wp.accent else wp.ink,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
-            if (updateAvailable) {
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 1.dp, y = (-1).dp)
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(wp.accent)
-                        .border(1.5.dp, wp.bg, CircleShape),
+                    Modifier
+                        .size(38.dp)
+                        .iosGlassSurface(
+                            shape = CircleShape,
+                            dark = wp.isDark,
+                            accentBorder = if (updateAvailable) wp.accent else null,
+                            strong = false,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "1",
-                        color = Color.White,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    if (checkingUpdate) {
+                        CircularProgressIndicator(
+                            color = wp.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Notifications,
+                            contentDescription = "App updates",
+                            tint = if (updateAvailable) (if (wp.isDark) Wa.Sky else wp.accent) else wp.ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (updateAvailable) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 1.dp, y = (-1).dp)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(wp.accent)
+                            .border(1.5.dp, wp.bg, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "1",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }

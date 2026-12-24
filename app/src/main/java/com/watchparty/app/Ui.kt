@@ -9,9 +9,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -142,6 +144,56 @@ fun Modifier.hyperClickable(
 }
 
 /**
+ * Tactile HyperOS spring press scale + light haptic feedback with optional long-press support.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.hyperCombinedClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.985f,
+    haptic: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hapticFeedback = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "hyperCombinedPressScale",
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                if (haptic) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            },
+            onLongClick = if (onLongClick != null) {
+                {
+                    if (haptic) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    onLongClick()
+                }
+            } else {
+                null
+            },
+        )
+}
+
+/**
  * Continuous-curvature HyperOS squircle powered by Jetpack Graphics Shapes.
  */
 object HyperSquircleShape : Shape {
@@ -220,14 +272,24 @@ fun StatusDot(online: Boolean, size: Dp = 8.dp, color: Color? = null) {
 }
 
 @Composable
-fun SectionLabel(text: String, dark: Boolean = true, modifier: Modifier = Modifier) {
+fun SectionLabel(
+    text: String,
+    dark: Boolean = true,
+    modifier: Modifier = Modifier,
+    muted: Boolean = false,
+) {
     Text(
         text = text.uppercase(),
         modifier = modifier,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
-        letterSpacing = 1.05.sp,
-        color = if (dark) Wa.Sky else Wa.AccentLight,
+        letterSpacing = if (muted) 0.85.sp else 1.05.sp,
+        color = when {
+            muted && dark -> Wa.DarkMuted
+            muted -> Wa.Muted
+            dark -> Wa.Sky
+            else -> Wa.AccentLight
+        },
     )
 }
 

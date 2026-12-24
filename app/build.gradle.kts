@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 130
-        versionName = "1.1.14"
+        versionCode = 131
+        versionName = "1.1.15"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.14 (Build 130): Manual Mix Deck upgrades (Auto BPM beatmatch, Echo-Cut Tape-Stop Brake on Glide, Pause safety, Cue B auto-ducking, 1-tap Drop Now, Retry B recovery, and iOS Glass UI polish) plus dual-phone standby pre-buffering, exact drop-timestamp start without 0:00 jump on friend phones, buffer-wait clock lock, and fast 3.2s/7s sync.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.15 (Build 131): Refined Quiet iOS Glass Home & Navigation UI — 4-orb ambient canvas, compact Watch Party header with live online count + collapsible Search toggle & update bell, top Mini-Player pill with Deck B ready status + Play/Pause & Close, All/Groups/Friends segmented bar, Live Rooms badge, grouped Friends & Calls frosted cards with deterministic gradient squircle avatars, green/amber presence dots, cyan double ticks, long-press room options, + Start New sheet, and floating #64B5FF glass capsule dock.")
     }
 
     val unifiedKeystoreB64 = (
