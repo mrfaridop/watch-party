@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -353,12 +354,11 @@ fun IncomingInviteBanner(
     ) {
         val current = invite ?: return@AnimatedVisibility
         val cardShape = RoundedCornerShape(22.dp)
-        val bgColor = if (darkTheme) Color(0xF5141E22) else Color(0xFAFFFFFF)
-        val borderColor = Wa.Green.copy(alpha = if (darkTheme) 0.55f else 0.45f)
+        val borderColor = Wa.Accent.copy(alpha = if (darkTheme) 0.42f else 0.34f)
         val titleColor = if (darkTheme) Wa.DarkText else Wa.Ink
         val subtitleColor = if (darkTheme) Wa.DarkMuted else Wa.Muted
-        val cancelBg = if (darkTheme) Color(0xFF233036) else Color(0xFFF1F4F6)
-        val cancelText = if (darkTheme) Color(0xFFE0A3A3) else Color(0xFFC62828)
+        val cancelBg = if (darkTheme) IosGlass.DarkGlassElevated else Wa.LightField
+        val cancelText = if (darkTheme) Wa.DarkMuted else Wa.Muted
 
         val initials = current.fromName
             .trim()
@@ -371,10 +371,13 @@ fun IncomingInviteBanner(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(14.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.25f))
-                .clip(cardShape)
-                .background(bgColor)
-                .border(1.dp, borderColor, cardShape)
+                .shadow(16.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.28f))
+                .iosGlassSurface(
+                    shape = cardShape,
+                    dark = darkTheme,
+                    accentBorder = borderColor,
+                    strong = true,
+                )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Row(
@@ -385,7 +388,8 @@ fun IncomingInviteBanner(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(HyperSquircleShape)
-                        .background(Wa.Green),
+                        .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
+                        .border(0.75.dp, Color(0x38FFFFFF), HyperSquircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -426,12 +430,13 @@ fun IncomingInviteBanner(
                         .height(38.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(cancelBg)
+                        .border(0.75.dp, if (darkTheme) Wa.DarkLine else Wa.LightLine, RoundedCornerShape(14.dp))
                         .hyperClickable(onClick = { onCancel(current) }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Cancel",
-                        color = cancelText,
+                        text = "Decline",
+                        color = Wa.Red,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
                     )

@@ -22,6 +22,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,12 +57,15 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.watchparty.app.AppSettingsStore
 import com.watchparty.app.HyperSquircleShape
+import com.watchparty.app.IosGlass
+import com.watchparty.app.IosGlassBackdrop
 import com.watchparty.app.InviteActionReceiver
 import com.watchparty.app.MainActivity
 import com.watchparty.app.R
 import com.watchparty.app.RoomInviteNotifier
 import com.watchparty.app.Wa
 import com.watchparty.app.core.calling.CallTonePlayer
+import com.watchparty.app.iosGlassSurface
 
 /**
  * Telecom-style full-screen lock-screen incoming call/invite UI.
@@ -285,109 +289,122 @@ private fun IncomingCallScreenUi(
     )
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF0A2421), Color(0xFF090E13), Color(0xFF060A0E)),
-                ),
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 32.dp, vertical = 40.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
+        IosGlassBackdrop(dark = true)
+        Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 64.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 32.dp, vertical = 40.dp),
         ) {
-            Text(
-                text = subtitle,
-                color = Wa.Green,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = callerName,
-                color = Color.White,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(48.dp))
-            Box(contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(164.dp)
-                        .scale(ringScale)
-                        .clip(CircleShape)
-                        .background(Wa.Green.copy(alpha = ringAlpha)),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(124.dp)
-                        .clip(HyperSquircleShape)
-                        .background(Brush.linearGradient(listOf(Wa.Green, Wa.GreenDeep))),
-                    contentAlignment = Alignment.Center,
+                        .iosGlassSurface(
+                            shape = CircleShape,
+                            dark = true,
+                            accentBorder = Wa.Accent.copy(alpha = 0.36f),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = initials,
-                        color = Color.White,
-                        fontSize = 42.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = subtitle,
+                        color = IosGlass.BlueIce,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.4.sp,
                     )
                 }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = callerName,
+                    color = Color.White,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(48.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(164.dp)
+                            .scale(ringScale)
+                            .clip(CircleShape)
+                            .background(Wa.Accent.copy(alpha = ringAlpha)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp)
+                            .clip(HyperSquircleShape)
+                            .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
+                            .border(1.5.dp, Color(0x44FFFFFF), HyperSquircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = initials,
+                            color = Color.White,
+                            fontSize = 42.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
-        }
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(Wa.Red)
-                        .clickable(onClick = onDecline),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = declineLabel,
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp),
-                    )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(IosGlass.Rose)
+                            .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                            .clickable(onClick = onDecline),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = declineLabel,
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(declineLabel, color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(declineLabel, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(Wa.Green)
-                        .clickable(onClick = onAccept),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Call,
-                        contentDescription = acceptLabel,
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp),
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(IosGlass.OnlineGreen)
+                            .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                            .clickable(onClick = onAccept),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Call,
+                            contentDescription = acceptLabel,
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(acceptLabel, color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(acceptLabel, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

@@ -1216,7 +1216,8 @@ fun RoomScreen(
     if (showClearChatDialog) {
         AlertDialog(
             onDismissRequest = { showClearChatDialog = false },
-            containerColor = Wa.DarkHeader,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = IosGlass.DarkSheet,
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = { Text("Clear chat?") },
@@ -1340,10 +1341,16 @@ private fun RoomHeader(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Wa.DarkText)
-        }
-        Spacer(Modifier.width(4.dp))
+        IosGlassCircleIcon(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            onClick = onBack,
+            dark = true,
+            tint = Wa.DarkText,
+            size = 36.dp,
+            iconSize = 18.dp,
+        )
+        Spacer(Modifier.width(8.dp))
         Box(modifier = Modifier.size(36.dp)) {
             InitialsAvatar(
                 name = title,
@@ -1356,7 +1363,7 @@ private fun RoomHeader(
                     .align(Alignment.BottomEnd)
                     .size(11.dp)
                     .clip(CircleShape)
-                    .background(Wa.DarkBg)
+                    .background(IosGlass.DarkBg)
                     .padding(1.5.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1424,18 +1431,26 @@ private fun RoomHeader(
                 )
             }
         }
-        IconButton(onClick = onToggleSearch, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Filled.Search, contentDescription = "Search chat", tint = Wa.DarkMuted, modifier = Modifier.size(19.dp))
-        }
+        IosGlassCircleIcon(
+            icon = Icons.Filled.Search,
+            contentDescription = "Search chat",
+            onClick = onToggleSearch,
+            dark = true,
+            tint = Wa.DarkMuted,
+            size = 36.dp,
+            iconSize = 18.dp,
+        )
         Spacer(Modifier.width(6.dp))
         if (showRetry) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .hyperClickable(pressedScale = 0.92f, onClick = onRetryConnect)
-                    .clip(CircleShape)
-                    .background(palette.container)
-                    .border(1.dp, palette.border, CircleShape),
+                    .iosGlassSurface(
+                        CircleShape,
+                        dark = true,
+                        accentBorder = palette.accent.copy(alpha = 0.44f),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1450,11 +1465,13 @@ private fun RoomHeader(
         // Compact Mixer icon button (saves ~45dp so room status never clips)
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(36.dp)
                 .hyperClickable(pressedScale = 0.92f, onClick = onOpenMixer)
-                .clip(CircleShape)
-                .background(palette.container)
-                .border(1.dp, palette.border, CircleShape),
+                .iosGlassSurface(
+                    CircleShape,
+                    dark = true,
+                    accentBorder = if (mixerHighlight) palette.accent else null,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             MixerVectorIcon(
@@ -1476,16 +1493,14 @@ private fun RoomHeader(
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .hyperClickable(pressedScale = 0.92f, onClick = onEnterPip)
-                    .clip(CircleShape)
-                    .background(palette.surfaceMid.copy(alpha = 0.85f))
-                    .border(1.dp, palette.border, CircleShape),
+                    .iosGlassSurface(CircleShape, dark = true),
                 contentAlignment = Alignment.Center,
             ) {
                 PipVectorIcon(
                     color = Wa.DarkText,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }
@@ -1503,12 +1518,12 @@ private fun RoomTabs(
     SlidingSegmentedTabs(
         labels = listOf("Browse", partyLabel),
         selectedIndex = tab,
-        activeBg = palette.container,
-        activeBorder = palette.accent.copy(alpha = 0.52f),
-        activeTextColor = palette.accent,
+        activeBg = Color(0x28FFFFFF),
+        activeBorder = palette.accent.copy(alpha = 0.48f),
+        activeTextColor = Color.White,
         inactiveTextColor = Wa.DarkMuted,
-        trackBg = palette.surfaceMid.copy(alpha = 0.82f),
-        trackBorder = palette.border,
+        trackBg = IosGlass.DarkGlass,
+        trackBorder = Color(0x22FFFFFF),
         onSelect = onSelect,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         height = 36.dp,
@@ -1590,16 +1605,17 @@ private fun PartyVideoCard(
         0f
     }
 
+    val videoShape = if (compactForKeyboard) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = if (compactForKeyboard) 0.dp else 10.dp)
+            .clip(videoShape)
             .background(Color.Black)
-            .then(
-                if (crossfadeActive) {
-                    Modifier.border(1.5.dp, palette.accent.copy(alpha = cfGlowAlpha))
-                } else {
-                    Modifier
-                }
+            .border(
+                width = if (crossfadeActive) 1.5.dp else 1.dp,
+                color = if (crossfadeActive) palette.accent.copy(alpha = cfGlowAlpha) else Color(0x24FFFFFF),
+                shape = videoShape,
             ),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1610,7 +1626,7 @@ private fun PartyVideoCard(
                         .aspectRatio(16f / 9f)
                         .background(
                             Brush.verticalGradient(
-                                listOf(palette.surfaceTop, Color(0xFF0A0D10)),
+                                listOf(palette.surfaceTop, IosGlass.DarkBg),
                             ),
                         ),
                     contentAlignment = Alignment.Center,
@@ -1622,9 +1638,11 @@ private fun PartyVideoCard(
                         Box(
                             modifier = Modifier
                                 .size(50.dp)
-                                .clip(CircleShape)
-                                .background(palette.container)
-                                .border(1.dp, palette.border, CircleShape),
+                                .iosGlassSurface(
+                                    CircleShape,
+                                    dark = true,
+                                    accentBorder = palette.accent.copy(alpha = 0.34f),
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1665,13 +1683,13 @@ private fun PartyVideoCard(
                             Icon(
                                 Icons.Filled.Add,
                                 contentDescription = null,
-                                tint = Color(0xFF06130F),
+                                tint = palette.accent.onAccentInk(),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 "Add Song or Link",
-                                color = Color(0xFF06130F),
+                                color = palette.accent.onAccentInk(),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.SansSerif,
@@ -1815,9 +1833,11 @@ private fun NowPlayingActionStrip(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (mixVisualActive) palette.container.copy(alpha = 0.65f) else palette.surfaceMid.copy(alpha = 0.80f))
-            .border(if (mixVisualActive) 1.25.dp else 1.dp, stripBorderColor, RoundedCornerShape(16.dp))
+            .iosGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                dark = true,
+                accentBorder = if (mixVisualActive) palette.accent else null,
+            )
             .clickable(enabled = manualMixActive) { onOpenAudioMixer() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1871,9 +1891,11 @@ private fun NowPlayingActionStrip(
         Box(
             modifier = Modifier
                 .hyperClickable(pressedScale = 0.93f, onClick = onOpenQueue)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (queueCount > 0) palette.container else Wa.DarkCard)
-                .border(1.dp, if (queueCount > 0) palette.border else Wa.DarkLine, RoundedCornerShape(12.dp))
+                .iosGlassSurface(
+                    shape = RoundedCornerShape(12.dp),
+                    dark = true,
+                    accentBorder = if (queueCount > 0) palette.accent.copy(alpha = 0.36f) else null,
+                )
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
             if (queueCount > 0) {
@@ -1905,7 +1927,7 @@ private fun NowPlayingActionStrip(
         ) {
             Text(
                 text = "+ Add",
-                color = Color(0xFF06130F),
+                color = palette.accent.onAccentInk(),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,
@@ -1997,7 +2019,7 @@ private fun PlayerStatusBanner(
                     .clickable(onClick = onRetry)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Text("Retry", color = Color(0xFF06130F), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
+                Text("Retry", color = palette.accent.onAccentInk(), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
             }
         }
     }
@@ -2302,9 +2324,7 @@ private fun RoomChatSection(
                     modifier = Modifier
                         .size(36.dp)
                         .shadow(6.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(palette.surfaceMid.copy(alpha = 0.94f))
-                        .border(1.dp, palette.border, CircleShape)
+                        .iosGlassSurface(CircleShape, dark = true, strong = true)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (chatEntries.isNotEmpty()) {
@@ -2423,10 +2443,8 @@ private fun RoomChatSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(8.dp, RoundedCornerShape(28.dp))
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(palette.surfaceMid.copy(alpha = 0.95f))
-                        .border(1.dp, palette.border, RoundedCornerShape(28.dp))
+                        .shadow(10.dp, RoundedCornerShape(28.dp))
+                        .iosGlassSurface(RoundedCornerShape(28.dp), dark = true, strong = true)
                         .padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2447,9 +2465,11 @@ private fun RoomChatSection(
                         modifier = Modifier
                             .size(38.dp)
                             .hyperClickable(pressedScale = 0.90f, onClick = onOpenAddSong)
-                            .clip(CircleShape)
-                            .background(palette.container)
-                            .border(1.dp, palette.border, CircleShape),
+                            .iosGlassSurface(
+                                CircleShape,
+                                dark = true,
+                                accentBorder = palette.accent.copy(alpha = 0.32f),
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -2474,6 +2494,7 @@ private fun RoomChatSection(
                     }
                     Spacer(Modifier.width(6.dp))
                     val hasText = chatInput.isNotBlank()
+                    val onActionInk = palette.accent.onAccentInk()
                     Box(
                         modifier = Modifier
                             .size(42.dp)
@@ -2489,18 +2510,19 @@ private fun RoomChatSection(
                                 },
                             )
                             .clip(CircleShape)
-                            .background(palette.accent),
+                            .background(palette.accent)
+                            .border(0.75.dp, Color(0x38FFFFFF), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (hasText) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Send",
-                                tint = Color(0xFF06130F),
+                                tint = onActionInk,
                                 modifier = Modifier.size(19.dp),
                             )
                         } else {
-                            VoiceNoteWaveformIcon(tint = Color(0xFF06130F), size = 19.dp)
+                            VoiceNoteWaveformIcon(tint = onActionInk, size = 19.dp)
                         }
                     }
                 }
@@ -2544,7 +2566,7 @@ private fun VoiceMicButton(
         isError -> Color(0xFF3E1822)
         isLive -> palette.accent
         isConnectingOrWaiting -> palette.accent.copy(alpha = 0.22f)
-        else -> Wa.DarkCard
+        else -> Color(0x16FFFFFF)
     }
     val borderColor = when {
         voiceEnabled && voiceMuted -> Wa.Red
@@ -2552,12 +2574,12 @@ private fun VoiceMicButton(
         isLive && remoteSpeaking -> Color.White.copy(alpha = pulseAlpha)
         isLive -> palette.accent
         isConnectingOrWaiting -> palette.accent.copy(alpha = pulseAlpha)
-        else -> palette.border
+        else -> Color(0x28FFFFFF)
     }
     val iconColor = when {
         voiceEnabled && voiceMuted -> Color(0xFFFF8AA1)
         isError -> Color(0xFFFF8AA1)
-        isLive -> Color(0xFF06130F)
+        isLive -> palette.accent.onAccentInk()
         isConnectingOrWaiting -> palette.accent
         else -> Wa.DarkText
     }
@@ -2645,7 +2667,7 @@ private fun VoiceStatusStrip(
                 ) {
                     Text(
                         if (micPermissionBlocked) "Settings" else "Allow",
-                        color = Color(0xFF06130F),
+                        color = palette.accent.onAccentInk(),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -2688,7 +2710,7 @@ private fun VoiceStatusStrip(
                         .clickable(onClick = onRetryVoice)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("Retry", color = Color(0xFF06130F), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Retry", color = palette.accent.onAccentInk(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         } else if (voiceEnabled) {
@@ -3006,7 +3028,7 @@ private fun ChatMessageRow(
             else -> Wa.DarkLine.copy(alpha = 0.7f)
         }
         val pillTextColor = when {
-            isJoined -> Color(0xFF8EF0CE)
+            isJoined -> Wa.Green
             isCancelled -> Color(0xFFFFB4B4)
             else -> Wa.DarkMuted
         }
@@ -3106,12 +3128,15 @@ private fun ChatMessageRow(
                     modifier = Modifier
                         .widthIn(max = 300.dp)
                         .shadow(if (isMe) 2.dp else 1.dp, bubbleShape)
-                        .clip(bubbleShape)
-                        .background(if (isMe) Wa.OutDark else Wa.InDark)
-                        .border(
-                            0.75.dp,
-                            if (isMe) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f),
-                            bubbleShape,
+                        .then(
+                            if (isMe) {
+                                Modifier
+                                    .clip(bubbleShape)
+                                    .background(Wa.OutDark)
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.16f), bubbleShape)
+                            } else {
+                                Modifier.iosGlassSurface(shape = bubbleShape, dark = true)
+                            },
                         )
                         .combinedClickable(
                             onClick = {},
@@ -3132,7 +3157,7 @@ private fun ChatMessageRow(
                         if (!isMe) {
                             Text(
                                 msg.name,
-                                color = accentColor,
+                                color = if (accentColor == Wa.Accent) IosGlass.BlueIce else accentColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.SansSerif,
@@ -3140,12 +3165,13 @@ private fun ChatMessageRow(
                             Spacer(Modifier.height(2.dp))
                         }
                         if (parsed.replyAuthor != null && parsed.replySnippet != null) {
+                            val replyTint = if (isMe) Color(0xFFD6E9FF) else accentColor
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 5.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.24f))
+                                    .background(Color.Black.copy(alpha = 0.22f))
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -3154,13 +3180,13 @@ private fun ChatMessageRow(
                                         .width(2.5.dp)
                                         .height(26.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(accentColor),
+                                        .background(replyTint),
                                 )
                                 Spacer(Modifier.width(7.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = parsed.replyAuthor,
-                                        color = accentColor,
+                                        color = replyTint,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -3169,7 +3195,7 @@ private fun ChatMessageRow(
                                     )
                                     Text(
                                         text = parsed.replySnippet,
-                                        color = Wa.DarkText.copy(alpha = 0.72f),
+                                        color = Color.White.copy(alpha = 0.80f),
                                         fontSize = 11.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -3222,17 +3248,18 @@ private fun ChatMessageRow(
                                     modifier = Modifier.size(10.dp),
                                 )
                             }
+                            val outMetaTint = Color(0xFFD6E9FF)
                             if (msg.edited && !msg.deleted) {
                                 Text(
                                     text = "edited",
-                                    color = if (isMe) Color(0xFF8CD9BF) else Wa.DarkMuted,
+                                    color = if (isMe) outMetaTint else Wa.DarkMuted,
                                     fontSize = 9.5.sp,
                                     fontFamily = FontFamily.SansSerif,
                                 )
                             }
                             Text(
                                 chatTime(msg.ts),
-                                color = if (isMe) Color(0xFF8CD9BF) else Wa.DarkMuted,
+                                color = if (isMe) outMetaTint else Wa.DarkMuted,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.SansSerif,
                                 style = TextStyle(fontFeatureSettings = "tnum"),
@@ -3241,7 +3268,7 @@ private fun ChatMessageRow(
                                 MessageTickIcon(
                                     status = msg.status,
                                     size = 14.dp,
-                                    defaultTint = Color(0xFF8CD9BF),
+                                    defaultTint = outMetaTint,
                                 )
                             }
                         }

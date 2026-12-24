@@ -134,42 +134,30 @@ private fun formatAdminRelativeSeen(lastSeenMs: Long, nowMs: Long): String {
     }
 }
 
-private val GlassBgBase = Color(0xFF070D10)
-private val GlassEmerald = Color(0xFF00C49A)
-private val GlassCyan = Color(0xFF38BDF8)
-private val GlassViolet = Color(0xFFA855F7)
-private val GlassAmber = Color(0xFFFBBF24)
-private val GlassRose = Color(0xFFFB7185)
-private val GlassPurple = Color(0xFFC084FC)
-private val GlassFill = Color(0x99141E24)
-private val GlassFillStrong = Color(0xCC121C22)
+private val GlassBgBase = IosGlass.DarkBg
+private val GlassAccent = IosGlass.Blue
+private val GlassEmerald = IosGlass.OnlineGreen
+private val GlassCyan = IosGlass.Cyan
+private val GlassViolet = IosGlass.Purple
+private val GlassAmber = IosGlass.Amber
+private val GlassRose = IosGlass.Rose
+private val GlassPurple = IosGlass.Purple
+private val GlassFill = IosGlass.DarkGlass
+private val GlassFillStrong = IosGlass.DarkGlassStrong
 private val GlassAccentBrush = Brush.linearGradient(
-    colors = listOf(Color(0xEB00C49A), Color(0xCC0EA5E9)),
-)
-private val GlassSheenBrush = Brush.verticalGradient(
-    colors = listOf(Color(0x1CFFFFFF), Color(0x05FFFFFF), Color(0x00000000)),
-)
-private val GlassSpecularBorder = Brush.verticalGradient(
-    colors = listOf(Color(0x38FFFFFF), Color(0x16FFFFFF)),
+    colors = listOf(IosGlass.Blue, IosGlass.BlueDeep),
 )
 
 private fun Modifier.glassSurface(
     shape: Shape,
     accentBorder: Color? = null,
     strong: Boolean = false,
-): Modifier = this
-    .clip(shape)
-    .background(if (strong) GlassFillStrong else GlassFill)
-    .background(GlassSheenBrush)
-    .border(
-        width = 1.dp,
-        brush = if (accentBorder != null) {
-            Brush.verticalGradient(listOf(accentBorder.copy(alpha = 0.62f), accentBorder.copy(alpha = 0.28f)))
-        } else {
-            GlassSpecularBorder
-        },
-        shape = shape,
-    )
+): Modifier = iosGlassSurface(
+    shape = shape,
+    dark = true,
+    accentBorder = accentBorder,
+    strong = strong,
+)
 
 private fun formatCleanDeviceModel(raw: String): String {
     val clean = raw.trim().replace(Regex("\\s+"), " ")
@@ -197,14 +185,14 @@ private fun deviceInitials(name: String): String = name
     .ifBlank { "WP" }
 
 private fun avatarGradientFor(uid: String, isOwner: Boolean, isBlocked: Boolean): Brush {
-    if (isBlocked) return Brush.linearGradient(listOf(Color(0xFFF43F5E), Color(0xFF9F1239)))
-    if (isOwner) return Brush.linearGradient(listOf(GlassEmerald, Color(0xFF0284C7)))
+    if (isBlocked) return Brush.linearGradient(listOf(IosGlass.Rose, Color(0xFF8C1D18)))
+    if (isOwner) return Brush.linearGradient(listOf(IosGlass.Blue, IosGlass.BlueDeep))
     val palettes = listOf(
-        listOf(Color(0xFF38BDF8), Color(0xFF6366F1)),
-        listOf(Color(0xFFF59E0B), Color(0xFFEF4444)),
-        listOf(Color(0xFFA855F7), Color(0xFFEC4899)),
-        listOf(Color(0xFF14B8A6), Color(0xFF2563EB)),
-        listOf(Color(0xFF22C55E), Color(0xFF0EA5E9)),
+        listOf(IosGlass.Blue, IosGlass.BlueDeep),
+        listOf(Color(0xFF5E5CE6), Color(0xFF3634A3)),
+        listOf(IosGlass.Purple, Color(0xFF8944AB)),
+        listOf(Color(0xFFFF9F0A), Color(0xFFC93400)),
+        listOf(Color(0xFF32ADE6), Color(0xFF007AFF)),
     )
     val idx = (uid.hashCode() and Int.MAX_VALUE) % palettes.size
     return Brush.linearGradient(palettes[idx])
@@ -212,36 +200,7 @@ private fun avatarGradientFor(uid: String, isOwner: Boolean, isBlocked: Boolean)
 
 @Composable
 private fun GlassAmbientBackdrop() {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        drawRect(GlassBgBase)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(GlassEmerald.copy(alpha = 0.28f), Color.Transparent),
-                center = Offset(size.width * 0.14f, size.height * 0.08f),
-                radius = size.width * 0.95f,
-            ),
-            radius = size.width * 0.95f,
-            center = Offset(size.width * 0.14f, size.height * 0.08f),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(GlassCyan.copy(alpha = 0.20f), Color.Transparent),
-                center = Offset(size.width * 0.90f, size.height * 0.24f),
-                radius = size.width * 0.85f,
-            ),
-            radius = size.width * 0.85f,
-            center = Offset(size.width * 0.90f, size.height * 0.24f),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(GlassViolet.copy(alpha = 0.16f), Color.Transparent),
-                center = Offset(size.width * 0.44f, size.height * 0.88f),
-                radius = size.width * 1.0f,
-            ),
-            radius = size.width * 1.0f,
-            center = Offset(size.width * 0.44f, size.height * 0.88f),
-        )
-    }
+    IosGlassBackdrop(dark = true)
 }
 
 @Composable
@@ -250,52 +209,15 @@ private fun GlassSegmentedTabs(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
-    if (labels.isEmpty()) return
-    val safeSelected = selectedIndex.coerceIn(0, labels.lastIndex)
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(42.dp)
-            .glassSurface(RoundedCornerShape(999.dp))
-            .padding(4.dp),
-    ) {
-        val segW = maxWidth / labels.size
-        val thumbOffset by animateDpAsState(
-            targetValue = segW * safeSelected,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f),
-            label = "glassAdminTabThumb",
-        )
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset)
-                .width(segW)
-                .height(34.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(GlassAccentBrush)
-                .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(999.dp)),
-        )
-        Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            labels.forEachIndexed { idx, label ->
-                val selected = idx == safeSelected
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onSelect(idx) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) Color.White else Color(0xFFB4C6C1),
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
+    IosSegmentedBar(
+        labels = labels,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        dark = true,
+        pillStyle = true,
+        height = 34.dp,
+        fontSize = 12.sp,
+    )
 }
 
 @Composable
@@ -459,7 +381,7 @@ fun AdminScreen(
                             } else {
                                 "Co-Admin · v${updateState.currentVersionName}"
                             },
-                            color = GlassEmerald,
+                            color = IosGlass.BlueIce,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -477,7 +399,7 @@ fun AdminScreen(
                 ) {
                     if (devicesState.loading || adminState.loadingAdminData) {
                         CircularProgressIndicator(
-                            color = GlassEmerald,
+                            color = GlassAccent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(16.dp),
                         )
@@ -485,7 +407,7 @@ fun AdminScreen(
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "Refresh",
-                            tint = GlassEmerald,
+                            tint = GlassAccent,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -668,7 +590,8 @@ fun AdminScreen(
     if (target != null) {
         AlertDialog(
             onDismissRequest = { blockTarget = null },
-            containerColor = Wa.DarkHeader,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = IosGlass.DarkSheet,
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = {
@@ -721,7 +644,8 @@ fun AdminScreen(
     if (delDev != null) {
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            containerColor = Wa.DarkHeader,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = IosGlass.DarkSheet,
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = {
@@ -764,7 +688,7 @@ fun AdminScreen(
         AlertDialog(
             onDismissRequest = { vm.dismissAdminLiveTalkError() },
             shape = RoundedCornerShape(28.dp),
-            containerColor = Color(0xF2101B21),
+            containerColor = IosGlass.DarkSheet,
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = {
@@ -864,7 +788,7 @@ fun AdminScreen(
                 liveRefreshPingMs = 0L
             },
             shape = RoundedCornerShape(28.dp),
-            containerColor = Color(0xEB101B21),
+            containerColor = IosGlass.DarkSheet,
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = {
@@ -1747,7 +1671,7 @@ private fun AdminDevicesTab(
             ) {
                 Text(
                     text = "${f.label} ($cnt)",
-                    color = if (selected) Color.White else Color(0xFFAEC2BC),
+                    color = if (selected) Color.White else Wa.DarkMuted,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 )
@@ -1844,7 +1768,7 @@ private fun AdminDevicesTab(
 
             val cardAccent = when {
                 isBlocked -> GlassRose
-                isOwnerEmail -> GlassEmerald
+                isOwnerEmail -> GlassAccent
                 isCoAdmin -> GlassPurple
                 else -> null
             }
@@ -2329,9 +2253,16 @@ private fun AdminControlsTab(
                         modifier = Modifier
                             .weight(1f)
                             .height(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (chosen) Wa.Green else Wa.DarkHeader)
-                            .border(1.dp, if (chosen) Wa.Green else Wa.DarkLine, RoundedCornerShape(10.dp))
+                            .then(
+                                if (chosen) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(GlassAccent)
+                                        .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(10.dp))
+                                } else {
+                                    Modifier.glassSurface(RoundedCornerShape(10.dp))
+                                },
+                            )
                             .hyperClickable(onClick = { maxQueue = cap; controlsDirty = true }),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2395,9 +2326,7 @@ private fun AdminControlsTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Wa.DarkHeader)
-                    .border(1.dp, Color(0xFF00B4D8).copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .glassSurface(RoundedCornerShape(10.dp), accentBorder = GlassCyan)
                     .hyperClickable(
                         enabled = !testingAgora,
                         onClick = {
@@ -2414,7 +2343,7 @@ private fun AdminControlsTab(
             ) {
                 Text(
                     text = if (testingAgora) "Testing…" else "Test Agora",
-                    color = Color(0xFF38BDF8),
+                    color = GlassCyan,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2423,9 +2352,7 @@ private fun AdminControlsTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Wa.DarkHeader)
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
+                    .glassSurface(RoundedCornerShape(10.dp))
                     .hyperClickable(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -2690,9 +2617,7 @@ private fun AdminUpdatesTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Wa.DarkHeader)
-                    .border(1.dp, Wa.Green.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .glassSurface(RoundedCornerShape(10.dp), accentBorder = GlassAccent)
                     .hyperClickable(
                         onClick = {
                             val ok = CrashReporter.sendTestNonFatal()
@@ -2707,7 +2632,7 @@ private fun AdminUpdatesTab(
             ) {
                 Text(
                     text = "Send Non-Fatal",
-                    color = Wa.Green,
+                    color = IosGlass.BlueIce,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2735,7 +2660,8 @@ private fun AdminUpdatesTab(
     if (showCrashConfirm) {
         AlertDialog(
             onDismissRequest = { showCrashConfirm = false },
-            containerColor = Wa.DarkHeader,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = IosGlass.DarkSheet,
             titleContentColor = Color.White,
             textContentColor = Wa.DarkText,
             title = { Text("Force Test Crash?", fontWeight = FontWeight.Bold) },
@@ -2883,11 +2809,11 @@ private fun AdminToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = Wa.Green,
-                checkedBorderColor = Wa.Green,
-                uncheckedThumbColor = Color(0xFFC5D1DC),
-                uncheckedTrackColor = Color(0xFF1F2B36),
-                uncheckedBorderColor = Color(0xFF5A6D7E),
+                checkedTrackColor = GlassAccent,
+                checkedBorderColor = GlassAccent,
+                uncheckedThumbColor = Color(0xFFD0D8E4),
+                uncheckedTrackColor = Color(0x24FFFFFF),
+                uncheckedBorderColor = Color(0x36FFFFFF),
             ),
         )
     }

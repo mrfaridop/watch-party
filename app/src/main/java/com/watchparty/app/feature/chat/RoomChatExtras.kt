@@ -79,10 +79,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.watchparty.app.ChatMsg
 import com.watchparty.app.HyperSquircleShape
+import com.watchparty.app.IosGlass
+import com.watchparty.app.IosSegmentedBar
 import com.watchparty.app.LocalWpColors
 import com.watchparty.app.TabularNumStyle
 import com.watchparty.app.Wa
 import com.watchparty.app.WaTextField
+import com.watchparty.app.iosGlassSurface
+import com.watchparty.app.onAccentInk
 import com.watchparty.app.core.chat.ChatProtocol
 import com.watchparty.app.core.chat.ChatWallpaper
 import com.watchparty.app.core.chat.MessageStatus
@@ -110,8 +114,8 @@ fun MessageTickIcon(
     status: MessageStatus,
     modifier: Modifier = Modifier,
     size: Dp = 15.dp,
-    defaultTint: Color = Color(0xFF8CD9BF),
-    readTint: Color = Wa.Sky,
+    defaultTint: Color = Color(0xFFD6E9FF),
+    readTint: Color = Color(0xFF7CE7FF),
 ) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
@@ -355,7 +359,7 @@ fun WallpaperPickerRow(
                             MessageTickIcon(
                                 status = MessageStatus.SENT,
                                 size = 11.dp,
-                                defaultTint = Color(0xFF052218),
+                                defaultTint = wp.accent.onAccentInk(),
                             )
                         }
                     }
@@ -393,7 +397,7 @@ fun MessageReactionsRow(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (mineReacted) accentColor.copy(alpha = 0.22f) else Color(0xEE182229))
+                    .background(if (mineReacted) accentColor.copy(alpha = 0.22f) else IosGlass.DarkGlassElevated)
                     .border(
                         0.8.dp,
                         if (mineReacted) accentColor.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f),
@@ -408,7 +412,7 @@ fun MessageReactionsRow(
                 if (actors.size > 1) {
                     Text(
                         text = actors.size.toString(),
-                        color = if (isMe) Color(0xFFD5F5E7) else Wa.DarkText,
+                        color = if (isMe) Color(0xFFD6E9FF) else Wa.DarkText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         style = TabularNumStyle,
@@ -441,6 +445,8 @@ fun VoiceNoteBubble(
         }
     }
     val hasLocal = !localPath.isNullOrBlank()
+    val playBtnBg = if (hasLocal) (if (isMe) Color.White else accentColor) else Color(0x28FFFFFF)
+    val playIconTint = if (hasLocal) (if (isMe) Wa.OutDark else accentColor.onAccentInk()) else Wa.DarkMuted
     Column(modifier = modifier.width(220.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -450,20 +456,20 @@ fun VoiceNoteBubble(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(if (hasLocal) accentColor else Wa.DarkLine)
+                    .background(playBtnBg)
                     .clickable(enabled = hasLocal, onClick = onTogglePlay),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isPlaying) {
                     Canvas(Modifier.size(12.dp)) {
                         drawRoundRect(
-                            color = Color(0xFF06130F),
+                            color = playIconTint,
                             topLeft = Offset(size.width * 0.12f, size.height * 0.08f),
                             size = Size(size.width * 0.28f, size.height * 0.84f),
                             cornerRadius = CornerRadius(2f, 2f),
                         )
                         drawRoundRect(
-                            color = Color(0xFF06130F),
+                            color = playIconTint,
                             topLeft = Offset(size.width * 0.60f, size.height * 0.08f),
                             size = Size(size.width * 0.28f, size.height * 0.84f),
                             cornerRadius = CornerRadius(2f, 2f),
@@ -473,7 +479,7 @@ fun VoiceNoteBubble(
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = "Play voice note",
-                        tint = if (hasLocal) Color(0xFF06130F) else Wa.DarkMuted,
+                        tint = playIconTint,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -495,7 +501,7 @@ fun VoiceNoteBubble(
                             .clip(RoundedCornerShape(2.dp))
                             .background(
                                 when {
-                                    active -> accentColor
+                                    active -> if (isMe) Color.White else accentColor
                                     isMe -> Color.White.copy(alpha = 0.42f)
                                     else -> Wa.DarkMuted.copy(alpha = 0.55f)
                                 },
@@ -507,13 +513,13 @@ fun VoiceNoteBubble(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.28f))
+                        .background(if (isMe) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.28f))
                         .clickable(onClick = onCycleSpeed)
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 ) {
                     Text(
                         text = if (playbackSpeed == 1.5f) "1.5×" else "${playbackSpeed.toInt()}×",
-                        color = Wa.DarkText,
+                        color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         style = TabularNumStyle,
@@ -526,14 +532,14 @@ fun VoiceNoteBubble(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            VoiceNoteMicIcon(tint = accentColor, size = 12.dp)
+            VoiceNoteMicIcon(tint = if (isMe) Color(0xFFD6E9FF) else accentColor, size = 12.dp)
             Text(
                 text = if (hasLocal) {
                     formatMmSs(durationSec)
                 } else {
                     "${formatMmSs(durationSec)} · Stored on sender's device"
                 },
-                color = Wa.DarkText.copy(alpha = 0.72f),
+                color = if (isMe) Color(0xFFD6E9FF) else Wa.DarkText.copy(alpha = 0.72f),
                 fontSize = 10.5.sp,
                 style = TabularNumStyle,
             )
@@ -620,7 +626,7 @@ fun VoiceRecordBar(
             Icon(
                 imageVector = Icons.Filled.Send,
                 contentDescription = "Send voice note",
-                tint = Color(0xFF06130F),
+                tint = accentColor.onAccentInk(),
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -646,7 +652,7 @@ fun RoomSearchBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xEE0E161C))
+                .background(IosGlass.DarkSheet)
                 .border(0.5.dp, Wa.DarkLine)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -698,7 +704,8 @@ fun MessageActionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121B22),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
     ) {
         Column(
@@ -711,8 +718,7 @@ fun MessageActionSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xFF1C2730))
+                        .iosGlassSurface(RoundedCornerShape(24.dp), dark = true)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
@@ -828,7 +834,8 @@ fun EditMessageDialog(
     var draft by remember(initialText) { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Wa.DarkHeader,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = IosGlass.DarkSheet,
         titleContentColor = Color.White,
         textContentColor = Wa.DarkText,
         title = { Text("Edit message") },
@@ -852,7 +859,7 @@ fun EditMessageDialog(
                 onClick = { if (draft.isNotBlank()) onConfirm(draft.trim()) },
                 enabled = draft.isNotBlank(),
             ) {
-                Text("Save", color = Wa.Green, fontWeight = FontWeight.Bold)
+                Text("Save", color = Wa.Accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -903,7 +910,8 @@ fun RoomInfoAndMediaSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0E161C),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
     ) {
         Column(
@@ -917,7 +925,8 @@ fun RoomInfoAndMediaSheet(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(HyperSquircleShape)
-                        .background(Brush.linearGradient(listOf(accentColor, Wa.GreenDeep))),
+                        .background(Brush.linearGradient(listOf(accentColor, Wa.AccentDeep)))
+                        .border(1.dp, Color(0x33FFFFFF), HyperSquircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
@@ -934,8 +943,11 @@ fun RoomInfoAndMediaSheet(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A252E))
+                        .iosGlassSurface(
+                            RoundedCornerShape(10.dp),
+                            dark = true,
+                            accentBorder = accentColor.copy(alpha = 0.36f),
+                        )
                         .clickable(onClick = onCopyRoomCode)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
@@ -951,8 +963,7 @@ fun RoomInfoAndMediaSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF152028))
+                        .iosGlassSurface(RoundedCornerShape(14.dp), dark = true)
                         .clickable(onClick = onToggleMute)
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
@@ -967,8 +978,11 @@ fun RoomInfoAndMediaSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF28171B))
+                        .iosGlassSurface(
+                            RoundedCornerShape(14.dp),
+                            dark = true,
+                            accentBorder = Wa.Red.copy(alpha = 0.35f),
+                        )
                         .clickable { onDismiss(); onClearChat() }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
@@ -988,34 +1002,13 @@ fun RoomInfoAndMediaSheet(
             WallpaperPickerRow(selectedId = wallpaperId, onSelect = onSelectWallpaper)
 
             Spacer(Modifier.height(16.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF141E26))
-                    .padding(4.dp),
-            ) {
-                listOf("Links (${sharedLinks.size})", "Starred (${roomStarred.size})").forEachIndexed { idx, label ->
-                    val sel = activeTab == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) accentColor.copy(alpha = 0.22f) else Color.Transparent)
-                            .clickable { activeTab = idx }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (sel) accentColor else Wa.DarkMuted,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            style = TabularNumStyle,
-                        )
-                    }
-                }
-            }
+            IosSegmentedBar(
+                labels = listOf("Links (${sharedLinks.size})", "Starred (${roomStarred.size})"),
+                selectedIndex = activeTab,
+                onSelect = { activeTab = it },
+                dark = true,
+                height = 34.dp,
+            )
 
             Spacer(Modifier.height(10.dp))
             LazyColumn(
@@ -1039,8 +1032,7 @@ fun RoomInfoAndMediaSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF152028))
+                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = true)
                                     .clickable {
                                         onPlayLink(m.text)
                                         onDismiss()
@@ -1083,8 +1075,7 @@ fun RoomInfoAndMediaSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF152028))
+                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = true)
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {

@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 128
-        versionName = "1.1.12"
+        versionCode = 129
+        versionName = "1.1.13"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.12 (Build 128): HyperOS / iOS Glassmorphism redesign for Admin Dashboard across Overview, Devices, Controls, and Updates tabs with ambient glow backdrop, frosted top bar, sliding gradient pill tabs, initials avatars, clean TECNO KE5 model label, and glass Live Talk dialog.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.13 (Build 129): Quiet iOS Glass (Style 2) UI overhaul across Home, Chats, Watch, Calls, Settings, Room Video & Chat, Sheets, Incoming Call screen, and Admin Dashboard with frosted surfaces, calm iOS Blue (#0A84FF) accents, floating capsule bottom bar, and adaptive contrast.")
     }
 
     val unifiedKeystoreB64 = (

@@ -239,13 +239,14 @@ fun HomeScreen(
 
     SystemBars(light = !wp.isDark, color = wp.bg)
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(wp.bg)
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        IosGlassBackdrop(dark = wp.isDark)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+        ) {
         val isAdminUser = updateState.isAdmin || adminControlState.isAdmin
         HomeHeader(
             selectedTab = selectedTab,
@@ -583,6 +584,7 @@ fun HomeScreen(
                 }
             },
         )
+        }
     }
 
     if (showStarredSheet) {
@@ -729,9 +731,11 @@ private fun HomeMiniPlayerBar(
         }
     }
 
+    val wp = LocalWpColors.current
     val palette = controller.ambientPalette
     val miniAccent = palette.accent
     val playIconTint = if (miniAccent.luminance() > 0.45f) Wa.DarkBg else Color.White
+    val btnFill = if (wp.isDark) Color(0x1EFFFFFF) else Color(0x140F172A)
     val rawProgress = if (dur > 0.0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
     val progressFraction by animateFloatAsState(
         targetValue = rawProgress,
@@ -742,28 +746,26 @@ private fun HomeMiniPlayerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp)
             .hyperClickable(pressedScale = 0.98f, onClick = onOpenRoom)
-            .shadow(8.dp, RoundedCornerShape(24.dp))
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(palette.surfaceTop, Color(0xFF0E161D)),
-                ),
-            )
-            .border(1.dp, miniAccent.copy(alpha = 0.48f), RoundedCornerShape(24.dp)),
+            .iosGlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                dark = wp.isDark,
+                accentBorder = miniAccent.copy(alpha = 0.55f),
+                strong = true,
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(CircleShape)
-                    .background(miniAccent.copy(alpha = 0.20f)),
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(miniAccent.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (currentVideoId.isNotBlank()) {
@@ -784,7 +786,7 @@ private fun HomeMiniPlayerBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = headline,
-                    color = Wa.DarkText,
+                    color = wp.ink,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -804,7 +806,7 @@ private fun HomeMiniPlayerBar(
                     }
                     Text(
                         text = subline,
-                        color = if (unread > 0) miniAccent else Wa.DarkMuted,
+                        color = if (unread > 0) miniAccent else wp.muted,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -816,7 +818,7 @@ private fun HomeMiniPlayerBar(
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(miniAccent)
                         .clickable { controller.togglePlay() },
@@ -825,10 +827,10 @@ private fun HomeMiniPlayerBar(
                     AnimatedPlayPauseIcon(
                         paused = paused,
                         tint = playIconTint,
-                        playIconSize = 22.dp,
-                        pauseBarWidth = 3.5.dp,
-                        pauseBarHeight = 14.dp,
-                        pauseBarGap = 3.5.dp,
+                        playIconSize = 21.dp,
+                        pauseBarWidth = 3.2.dp,
+                        pauseBarHeight = 13.dp,
+                        pauseBarGap = 3.2.dp,
                     )
                 }
             }
@@ -836,32 +838,32 @@ private fun HomeMiniPlayerBar(
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Wa.DarkCard)
+                        .background(btnFill)
                         .clickable { controller.handleNext() },
                     contentAlignment = Alignment.Center,
                 ) {
                     SkipNextVectorIcon(
-                        color = Wa.DarkText,
-                        modifier = Modifier.size(16.dp),
+                        color = wp.ink,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(Wa.DarkCard)
+                    .background(btnFill)
                     .clickable(onClick = onCloseRoom),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
                     contentDescription = "Leave room",
-                    tint = Wa.DarkMuted,
-                    modifier = Modifier.size(16.dp),
+                    tint = wp.muted,
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
@@ -870,7 +872,7 @@ private fun HomeMiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp)
-                    .background(Color.White.copy(alpha = 0.08f)),
+                    .background(wp.line),
             ) {
                 Box(
                     modifier = Modifier
@@ -958,12 +960,11 @@ private fun HomeHeader(
             Box(
                 Modifier
                     .size(40.dp)
-                    .clip(CircleShape)
-                    .background(if (updateAvailable) wp.accentSoft else wp.field)
-                    .border(
-                        1.dp,
-                        if (updateAvailable) wp.accent.copy(alpha = 0.65f) else wp.line,
-                        CircleShape,
+                    .iosGlassSurface(
+                        shape = CircleShape,
+                        dark = wp.isDark,
+                        accentBorder = if (updateAvailable) wp.accent else null,
+                        strong = false,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -989,13 +990,13 @@ private fun HomeHeader(
                         .offset(x = 1.dp, y = (-1).dp)
                         .size(16.dp)
                         .clip(CircleShape)
-                        .background(Wa.Green)
+                        .background(wp.accent)
                         .border(1.5.dp, wp.bg, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "1",
-                        color = Color(0xFF052016),
+                        color = Color.White,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1012,6 +1013,7 @@ private fun HomeUpdateBanner(
     onClick: () -> Unit,
     onInstallReady: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val pct = if (state.downloading && state.downloadProgress >= 0f) {
         (state.downloadProgress * 100f).toInt().coerceIn(0, 100)
     } else {
@@ -1035,14 +1037,12 @@ private fun HomeUpdateBanner(
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
             .hyperClickable(pressedScale = 0.98f, onClick = onClick)
-            .shadow(4.dp, RoundedCornerShape(22.dp))
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF14222B), Color(0xFF0E1820)),
-                ),
+            .iosGlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                dark = wp.isDark,
+                accentBorder = wp.accent,
+                strong = true,
             )
-            .border(1.dp, Wa.Green.copy(alpha = 0.48f), RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
         Row(
@@ -1053,13 +1053,13 @@ private fun HomeUpdateBanner(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Wa.Green.copy(alpha = 0.22f))
-                    .border(1.dp, Wa.Green.copy(alpha = 0.35f), CircleShape),
+                    .background(wp.accentSoft)
+                    .border(1.dp, wp.accent.copy(alpha = 0.35f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (state.downloading) {
                     CircularProgressIndicator(
-                        color = Wa.Green,
+                        color = wp.accent,
                         strokeWidth = 2.4.dp,
                         modifier = Modifier.size(22.dp),
                     )
@@ -1067,7 +1067,7 @@ private fun HomeUpdateBanner(
                     Icon(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = wp.accent,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -1076,7 +1076,7 @@ private fun HomeUpdateBanner(
             Column(Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = Color.White,
+                    color = wp.ink,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1085,7 +1085,7 @@ private fun HomeUpdateBanner(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    color = Color(0xFFB5CEC8),
+                    color = wp.muted,
                     fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1096,14 +1096,14 @@ private fun HomeUpdateBanner(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Wa.Green)
+                        .background(wp.accent)
                         .hyperClickable(pressedScale = 0.94f, onClick = onInstallReady)
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "Install",
-                        color = Color(0xFF082018),
+                        color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1112,7 +1112,7 @@ private fun HomeUpdateBanner(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = "Open update",
-                    tint = Color(0xFFD3E8E2),
+                    tint = wp.muted,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -1126,8 +1126,8 @@ private fun HomeUpdateBanner(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape),
-                    color = Wa.Green,
-                    trackColor = Color(0xFF243742),
+                    color = wp.accent,
+                    trackColor = wp.line,
                 )
             } else {
                 LinearProgressIndicator(
@@ -1135,8 +1135,8 @@ private fun HomeUpdateBanner(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape),
-                    color = Wa.Green,
-                    trackColor = Color(0xFF243742),
+                    color = wp.accent,
+                    trackColor = wp.line,
                 )
             }
         }
@@ -1163,14 +1163,13 @@ private fun HomeBroadcastBanner(
     message: String,
     onDismiss: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val wp = LocalWpColors.current
+    val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .clip(shape)
-            .background(Color(0xFF0E241E))
-            .border(1.dp, Wa.Green.copy(alpha = 0.38f), shape)
+            .iosGlassSurface(shape = shape, dark = wp.isDark, accentBorder = wp.accent, strong = false)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -1179,20 +1178,20 @@ private fun HomeBroadcastBanner(
                 .padding(top = 4.dp)
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(Wa.Green),
+                .background(wp.accent),
         )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Wa.Green,
+                color = wp.accent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = message,
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
@@ -1201,7 +1200,7 @@ private fun HomeBroadcastBanner(
         Icon(
             imageVector = Icons.Filled.Close,
             contentDescription = "Dismiss announcement",
-            tint = Wa.DarkMuted,
+            tint = wp.muted,
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
@@ -1253,7 +1252,8 @@ private fun AppUpdateDialog(
 
     AlertDialog(
         onDismissRequest = { if (!state.downloading) onDismiss() },
-        containerColor = Wa.DarkHeader,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = IosGlass.DarkSheet,
         titleContentColor = Color.White,
         textContentColor = Wa.DarkText,
         title = {
@@ -1262,13 +1262,13 @@ private fun AppUpdateDialog(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(Wa.Green.copy(alpha = 0.2f)),
+                        .background(Wa.Accent.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = null,
-                        tint = Wa.Green,
+                        tint = Wa.Accent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1306,7 +1306,7 @@ private fun AppUpdateDialog(
                         val sizePart = if (release.apkSizeBytes > 0L) " · ${formatMb(release.apkSizeBytes)}" else ""
                         Text(
                             text = "Latest: v${release.versionName} (Build ${release.versionCode})$sizePart",
-                            color = if (state.updateAvailable) Wa.Green else Color.White,
+                            color = if (state.updateAvailable) Wa.Accent else Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1354,13 +1354,13 @@ private fun AppUpdateDialog(
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(CircleShape),
-                                color = Wa.Green,
+                                color = Wa.Accent,
                                 trackColor = Wa.DarkCard,
                             )
                             val pct = (state.downloadProgress * 100f).toInt().coerceIn(0, 100)
                             Text(
                                 text = "${formatMb(state.downloadedBytes)} / ${formatMb(state.totalBytes)} ($pct%)",
-                                color = Wa.Green,
+                                color = Wa.Accent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1370,7 +1370,7 @@ private fun AppUpdateDialog(
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(CircleShape),
-                                color = Wa.Green,
+                                color = Wa.Accent,
                                 trackColor = Wa.DarkCard,
                             )
                             Text(
@@ -1379,7 +1379,7 @@ private fun AppUpdateDialog(
                                 } else {
                                     "Downloading APK…"
                                 },
-                                color = Wa.Green,
+                                color = Wa.Accent,
                                 fontSize = 12.sp,
                             )
                         }
@@ -1513,14 +1513,14 @@ private fun AppUpdateDialog(
                                 } else {
                                     "Online: $onlineCount · Active 24h: $active24h · Total: $totalDevices$capTag"
                                 },
-                                color = Wa.Green,
+                                color = Wa.Accent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                         Text(
                             text = if (showDevicesPanel) "Hide" else "View",
-                            color = Wa.Green,
+                            color = Wa.Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1681,7 +1681,7 @@ private fun AppUpdateDialog(
                         )
                         Text(
                             text = if (showAdminForm) "Hide" else "Edit",
-                            color = Wa.Green,
+                            color = Wa.Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1773,20 +1773,21 @@ private fun AppUpdateDialog(
 
 @Composable
 private fun HomeHeroCard() {
+    val wp = LocalWpColors.current
     Box(
         Modifier
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF0E4A3F), Color(0xFF0B2B26), Color(0xFF0B141A)),
-                ),
+            .iosGlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                dark = wp.isDark,
+                accentBorder = wp.accent.copy(alpha = 0.42f),
+                strong = false,
             )
             .drawBehind {
                 drawCircle(
-                    color = Wa.Green.copy(alpha = 0.14f),
-                    radius = size.width * 0.42f,
+                    color = wp.accent.copy(alpha = if (wp.isDark) 0.14f else 0.10f),
+                    radius = size.width * 0.44f,
                     center = Offset(size.width * 0.94f, size.height * 0.04f),
                 )
             }
@@ -1797,8 +1798,8 @@ private fun HomeHeroCard() {
                 Box(
                     Modifier
                         .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(Wa.Green, Color(0xFF2DD4BF)))),
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep))),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1812,14 +1813,14 @@ private fun HomeHeroCard() {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Watch together, perfectly in sync",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "Play on one phone — stay synced with clear voice chat.",
-                        color = Color(0xFFD3E8E2),
+                        color = wp.muted,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     )
@@ -1831,9 +1832,9 @@ private fun HomeHeroCard() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FeaturePill(text = "YouTube & Spotify", icon = null, dark = true)
-                FeaturePill(text = "Live Voice", icon = null, dark = true)
-                FeaturePill(text = "Auto-Sync", icon = null, dark = true)
+                FeaturePill(text = "YouTube & Spotify", icon = null, dark = wp.isDark)
+                FeaturePill(text = "Live Voice", icon = null, dark = wp.isDark)
+                FeaturePill(text = "Auto-Sync", icon = null, dark = wp.isDark)
             }
         }
     }
@@ -1859,17 +1860,19 @@ private fun GoogleSyncCard(
 
     SectionCard(
         modifier = Modifier.padding(horizontal = 16.dp),
+        dark = LocalWpColors.current.isDark,
         padding = 16.dp,
     ) {
+        val wp = LocalWpColors.current
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            SectionLabel("Google sync")
+            SectionLabel("Google sync", dark = wp.isDark)
             Text(
                 text = if (account.signedIn) "Connected" else "Instant sync",
-                color = Wa.Green,
+                color = wp.accent,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -1880,7 +1883,7 @@ private fun GoogleSyncCard(
         if (!account.signedIn) {
             Text(
                 text = "Sign in with Google and add a friend's email once to join synced rooms in one tap.",
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
             )
@@ -1961,12 +1964,11 @@ private fun GoogleSignedInContent(
 
     val effectiveDisplayName = displayName.ifBlank { account.displayName.ifBlank { "Signed in" } }
 
+    val wp = LocalWpColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0D141A))
-            .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp))
+            .iosGlassSurface(RoundedCornerShape(14.dp), dark = wp.isDark)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2026,16 +2028,17 @@ private fun GoogleSignedInContent(
     if (showEditName) {
         AlertDialog(
             onDismissRequest = { showEditName = false },
-            containerColor = Wa.DarkHeader,
-            titleContentColor = Color.White,
-            textContentColor = Wa.DarkText,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
             title = { Text("Edit display name") },
             text = {
                 WaTextField(
                     value = draftName,
                     onValueChange = { draftName = it.take(24) },
                     placeholder = "Your name",
-                    dark = true,
+                    dark = wp.isDark,
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(
@@ -2053,12 +2056,12 @@ private fun GoogleSignedInContent(
                     if (clean.isNotBlank()) onNameChange(clean)
                     showEditName = false
                 }) {
-                    Text("Save", color = Wa.Green, fontWeight = FontWeight.Bold)
+                    Text("Save", color = wp.accent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showEditName = false }) {
-                    Text("Cancel", color = Wa.DarkMuted)
+                    Text("Cancel", color = wp.muted)
                 }
             },
         )
@@ -2066,7 +2069,7 @@ private fun GoogleSignedInContent(
 
     Spacer(Modifier.height(14.dp))
 
-    SectionLabel("Friends")
+    SectionLabel("Friends", dark = wp.isDark)
     Spacer(Modifier.height(8.dp))
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2074,7 +2077,7 @@ private fun GoogleSignedInContent(
             value = friendEmail,
             onValueChange = { friendEmail = it.take(160) },
             placeholder = "friend@gmail.com",
-            dark = true,
+            dark = wp.isDark,
             modifier = Modifier.weight(1f),
             height = 50.dp,
             keyboardOptions = KeyboardOptions(
@@ -2086,7 +2089,7 @@ private fun GoogleSignedInContent(
                 Icon(
                     Icons.Filled.Email,
                     contentDescription = null,
-                    tint = Wa.Green,
+                    tint = wp.accent,
                     modifier = Modifier.size(18.dp),
                 )
             },
@@ -2134,9 +2137,7 @@ private fun GoogleSignedInContent(
         modifier = Modifier
             .fillMaxWidth()
             .hyperClickable(enabled = account.selfRoomCode.isNotBlank(), pressedScale = 0.98f, onClick = onJoinSelfRoom)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0D141A))
-            .border(1.dp, Wa.DarkLine, RoundedCornerShape(16.dp))
+            .iosGlassSurface(RoundedCornerShape(16.dp), dark = wp.isDark)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2144,13 +2145,13 @@ private fun GoogleSignedInContent(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(Wa.Green.copy(alpha = 0.16f)),
+                .background(wp.accentSoft),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Filled.PlayArrow,
                 contentDescription = null,
-                tint = Wa.Green,
+                tint = wp.accent,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -2184,16 +2185,15 @@ private fun FriendPairRow(
     onJoin: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .hyperClickable(pressedScale = 0.98f, onClick = onJoin)
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (isLiveInRoom) Color(0xFF0E251F) else Color(0xFF0D141A))
-            .border(
-                1.dp,
-                if (isLiveInRoom) Wa.Green.copy(alpha = 0.52f) else Wa.DarkLine,
-                RoundedCornerShape(18.dp),
+            .iosGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                dark = wp.isDark,
+                accentBorder = if (isLiveInRoom) wp.accent else null,
             )
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2202,9 +2202,9 @@ private fun FriendPairRow(
             name = friend.friendLabel,
             size = 38.dp,
             colors = if (isLiveInRoom) {
-                listOf(Wa.Green, Wa.GreenDark)
+                listOf(Wa.Accent, Wa.AccentDeep)
             } else {
-                listOf(Color(0xFF2C3E4A), Color(0xFF1C2932))
+                listOf(Color(0xFF334155), Color(0xFF1E293B))
             },
         )
         Spacer(Modifier.width(10.dp))
@@ -2215,7 +2215,7 @@ private fun FriendPairRow(
             ) {
                 Text(
                     text = friend.friendLabel,
-                    color = Wa.DarkText,
+                    color = wp.ink,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -2226,7 +2226,7 @@ private fun FriendPairRow(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Wa.Green.copy(alpha = 0.20f))
+                            .background(Wa.Green.copy(alpha = 0.18f))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2243,7 +2243,7 @@ private fun FriendPairRow(
             }
             Text(
                 text = friend.friendEmail,
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2282,6 +2282,7 @@ private fun BackgroundKeepAliveCard(
     onEnableNotifications: () -> Unit,
     onOpenAutostart: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val allCoreGranted = status.batteryUnrestricted && status.notificationsGranted
 
     if (allCoreGranted) {
@@ -2289,9 +2290,11 @@ private fun BackgroundKeepAliveCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF121B22))
-                .border(1.dp, Wa.Green.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+                .iosGlassSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    dark = wp.isDark,
+                    accentBorder = Wa.Green.copy(alpha = 0.28f),
+                )
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2300,13 +2303,13 @@ private fun BackgroundKeepAliveCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Background Playback Active",
-                    color = Wa.DarkText,
+                    color = wp.ink,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
                     text = "Optimized for screen-off sync and voice calls",
-                    color = Wa.DarkMuted,
+                    color = wp.muted,
                     fontSize = 10.5.sp,
                 )
             }
@@ -2315,14 +2318,14 @@ private fun BackgroundKeepAliveCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.Green.copy(alpha = 0.16f))
-                        .border(1.dp, Wa.Green.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
+                        .background(wp.accentSoft)
+                        .border(1.dp, wp.accent.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
                         .clickable(onClick = onOpenAutostart)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "Autostart",
-                        color = Wa.Green,
+                        color = wp.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -2334,6 +2337,7 @@ private fun BackgroundKeepAliveCard(
 
     SectionCard(
         modifier = Modifier.padding(horizontal = 16.dp),
+        dark = wp.isDark,
         padding = 16.dp,
     ) {
         Row(
@@ -2341,7 +2345,7 @@ private fun BackgroundKeepAliveCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            SectionLabel("Background reliability")
+            SectionLabel("Background reliability", dark = wp.isDark)
             Text(
                 text = "Recommended",
                 color = Wa.Green,
@@ -2352,7 +2356,7 @@ private fun BackgroundKeepAliveCard(
         Spacer(Modifier.height(6.dp))
         Text(
             text = "Allow unrestricted battery and autostart so voice calls, synced playback, and invites stay active in the background.",
-            color = Wa.DarkMuted,
+            color = wp.muted,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
         )
@@ -2400,15 +2404,14 @@ private fun KeepAliveActionRow(
     actionLabel: String,
     onClick: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0D141A))
-            .border(
-                1.dp,
-                if (enabled) Wa.Green.copy(alpha = 0.42f) else Wa.DarkLine,
-                RoundedCornerShape(14.dp),
+            .iosGlassSurface(
+                shape = RoundedCornerShape(14.dp),
+                dark = wp.isDark,
+                accentBorder = if (enabled) Wa.Green.copy(alpha = 0.36f) else null,
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2419,7 +2422,7 @@ private fun KeepAliveActionRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -2427,7 +2430,7 @@ private fun KeepAliveActionRow(
             )
             Text(
                 text = subtitle,
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2437,12 +2440,12 @@ private fun KeepAliveActionRow(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (enabled) Wa.Green.copy(alpha = 0.18f) else Wa.Green)
+                .background(if (enabled) Wa.Green.copy(alpha = 0.16f) else wp.accent)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Text(
                 text = actionLabel,
-                color = if (enabled) Wa.Green else Color(0xFF052016),
+                color = if (enabled) Wa.Green else Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
             )

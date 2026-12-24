@@ -375,7 +375,7 @@ internal fun SlidingSegmentedTabs(
  */
 @Composable
 internal fun ShimmerLoadingRow(
-    accent: Color = Wa.Green,
+    accent: Color = Wa.Accent,
     modifier: Modifier = Modifier,
 ) {
     val transition = rememberInfiniteTransition(label = "shimmer")
@@ -392,9 +392,7 @@ internal fun ShimmerLoadingRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF151F27))
-            .border(1.dp, Wa.DarkLine.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .iosGlassSurface(RoundedCornerShape(16.dp), dark = true)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -1219,7 +1219,8 @@ internal fun QualityPickerDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF10181E),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
@@ -1555,7 +1556,8 @@ private fun SpeedPickerDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF10181E),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
@@ -1952,7 +1954,7 @@ internal fun ReplayOverlay(
                 ) {
                     Text(
                         text = "Replay",
-                        color = Color(0xFF06130F),
+                        color = accentColor.onAccentInk(),
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -2008,9 +2010,7 @@ internal fun ReplayOverlay(
         ) {
             Row(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color(0xFF152028))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .iosGlassSurface(CircleShape, dark = true)
                     .clickable {
                         autoplayCancelled = true
                         onReplay()
@@ -2259,7 +2259,7 @@ private fun RecommendedEndScreenTile(
             ) {
                 Text(
                     text = "NEXT",
-                    color = Color(0xFF06130F),
+                    color = accentColor.onAccentInk(),
                     fontSize = if (isFullscreen) 9.5.sp else 8.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.SansSerif,

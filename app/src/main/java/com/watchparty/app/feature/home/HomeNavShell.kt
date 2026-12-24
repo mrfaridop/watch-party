@@ -83,6 +83,9 @@ import com.watchparty.app.KeepAliveStatus
 import com.watchparty.app.GoogleAccountState
 import com.watchparty.app.GradientButton
 import com.watchparty.app.HyperSquircleShape
+import com.watchparty.app.IosGlass
+import com.watchparty.app.IosGlassBackdrop
+import com.watchparty.app.IosSegmentedBar
 import com.watchparty.app.feature.drive.DriveTriangleLogo
 import com.watchparty.app.LocalWpColors
 import com.watchparty.app.SavedFriendPair
@@ -93,6 +96,7 @@ import com.watchparty.app.TabularNumStyle
 import com.watchparty.app.ThemeMode
 import com.watchparty.app.Wa
 import com.watchparty.app.WaTextField
+import com.watchparty.app.iosGlassSurface
 import com.watchparty.app.core.chat.ChatProtocol
 import com.watchparty.app.core.db.CallDirection
 import com.watchparty.app.core.db.CallLogRecord
@@ -196,82 +200,87 @@ fun WpBottomNavBar(
     modifier: Modifier = Modifier,
 ) {
     val wp = LocalWpColors.current
-    Column(modifier = modifier.fillMaxWidth().background(wp.navBar)) {
-        HorizontalDivider(color = wp.line, thickness = 0.75.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
+                .shadow(if (wp.isDark) 14.dp else 8.dp, RoundedCornerShape(999.dp), clip = false)
+                .iosGlassSurface(RoundedCornerShape(999.dp), dark = wp.isDark, strong = true)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HomeTab.entries.forEach { tab ->
                 val active = tab == selectedTab
                 val tint = if (active) wp.accent else wp.muted
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .hyperClickable(pressedScale = 0.92f) { onSelect(tab) }
-                        .padding(vertical = 2.dp),
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) wp.navIndicator else Color.Transparent)
+                        .hyperClickable(pressedScale = 0.93f) { onSelect(tab) }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(56.dp)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(if (active) wp.navIndicator else Color.Transparent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        when (tab) {
-                            HomeTab.CHATS -> ChatBubbleNavIcon(tint = tint, filled = active, size = 20.dp)
-                            HomeTab.WATCH -> Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                            HomeTab.CALLS -> Icon(Icons.Filled.Call, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-                            HomeTab.SETTINGS -> Icon(Icons.Filled.Settings, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                        }
-                        if (tab == HomeTab.CHATS && totalUnread > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(end = 6.dp, top = 1.dp)
-                                    .size(width = if (totalUnread > 9) 20.dp else 16.dp, height = 16.dp)
-                                    .clip(CircleShape)
-                                    .background(Wa.Green),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (totalUnread > 99) "99" else totalUnread.toString(),
-                                    color = Color(0xFF042217),
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    style = TabularNumStyle,
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier.size(width = 44.dp, height = 22.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when (tab) {
+                                HomeTab.CHATS -> ChatBubbleNavIcon(tint = tint, filled = active, size = 19.dp)
+                                HomeTab.WATCH -> Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+                                HomeTab.CALLS -> Icon(Icons.Filled.Call, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+                                HomeTab.SETTINGS -> Icon(Icons.Filled.Settings, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                            }
+                            if (tab == HomeTab.CHATS && totalUnread > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(end = 3.dp)
+                                        .size(width = if (totalUnread > 9) 19.dp else 15.dp, height = 15.dp)
+                                        .clip(CircleShape)
+                                        .background(wp.accent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (totalUnread > 99) "99" else totalUnread.toString(),
+                                        color = Color.White,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        style = TabularNumStyle,
+                                    )
+                                }
+                            }
+                            if (tab == HomeTab.CALLS && missedCallsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(end = 6.dp, top = 1.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(Wa.Red),
                                 )
                             }
                         }
-                        if (tab == HomeTab.CALLS && missedCallsCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(end = 11.dp, top = 4.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Wa.Red),
-                            )
-                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = when (tab) {
+                                HomeTab.CHATS -> stringResource(R.string.nav_chats)
+                                HomeTab.WATCH -> stringResource(R.string.nav_watch)
+                                HomeTab.CALLS -> stringResource(R.string.nav_calls)
+                                HomeTab.SETTINGS -> stringResource(R.string.nav_settings)
+                            },
+                            color = if (active) wp.accent else wp.muted,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = when (tab) {
-                            HomeTab.CHATS -> stringResource(R.string.nav_chats)
-                            HomeTab.WATCH -> stringResource(R.string.nav_watch)
-                            HomeTab.CALLS -> stringResource(R.string.nav_calls)
-                            HomeTab.SETTINGS -> stringResource(R.string.nav_settings)
-                        },
-                        color = if (active) wp.ink else wp.muted,
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                    )
                 }
             }
         }
@@ -384,70 +393,60 @@ fun HomeChatsTab(
             }
 
             item(key = "filters") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    filters.forEach { label ->
-                        val active = label == selectedFilter
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (active) wp.navIndicator else wp.card)
-                                .border(1.dp, if (active) wp.accent.copy(alpha = 0.55f) else wp.line, RoundedCornerShape(16.dp))
-                                .clickable { selectedFilter = label }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) wp.accent else wp.muted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    if (friends.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosSegmentedBar(
+                        labels = filters,
+                        selectedIndex = filters.indexOf(selectedFilter).coerceAtLeast(0),
+                        onSelect = { selectedFilter = filters[it] },
+                        dark = wp.isDark,
+                        pillStyle = false,
+                        height = 30.dp,
+                        fontSize = 12.sp,
+                    )
+                    if (friends.isNotEmpty() || starredCount > 0) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(wp.accentSoft)
-                                .border(1.dp, wp.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                                .clickable { showCreateGroupDialog = true }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, tint = wp.accent, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = stringResource(R.string.action_create_group),
-                                color = wp.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    if (starredCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(wp.card)
-                                .border(1.dp, wp.amber.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                                .clickable(onClick = onOpenStarred)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Filled.Star, contentDescription = null, tint = wp.amber, modifier = Modifier.size(12.dp))
-                            Text(
-                                text = "Starred ($starredCount)",
-                                color = wp.amber,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                style = TabularNumStyle,
-                            )
+                            if (friends.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .iosGlassSurface(RoundedCornerShape(999.dp), dark = wp.isDark, accentBorder = wp.accent)
+                                        .hyperClickable(pressedScale = 0.95f) { showCreateGroupDialog = true }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, tint = wp.accent, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_create_group),
+                                        color = wp.accent,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            if (starredCount > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .iosGlassSurface(RoundedCornerShape(999.dp), dark = wp.isDark, accentBorder = wp.amber)
+                                        .hyperClickable(pressedScale = 0.95f, onClick = onOpenStarred)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.Star, contentDescription = null, tint = wp.amber, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = "Starred ($starredCount)",
+                                        color = wp.amber,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = TabularNumStyle,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -458,237 +457,263 @@ fun HomeChatsTab(
                     Spacer(Modifier.height(4.dp))
                     SectionLabel(stringResource(R.string.label_groups), dark = wp.isDark, modifier = Modifier.padding(horizontal = 4.dp))
                 }
-                items(filteredGroups, key = { "grp-${it.roomCode}" }) { group ->
-                    val meta = roomMetaMap[group.roomCode]
-                    val delta = nowMs - group.lastActiveMs
-                    val isGroupLive = group.lastActiveMs > 0L && delta in -30_000L until 90_000L
-                    val gInitials = group.title.trim().split(" ").filter { it.isNotBlank() }.take(2)
-                        .joinToString("") { it.first().uppercase() }.ifBlank { "GP" }
-                    val lastPreview = meta?.lastMessagePreview.orEmpty()
-                    val preview = when {
-                        isGroupLive -> "In group room now · Tap to join"
-                        lastPreview.isNotBlank() -> lastPreview
-                        else -> "${group.memberEmails.size} members · Tap to start group room"
-                    }
-                    val unread = meta?.unreadCount ?: 0
-                    Row(
+                item(key = "groups-inset-card") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .hyperClickable(pressedScale = 0.985f) { onJoinGroup(group) }
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (isGroupLive) wp.navIndicator.copy(alpha = 0.65f) else wp.card)
-                            .border(1.dp, if (isGroupLive) wp.accent.copy(alpha = 0.5f) else wp.accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .iosGlassSurface(RoundedCornerShape(22.dp), dark = wp.isDark),
                     ) {
-                        Box {
-                            Box(
+                        filteredGroups.forEachIndexed { idx, group ->
+                            val meta = roomMetaMap[group.roomCode]
+                            val delta = nowMs - group.lastActiveMs
+                            val isGroupLive = group.lastActiveMs > 0L && delta in -30_000L until 90_000L
+                            val gInitials = group.title.trim().split(" ").filter { it.isNotBlank() }.take(2)
+                                .joinToString("") { it.first().uppercase() }.ifBlank { "GP" }
+                            val lastPreview = meta?.lastMessagePreview.orEmpty()
+                            val preview = when {
+                                isGroupLive -> "In group room now · Tap to join"
+                                lastPreview.isNotBlank() -> lastPreview
+                                else -> "${group.memberEmails.size} members · Tap to start group room"
+                            }
+                            val unread = meta?.unreadCount ?: 0
+                            Row(
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(HyperSquircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            if (isGroupLive) listOf(Wa.Green, Wa.GreenDeep)
-                                            else listOf(Color(0xFF3E4EB8), Color(0xFF202A6A)),
-                                        ),
-                                    ),
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxWidth()
+                                    .hyperClickable(pressedScale = 0.99f) { onJoinGroup(group) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(gInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            }
-                            if (isGroupLive) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(13.dp)
-                                        .clip(CircleShape)
-                                        .background(wp.bg)
-                                        .padding(2.dp),
-                                ) {
-                                    StatusDot(online = true, size = 9.dp)
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = group.title,
-                                    color = wp.ink,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = formatRowTime(meta?.lastMessageTs ?: 0L, nowMs),
-                                    color = if (unread > 0) wp.accent else wp.muted,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
-                                    style = TabularNumStyle,
-                                )
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (!isGroupLive && meta?.lastMessageMine == true && lastPreview.isNotBlank()) {
-                                    MessageTickIcon(status = meta.lastMessageStatus, size = 14.dp, defaultTint = wp.muted)
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = preview,
-                                    color = if (isGroupLive) wp.accent else wp.muted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (meta?.pinned == true) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("PIN", color = wp.muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                }
-                                if (unread > 0) {
-                                    Spacer(Modifier.width(6.dp))
+                                Box {
                                     Box(
                                         modifier = Modifier
-                                            .size(width = if (unread > 9) 24.dp else 20.dp, height = 20.dp)
-                                            .clip(CircleShape)
-                                            .background(Wa.Green),
+                                            .size(42.dp)
+                                            .clip(HyperSquircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    if (isGroupLive) listOf(Wa.Accent, Wa.AccentDeep)
+                                                    else listOf(Color(0xFF4F46E5), Color(0xFF312E81)),
+                                                ),
+                                            ),
                                         contentAlignment = Alignment.Center,
                                     ) {
+                                        Text(gInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    }
+                                    if (isGroupLive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(wp.bg)
+                                                .padding(2.dp),
+                                        ) {
+                                            StatusDot(online = true, size = 8.dp)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = if (unread > 99) "99+" else unread.toString(),
-                                            color = Color(0xFF042217),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold,
+                                            text = group.title,
+                                            color = wp.ink,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = formatRowTime(meta?.lastMessageTs ?: 0L, nowMs),
+                                            color = if (unread > 0) wp.accent else wp.muted,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
                                             style = TabularNumStyle,
                                         )
                                     }
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!isGroupLive && meta?.lastMessageMine == true && lastPreview.isNotBlank()) {
+                                            MessageTickIcon(status = meta.lastMessageStatus, size = 14.dp, defaultTint = wp.muted)
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            text = preview,
+                                            color = if (isGroupLive) wp.accent else wp.muted,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (meta?.pinned == true) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("PIN", color = wp.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        if (unread > 0) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = if (unread > 9) 24.dp else 20.dp, height = 20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(wp.accent),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = if (unread > 99) "99+" else unread.toString(),
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    style = TabularNumStyle,
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { managingGroup = group },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Settings, contentDescription = "Group options", tint = wp.hint, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
                                 }
-                                IconButton(
-                                    onClick = { managingGroup = group },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(Icons.Filled.Settings, contentDescription = "Group options", tint = wp.hint, modifier = Modifier.size(15.dp))
-                                }
+                            }
+                            if (idx < filteredGroups.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 68.dp),
+                                    color = wp.line,
+                                    thickness = 0.6.dp,
+                                )
                             }
                         }
                     }
                 }
             }
 
-            items(filteredFriends, key = { it.id }) { friend ->
-                val meta = roomMetaMap[friend.roomCode]
-                val delta = nowMs - friend.friendActiveAtMs
-                val isLive = friend.friendActiveAtMs > 0L && delta in -30_000L until 90_000L
-                val initials = friend.friendLabel.trim().split(" ").filter { it.isNotBlank() }.take(2)
-                    .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
-                val lastPreview = meta?.lastMessagePreview.orEmpty()
-                val preview = when {
-                    isLive -> "In Watch Party room now · Tap to join"
-                    lastPreview.isNotBlank() -> lastPreview
-                    else -> friend.friendEmail
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hyperClickable(pressedScale = 0.985f) { onJoinFriend(friend) }
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (isLive) wp.navIndicator.copy(alpha = 0.65f) else wp.card)
-                        .border(1.dp, if (isLive) wp.accent.copy(alpha = 0.5f) else wp.line, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(HyperSquircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        if (isLive) listOf(Wa.Green, Wa.GreenDeep)
-                                        else listOf(Color(0xFF1D4E5F), Color(0xFF102A36)),
-                                    ),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
-                        if (isLive) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(13.dp)
-                                    .clip(CircleShape)
-                                    .background(wp.bg)
-                                    .padding(2.dp),
-                            ) {
-                                StatusDot(online = true, size = 9.dp)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = friend.friendLabel.ifBlank { "Friend" },
-                                color = wp.ink,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = formatRowTime(meta?.lastMessageTs ?: 0L, nowMs),
-                                color = if ((meta?.unreadCount ?: 0) > 0) wp.accent else wp.muted,
-                                fontSize = 11.sp,
-                                fontWeight = if ((meta?.unreadCount ?: 0) > 0) FontWeight.Bold else FontWeight.Normal,
-                                style = TabularNumStyle,
-                            )
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!isLive && meta?.lastMessageMine == true && meta.lastMessagePreview.isNotBlank()) {
-                                MessageTickIcon(status = meta.lastMessageStatus, size = 14.dp, defaultTint = wp.muted)
-                                Spacer(Modifier.width(4.dp))
-                            }
-                            Text(
-                                text = preview,
-                                color = if (isLive) wp.accent else wp.muted,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (meta?.pinned == true) {
-                                Spacer(Modifier.width(4.dp))
-                                Text("PIN", color = wp.muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            if (filteredFriends.isNotEmpty()) {
+                item(key = "friends-inset-card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .iosGlassSurface(RoundedCornerShape(22.dp), dark = wp.isDark),
+                    ) {
+                        filteredFriends.forEachIndexed { idx, friend ->
+                            val meta = roomMetaMap[friend.roomCode]
+                            val delta = nowMs - friend.friendActiveAtMs
+                            val isLive = friend.friendActiveAtMs > 0L && delta in -30_000L until 90_000L
+                            val initials = friend.friendLabel.trim().split(" ").filter { it.isNotBlank() }.take(2)
+                                .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
+                            val lastPreview = meta?.lastMessagePreview.orEmpty()
+                            val preview = when {
+                                isLive -> "In Watch Party room now · Tap to join"
+                                lastPreview.isNotBlank() -> lastPreview
+                                else -> friend.friendEmail
                             }
                             val unread = meta?.unreadCount ?: 0
-                            if (unread > 0) {
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = if (unread > 9) 24.dp else 20.dp, height = 20.dp)
-                                        .clip(CircleShape)
-                                        .background(Wa.Green),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = if (unread > 99) "99+" else unread.toString(),
-                                        color = Color(0xFF042217),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        style = TabularNumStyle,
-                                    )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .hyperClickable(pressedScale = 0.99f) { onJoinFriend(friend) }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(HyperSquircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    if (isLive) listOf(Wa.Accent, Wa.AccentDeep)
+                                                    else listOf(Color(0xFF2B3A4D), Color(0xFF1A2433)),
+                                                ),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                    }
+                                    if (isLive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(wp.bg)
+                                                .padding(2.dp),
+                                        ) {
+                                            StatusDot(online = true, size = 8.dp)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = friend.friendLabel.ifBlank { "Friend" },
+                                            color = wp.ink,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = formatRowTime(meta?.lastMessageTs ?: 0L, nowMs),
+                                            color = if (unread > 0) wp.accent else wp.muted,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
+                                            style = TabularNumStyle,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!isLive && meta?.lastMessageMine == true && meta.lastMessagePreview.isNotBlank()) {
+                                            MessageTickIcon(status = meta.lastMessageStatus, size = 14.dp, defaultTint = wp.muted)
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            text = preview,
+                                            color = if (isLive) wp.accent else wp.muted,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (meta?.pinned == true) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("PIN", color = wp.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        if (unread > 0) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = if (unread > 9) 24.dp else 20.dp, height = 20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(wp.accent),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = if (unread > 99) "99+" else unread.toString(),
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    style = TabularNumStyle,
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { managingFriend = friend },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Settings, contentDescription = "Room options", tint = wp.hint, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
                                 }
                             }
-                            IconButton(
-                                onClick = { managingFriend = friend },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(Icons.Filled.Settings, contentDescription = "Room options", tint = wp.hint, modifier = Modifier.size(15.dp))
+                            if (idx < filteredFriends.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 70.dp),
+                                    color = wp.line,
+                                    thickness = 0.6.dp,
+                                )
                             }
                         }
                     }
@@ -718,15 +743,13 @@ fun HomeChatsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .hyperClickable(enabled = account.selfRoomCode.isNotBlank(), pressedScale = 0.985f, onClick = onJoinSelfRoom)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(wp.card)
-                        .border(1.dp, wp.line, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                        .iosGlassSurface(RoundedCornerShape(20.dp), dark = wp.isDark)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(42.dp)
                             .clip(HyperSquircleShape)
                             .background(wp.accentSoft),
                         contentAlignment = Alignment.Center,
@@ -746,23 +769,24 @@ fun HomeChatsTab(
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = wp.muted)
                 }
-                Spacer(Modifier.height(82.dp))
+                Spacer(Modifier.height(86.dp))
             }
         }
 
-        // WhatsApp-style floating "+" button to add a friend
+        // Sleek frosted circular "+" button to add a friend
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 16.dp)
-                .size(56.dp)
-                .shadow(10.dp, RoundedCornerShape(18.dp))
+                .padding(end = 18.dp, bottom = 14.dp)
+                .size(52.dp)
+                .shadow(10.dp, CircleShape)
                 .hyperClickable(pressedScale = 0.92f) { showAddDialog = true }
-                .clip(RoundedCornerShape(18.dp))
-                .background(Brush.linearGradient(listOf(Wa.Green, Wa.GreenDark))),
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
+                .border(1.dp, Color(0x44FFFFFF), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Add, contentDescription = "Add friend", tint = Color.White, modifier = Modifier.size(26.dp))
+            Icon(Icons.Filled.Add, contentDescription = "Add friend", tint = Color.White, modifier = Modifier.size(24.dp))
         }
     }
 
@@ -772,7 +796,8 @@ fun HomeChatsTab(
         var creating by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!creating) showCreateGroupDialog = false },
-            containerColor = wp.header,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
             titleContentColor = wp.ink,
             textContentColor = wp.ink,
             title = { Text("Create Group Watch Party") },
@@ -793,9 +818,7 @@ fun HomeChatsTab(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (picked) wp.navIndicator else wp.field)
-                                    .border(1.dp, if (picked) wp.accent else wp.line, RoundedCornerShape(12.dp))
+                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = wp.isDark, accentBorder = if (picked) wp.accent else null)
                                     .clickable {
                                         selectedEmails = if (picked) {
                                             selectedEmails - f.friendEmail
@@ -850,7 +873,8 @@ fun HomeChatsTab(
         var saving by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!saving) showAddDialog = false },
-            containerColor = wp.header,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
             titleContentColor = wp.ink,
             textContentColor = wp.ink,
             title = { Text("Add friend by Gmail") },
@@ -899,7 +923,8 @@ fun HomeChatsTab(
         val muted = meta?.muted == true
         AlertDialog(
             onDismissRequest = { managingFriend = null },
-            containerColor = wp.header,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
             titleContentColor = wp.ink,
             textContentColor = wp.ink,
             title = { Text(target.friendLabel.ifBlank { target.friendEmail }) },
@@ -940,7 +965,8 @@ fun HomeChatsTab(
         val muted = gMeta?.muted == true
         AlertDialog(
             onDismissRequest = { managingGroup = null },
-            containerColor = wp.header,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
             titleContentColor = wp.ink,
             textContentColor = wp.ink,
             title = { Text(targetGroup.title) },
@@ -1036,8 +1062,11 @@ fun HomeWatchTab(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(HyperSquircleShape)
-                        .background(wp.navIndicator),
+                        .iosGlassSurface(
+                            shape = HyperSquircleShape,
+                            dark = wp.isDark,
+                            accentBorder = if (driveConnected) wp.accent.copy(alpha = 0.34f) else null,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     DriveTriangleLogo(size = 24.dp)
@@ -1082,8 +1111,11 @@ fun HomeWatchTab(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .hyperClickable(pressedScale = 0.98f) { onJoinFriend(f) }
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(wp.navIndicator)
+                                .iosGlassSurface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    dark = wp.isDark,
+                                    accentBorder = Wa.Green.copy(alpha = 0.32f),
+                                )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1174,9 +1206,11 @@ fun HomeCallsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .hyperClickable(pressedScale = 0.985f) { onCallBack(log) }
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(wp.card)
-                        .border(1.dp, wp.line, RoundedCornerShape(16.dp))
+                        .iosGlassSurface(
+                            shape = RoundedCornerShape(18.dp),
+                            dark = wp.isDark,
+                            accentBorder = if (log.direction == CallDirection.MISSED) Wa.Red.copy(alpha = 0.32f) else null,
+                        )
                         .padding(horizontal = 12.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1187,12 +1221,13 @@ fun HomeCallsTab(
                             .background(
                                 Brush.linearGradient(
                                     if (log.direction == CallDirection.MISSED) {
-                                        listOf(Color(0xFF8C2438), Color(0xFF4D1420))
+                                        listOf(Color(0xFF9F233A), Color(0xFF561220))
                                     } else {
-                                        listOf(Color(0xFF1D4E5F), Color(0xFF102A36))
+                                        listOf(wp.accent, Wa.AccentDeep)
                                     },
                                 ),
-                            ),
+                            )
+                            .border(0.75.dp, Color(0x30FFFFFF), HyperSquircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1238,50 +1273,68 @@ fun HomeCallsTab(
                 SectionLabel("Quick Call a Friend", dark = wp.isDark)
                 Spacer(Modifier.height(4.dp))
             }
-            items(friends, key = { "qc-${it.id}" }) { f ->
-                val qcInitials = f.friendLabel.trim().split(" ").filter { it.isNotBlank() }.take(2)
-                    .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hyperClickable(pressedScale = 0.985f) { onCallFriend(f) }
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(wp.card)
-                        .border(1.dp, wp.line, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(HyperSquircleShape)
-                            .background(Brush.linearGradient(listOf(Color(0xFF1D4E5F), Color(0xFF102A36)))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(qcInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = f.friendLabel,
-                            color = wp.ink,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (f.friendEmail.isNotBlank()) {
-                            Text(
-                                text = f.friendEmail,
-                                color = wp.muted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            item(key = "quick-call-group") {
+                SectionCard(dark = wp.isDark, padding = 4.dp) {
+                    friends.forEachIndexed { idx, f ->
+                        val qcInitials = f.friendLabel.trim().split(" ").filter { it.isNotBlank() }.take(2)
+                            .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .hyperClickable(pressedScale = 0.985f) { onCallFriend(f) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(HyperSquircleShape)
+                                    .background(Brush.linearGradient(listOf(wp.accent, Wa.AccentDeep)))
+                                    .border(0.75.dp, Color(0x2EFFFFFF), HyperSquircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(qcInitials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = f.friendLabel,
+                                    color = wp.ink,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (f.friendEmail.isNotBlank()) {
+                                    Text(
+                                        text = f.friendEmail,
+                                        color = wp.muted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .iosGlassSurface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        dark = wp.isDark,
+                                        accentBorder = wp.accent.copy(alpha = 0.36f),
+                                    )
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                            ) {
+                                Text("Ring", color = wp.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                        if (idx < friends.lastIndex) {
+                            HorizontalDivider(
+                                color = wp.line.copy(alpha = 0.65f),
+                                modifier = Modifier.padding(start = 60.dp, end = 10.dp),
                             )
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text("Ring", color = wp.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                 }
             }
         }
@@ -1362,7 +1415,8 @@ fun HomeSettingsTab(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(HyperSquircleShape)
-                        .background(Brush.linearGradient(listOf(Wa.Green, Wa.GreenDeep))),
+                        .background(Brush.linearGradient(listOf(wp.accent, Wa.AccentDeep)))
+                        .border(1.dp, Color(0x38FFFFFF), HyperSquircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
@@ -1408,63 +1462,26 @@ fun HomeSettingsTab(
         SectionCard(dark = wp.isDark, padding = 16.dp) {
             SectionLabel("Appearance", dark = wp.isDark)
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(wp.field)
-                    .padding(4.dp),
-            ) {
-                listOf(ThemeMode.SYSTEM, ThemeMode.DARK, ThemeMode.LIGHT).forEach { mode ->
-                    val sel = themeMode == mode
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) wp.navIndicator else Color.Transparent)
-                            .clickable { onSelectThemeMode(mode) }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = ThemeMode.label(mode),
-                            color = if (sel) wp.accent else wp.muted,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
+            val themeModes = remember { listOf(ThemeMode.SYSTEM, ThemeMode.DARK, ThemeMode.LIGHT) }
+            IosSegmentedBar(
+                labels = themeModes.map { ThemeMode.label(it) },
+                selectedIndex = themeModes.indexOf(themeMode).coerceAtLeast(0),
+                onSelect = { onSelectThemeMode(themeModes[it]) },
+                dark = wp.isDark,
+                height = 34.dp,
+            )
             Spacer(Modifier.height(14.dp))
             Text(stringResource(R.string.label_language), color = wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(wp.field)
-                    .padding(4.dp),
-            ) {
-                listOf(LocaleHelper.SYSTEM, LocaleHelper.ENGLISH, LocaleHelper.HINDI).forEach { tag ->
-                    val sel = LocaleHelper.normalize(appLanguage) == tag
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) wp.navIndicator else Color.Transparent)
-                            .clickable { onSelectLanguage(tag) }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = LocaleHelper.label(tag),
-                            color = if (sel) wp.accent else wp.muted,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
+            val langTags = remember { listOf(LocaleHelper.SYSTEM, LocaleHelper.ENGLISH, LocaleHelper.HINDI) }
+            val currentLang = LocaleHelper.normalize(appLanguage)
+            IosSegmentedBar(
+                labels = langTags.map { LocaleHelper.label(it) },
+                selectedIndex = langTags.indexOf(currentLang).coerceAtLeast(0),
+                onSelect = { onSelectLanguage(langTags[it]) },
+                dark = wp.isDark,
+                height = 34.dp,
+            )
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1500,9 +1517,11 @@ fun HomeSettingsTab(
                         val active = appLockTimeoutSec == sec
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) wp.navIndicator else wp.field)
-                                .border(1.dp, if (active) wp.accent.copy(alpha = 0.55f) else wp.line, RoundedCornerShape(10.dp))
+                                .iosGlassSurface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    dark = wp.isDark,
+                                    accentBorder = if (active) wp.accent else null,
+                                )
                                 .clickable { onSelectLockTimeout(sec) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
@@ -1649,7 +1668,8 @@ fun HomeSettingsTab(
     if (showEditName) {
         AlertDialog(
             onDismissRequest = { showEditName = false },
-            containerColor = wp.header,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
             titleContentColor = wp.ink,
             textContentColor = wp.ink,
             title = { Text("Edit display name") },
@@ -1700,11 +1720,11 @@ private fun SettingToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = Wa.Green,
-                checkedBorderColor = Wa.Green,
-                uncheckedThumbColor = if (wp.isDark) Color(0xFFC5D1DC) else Color(0xFF6B7785),
-                uncheckedTrackColor = if (wp.isDark) Color(0xFF1F2B36) else Color(0xFFE4E9EE),
-                uncheckedBorderColor = if (wp.isDark) Color(0xFF5A6D7E) else Color(0xFF9AA6B2),
+                checkedTrackColor = wp.accent,
+                checkedBorderColor = wp.accent,
+                uncheckedThumbColor = if (wp.isDark) Color(0xFFD0D8E4) else Color.White,
+                uncheckedTrackColor = if (wp.isDark) Color(0x24FFFFFF) else Color(0xFFD1D9E4),
+                uncheckedBorderColor = if (wp.isDark) Color(0x36FFFFFF) else Color(0xFFBAC4D0),
                 disabledUncheckedThumbColor = wp.muted.copy(alpha = 0.5f),
                 disabledUncheckedTrackColor = wp.field,
                 disabledUncheckedBorderColor = wp.line,
@@ -1740,7 +1760,8 @@ fun GlobalStarredSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = wp.header,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
         contentColor = wp.ink,
     ) {
         Column(
@@ -1775,9 +1796,7 @@ fun GlobalStarredSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(wp.card)
-                                .border(1.dp, wp.line, RoundedCornerShape(14.dp))
+                                .iosGlassSurface(RoundedCornerShape(16.dp), dark = wp.isDark)
                                 .padding(12.dp),
                         ) {
                             Text(
@@ -1810,11 +1829,10 @@ fun AppLockOverlayScreen(
 ) {
     val wp = LocalWpColors.current
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(wp.bg),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
+        IosGlassBackdrop(dark = wp.isDark)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(horizontal = 32.dp),
@@ -1822,8 +1840,11 @@ fun AppLockOverlayScreen(
             Box(
                 modifier = Modifier
                     .size(72.dp)
-                    .clip(HyperSquircleShape)
-                    .background(wp.accentSoft),
+                    .iosGlassSurface(
+                        shape = HyperSquircleShape,
+                        dark = wp.isDark,
+                        accentBorder = wp.accent.copy(alpha = 0.36f),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.Lock, contentDescription = null, tint = wp.accent, modifier = Modifier.size(34.dp))

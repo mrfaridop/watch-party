@@ -219,7 +219,8 @@ internal fun AudioMixerBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF10181E),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
@@ -364,9 +365,7 @@ internal fun AudioMixerBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xFF152028))
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(22.dp))
+                    .iosGlassSurface(RoundedCornerShape(22.dp), dark = true)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Row(
@@ -429,9 +428,7 @@ internal fun AudioMixerBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF141D24))
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(20.dp)),
+                    .iosGlassSurface(RoundedCornerShape(22.dp), dark = true),
             ) {
                 Row(
                     modifier = Modifier
@@ -519,7 +516,7 @@ internal fun AudioMixerBottomSheet(
                             onCheckedChange = onToggleBluetoothMic,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
-                                checkedTrackColor = Wa.Green,
+                                checkedTrackColor = accent,
                             ),
                         )
                     }
@@ -934,7 +931,8 @@ internal fun AudioMixerBottomSheet(
         ModalBottomSheet(
             onDismissRequest = { showingCrossfade = false },
             sheetState = crossfadeSheetState,
-            containerColor = Color(0xFF0A0C0F),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = IosGlass.DarkSheet,
             contentColor = Wa.DarkText,
             dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
         ) {
@@ -1445,7 +1443,8 @@ internal fun QueueBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF10181E),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
@@ -1525,13 +1524,11 @@ internal fun QueueBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.container.copy(alpha = 0.85f), Color(0xFF152028)),
-                            ),
+                        .iosGlassSurface(
+                            RoundedCornerShape(18.dp),
+                            dark = true,
+                            accentBorder = accent.copy(alpha = 0.45f),
                         )
-                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1750,12 +1747,11 @@ internal fun QueueBottomSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (isDragging) Color(0xFF1D2A34) else Color(0xFF151F27))
-                                    .border(
-                                        width = if (isDragging) 1.3.dp else 1.dp,
-                                        color = if (isDragging) accent.copy(alpha = 0.78f) else Wa.DarkLine.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(16.dp),
+                                    .iosGlassSurface(
+                                        RoundedCornerShape(16.dp),
+                                        dark = true,
+                                        accentBorder = if (isDragging) accent.copy(alpha = 0.78f) else null,
+                                        strong = isDragging,
                                     )
                                     .clickable(enabled = draggingVid == null) {
                                         onPlayFromQueue(vid)
@@ -2072,7 +2068,8 @@ internal fun UnifiedAddSongSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF10181E),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
@@ -2288,9 +2285,7 @@ internal fun UnifiedAddSongSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF151F27))
-                                .border(1.dp, Wa.DarkLine.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                                .iosGlassSurface(RoundedCornerShape(16.dp), dark = true)
                                 .clickable {
                                     onPlaySearchResult(song)
                                     onDismiss()

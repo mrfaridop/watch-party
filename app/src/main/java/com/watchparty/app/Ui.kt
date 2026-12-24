@@ -172,7 +172,7 @@ fun InitialsAvatar(
     name: String,
     size: Dp,
     modifier: Modifier = Modifier,
-    colors: List<Color> = listOf(Wa.Green, Wa.GreenDark),
+    colors: List<Color> = listOf(Wa.Accent, Wa.AccentDeep),
     fontSize: Float = size.value * 0.36f,
 ) {
     val initials = name.trim()
@@ -227,12 +227,12 @@ fun SectionLabel(text: String, dark: Boolean = true, modifier: Modifier = Modifi
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.05.sp,
-        color = if (dark) Wa.Green else Wa.Muted,
+        color = if (dark) Wa.Sky else Wa.AccentLight,
     )
 }
 
 /**
- * Soft-filled rounded input field for dark and light surfaces.
+ * Soft-filled rounded input field for dark and light glass surfaces.
  */
 @Composable
 fun WaTextField(
@@ -254,8 +254,8 @@ fun WaTextField(
     cornerRadius: Dp = 16.dp,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val background = if (dark) Color(0xFF0D141A) else Wa.LightField
-    val line = if (dark) Wa.DarkLine else Wa.LightLine
+    val background = if (dark) Color(0x14FFFFFF) else Color(0xCCFFFFFF)
+    val line = if (dark) Color(0x22FFFFFF) else Wa.LightLine
     val ink = if (dark) Wa.DarkText else Wa.Ink
     val hint = if (dark) Wa.DarkMuted else Wa.Hint
     val isMultiline = !singleLine || minHeight != null
@@ -304,7 +304,7 @@ fun WaTextField(
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
                 visualTransformation = visualTransformation,
-                cursorBrush = SolidColor(Wa.Green),
+                cursorBrush = SolidColor(if (dark) Wa.Accent else Wa.AccentLight),
             )
         }
         if (trailing != null) {
@@ -322,13 +322,13 @@ fun GradientButton(
     modifier: Modifier = Modifier,
     height: Dp = 52.dp,
     leadingIcon: ImageVector? = null,
-    colors: List<Color> = listOf(Wa.Green, Wa.GreenDark),
+    colors: List<Color> = listOf(Wa.Accent, Wa.AccentDeep),
 ) {
     val shape = RoundedCornerShape(16.dp)
     val brush = if (enabled) {
         Brush.linearGradient(colors)
     } else {
-        Brush.linearGradient(listOf(Color(0xFF1F2B35), Color(0xFF18222B)))
+        Brush.linearGradient(listOf(Color(0xFF1D222B), Color(0xFF161A22)))
     }
     val contentTint = if (enabled) Color.White else Wa.DarkMuted
     Box(
@@ -340,8 +340,8 @@ fun GradientButton(
                 elevation = if (enabled) 4.dp else 0.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = Wa.Green.copy(alpha = 0.22f),
-                spotColor = Wa.Green.copy(alpha = 0.26f),
+                ambientColor = Wa.Accent.copy(alpha = 0.22f),
+                spotColor = Wa.Accent.copy(alpha = 0.28f),
             )
             .clip(shape)
             .background(brush)
@@ -366,7 +366,7 @@ fun GradientButton(
 }
 
 /**
- * Elevated container card (22dp radius, hairline border).
+ * Frosted Quiet iOS Glass card (22dp radius, specular hairline border).
  */
 @Composable
 fun SectionCard(
@@ -379,16 +379,20 @@ fun SectionCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = if (dark) 0.dp else 2.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color(0x0D000000),
-                spotColor = Color(0x14000000),
+            .then(
+                if (dark) {
+                    Modifier
+                } else {
+                    Modifier.shadow(
+                        elevation = 4.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color(0x140F172A),
+                        spotColor = Color(0x1A0F172A),
+                    )
+                },
             )
-            .clip(shape)
-            .background(if (dark) Color(0xFF121B22) else Wa.LightCard)
-            .border(1.dp, if (dark) Wa.DarkLine.copy(alpha = 0.85f) else Wa.LightLine.copy(alpha = 0.7f), shape)
+            .iosGlassSurface(shape = shape, dark = dark)
             .padding(padding),
         content = content,
     )
@@ -398,13 +402,7 @@ fun SectionCard(
 fun FeaturePill(text: String, icon: ImageVector?, dark: Boolean = true) {
     Row(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(if (dark) Color(0x1AFFFFFF) else Wa.Mint)
-            .border(
-                1.dp,
-                if (dark) Color(0x24FFFFFF) else Color(0xFFB8E4CF),
-                CircleShape,
-            )
+            .iosGlassSurface(CircleShape, dark = dark)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -413,13 +411,13 @@ fun FeaturePill(text: String, icon: ImageVector?, dark: Boolean = true) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (dark) Wa.Green else Wa.GreenDark,
+                tint = if (dark) Wa.Sky else Wa.AccentLight,
                 modifier = Modifier.size(13.dp),
             )
         }
         Text(
             text = text,
-            color = if (dark) Color(0xFFD8F3EA) else Wa.GreenDark,
+            color = if (dark) Color(0xFFD8E9FF) else Wa.AccentDeep,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
         )

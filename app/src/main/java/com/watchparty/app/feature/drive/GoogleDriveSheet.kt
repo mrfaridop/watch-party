@@ -74,8 +74,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.watchparty.app.IosGlass
 import com.watchparty.app.Wa
 import com.watchparty.app.WaTextField
+import com.watchparty.app.iosGlassSurface
 import com.watchparty.app.core.drive.DriveFileItem
 import com.watchparty.app.core.drive.DriveFilter
 import com.watchparty.app.core.drive.DriveUiState
@@ -98,7 +100,7 @@ fun GoogleDriveSheet(
     state: DriveUiState,
     firebaseSignedIn: Boolean,
     inRoom: Boolean,
-    accentColor: Color = Wa.Green,
+    accentColor: Color = Wa.Accent,
     onConnectDrive: () -> Unit,
     onDisconnectDrive: () -> Unit,
     onRefresh: () -> Unit,
@@ -132,7 +134,8 @@ fun GoogleDriveSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0F171E),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = IosGlass.DarkSheet,
         contentColor = Wa.DarkText,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
     ) {
@@ -544,7 +547,8 @@ fun GoogleDriveSheet(
         DriveConfirmDialogState.CreateFolderInput -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Create Google Drive folder") },
@@ -591,7 +595,8 @@ fun GoogleDriveSheet(
         DriveConfirmDialogState.BackupRoomConfirm -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Back up room to Google Drive?") },
@@ -629,7 +634,8 @@ fun GoogleDriveSheet(
         DriveConfirmDialogState.DisconnectConfirm -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Disconnect Google Drive?") },
@@ -658,7 +664,8 @@ fun GoogleDriveSheet(
         is DriveConfirmDialogState.RenameInput -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Rename Drive item") },
@@ -705,7 +712,8 @@ fun GoogleDriveSheet(
         is DriveConfirmDialogState.SharePublicConfirm -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Enable public link viewing?") },
@@ -740,7 +748,8 @@ fun GoogleDriveSheet(
         is DriveConfirmDialogState.ShareToChatChoice -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Share \"${dlg.file.name}\" to Room Chat?") },
@@ -795,7 +804,8 @@ fun GoogleDriveSheet(
         is DriveConfirmDialogState.TrashConfirm -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Move to Trash?") },
@@ -828,7 +838,8 @@ fun GoogleDriveSheet(
         is DriveConfirmDialogState.DeletePermanentConfirm -> {
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
-                containerColor = Wa.DarkHeader,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = IosGlass.DarkSheet,
                 titleContentColor = Color.White,
                 textContentColor = Wa.DarkText,
                 title = { Text("Delete permanently?") },
@@ -1011,9 +1022,7 @@ private fun DriveFileRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF151F27))
-            .border(1.dp, Wa.DarkLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+            .iosGlassSurface(RoundedCornerShape(16.dp), dark = true)
             .clickable(enabled = !busy, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1128,7 +1137,7 @@ private fun DriveFileRow(
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                containerColor = Wa.DarkHeader,
+                containerColor = IosGlass.DarkSheet,
             ) {
                 if (file.isPlayableMedia) {
                     DropdownMenuItem(

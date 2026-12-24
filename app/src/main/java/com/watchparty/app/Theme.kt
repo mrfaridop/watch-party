@@ -16,34 +16,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * DuoCall-style palette: WhatsApp light home / chat, dark call-style room.
- * Keeping the same green accents and surface colours makes both apps feel
- * like one family without reusing DuoCall's HTML shell.
+ * Unified Style 2 ("Quiet iOS Glass") palette:
+ * Deep charcoal-obsidian & cool frosted light surfaces paired with calm iOS Blue accents.
  */
 object Wa {
-    val Green = Color(0xFF00A884)
-    val GreenDark = Color(0xFF008069)
-    val GreenDeep = Color(0xFF075E54)
-    val Mint = Color(0xFFE3F7F0)
-    val LightBg = Color(0xFFF6F7F9)
-    val LightCard = Color(0xFFFFFFFF)
-    val LightField = Color(0xFFF1F3F6)
-    val LightLine = Color(0xFFE6EBF0)
-    val Ink = Color(0xFF101820)
-    val Muted = Color(0xFF647480)
-    val Hint = Color(0xFF8C9AA6)
-    val OutLight = Color(0xFFD9FDD3)
-    val DarkBg = Color(0xFF090E13)
-    val DarkHeader = Color(0xFF10171E)
-    val DarkCard = Color(0xFF1A232C)
-    val DarkLine = Color(0xFF263340)
-    val DarkText = Color(0xFFEDF1F5)
-    val DarkMuted = Color(0xFF8A99A8)
-    val OutDark = Color(0xFF005C4B)
-    val InDark = Color(0xFF1A232C)
-    val Sky = Color(0xFF53BDEB)
-    val Amber = Color(0xFFF5A623)
-    val Red = Color(0xFFE53950)
+    val Accent = Color(0xFF0A84FF)
+    val AccentDeep = Color(0xFF005FC4)
+    val AccentLight = Color(0xFF007AFF)
+    val Green = Color(0xFF30D158)
+    val GreenDark = Color(0xFF248A3D)
+    val GreenDeep = Color(0xFF1A5E2B)
+    val Mint = Color(0xFFE2EEFF)
+    val LightBg = Color(0xFFEEF2F7)
+    val LightCard = Color(0xD9FFFFFF)
+    val LightField = Color(0xFFE3E9F1)
+    val LightLine = Color(0x1C0F172A)
+    val Ink = Color(0xFF0F172A)
+    val Muted = Color(0xFF5B6574)
+    val Hint = Color(0xFF8590A0)
+    val OutLight = Color(0xFFDCEBFF)
+    val DarkBg = Color(0xFF0D1015)
+    val DarkHeader = Color(0xF0141820)
+    val DarkCard = Color(0xFF161B23)
+    val DarkLine = Color(0x1EFFFFFF)
+    val DarkText = Color(0xFFF5F7FA)
+    val DarkMuted = Color(0xFF8F98A6)
+    val OutDark = Color(0xFF0A84FF)
+    val InDark = Color(0xFF1A2029)
+    val Sky = Color(0xFF64B5FF)
+    val Amber = Color(0xFFFF9F0A)
+    val Red = Color(0xFFFF453A)
 }
 
 val Jakarta = FontFamily(
@@ -105,37 +107,37 @@ private val AppTypography = Typography(
 )
 
 private val LightColors = lightColorScheme(
-    primary = Wa.Green,
+    primary = Wa.AccentLight,
     onPrimary = Color.White,
     primaryContainer = Wa.Mint,
-    onPrimaryContainer = Wa.GreenDark,
-    secondary = Wa.GreenDark,
+    onPrimaryContainer = Wa.AccentDeep,
+    secondary = Wa.Accent,
     onSecondary = Color.White,
     background = Wa.LightBg,
     onBackground = Wa.Ink,
-    surface = Wa.LightCard,
+    surface = Color.White,
     onSurface = Wa.Ink,
-    surfaceVariant = Wa.LightLine,
+    surfaceVariant = Wa.LightField,
     onSurfaceVariant = Wa.Muted,
-    outline = Color(0xFFD8DEE3),
+    outline = Color(0xFFD0D8E3),
     error = Wa.Red,
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Wa.Green,
-    onPrimary = Color(0xFF052E16),
-    primaryContainer = Color(0xFF10371F),
-    onPrimaryContainer = Color(0xFFB8F5CC),
+    primary = Wa.Accent,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF142A45),
+    onPrimaryContainer = Color(0xFFD6E9FF),
     secondary = Wa.Sky,
-    onSecondary = Color(0xFF03212E),
+    onSecondary = Color(0xFF061626),
     background = Wa.DarkBg,
     onBackground = Wa.DarkText,
-    surface = Wa.DarkHeader,
+    surface = Color(0xFF141820),
     onSurface = Wa.DarkText,
     surfaceVariant = Wa.DarkCard,
     onSurfaceVariant = Wa.DarkMuted,
-    outline = Wa.DarkLine,
-    error = Color(0xFFF15C6D),
+    outline = Color(0xFF28303D),
+    error = Wa.Red,
 )
 
 @Immutable
@@ -166,44 +168,44 @@ private val DarkWpColors = WpColors(
     isDark = true,
     bg = Wa.DarkBg,
     header = Wa.DarkHeader,
-    card = Color(0xFF0F171F),
+    card = Color(0x14FFFFFF),
     cardElevated = Wa.DarkCard,
-    field = Color(0xFF141E26),
+    field = Color(0x14FFFFFF),
     line = Wa.DarkLine,
     ink = Wa.DarkText,
     muted = Wa.DarkMuted,
-    hint = Color(0xFF6B7C8A),
+    hint = Color(0xFF667080),
     outBubble = Wa.OutDark,
     inBubble = Wa.InDark,
-    outMeta = Color(0xFF8CD9BF),
-    navBar = Color(0xFF0C1319),
-    navIndicator = Color(0xFF103729),
-    accent = Wa.Green,
-    accentSoft = Color(0x2800A884),
+    outMeta = Color(0xFFD6E9FF),
+    navBar = Color(0xCC161A22),
+    navIndicator = Color(0x280A84FF),
+    accent = Wa.Accent,
+    accentSoft = Color(0x240A84FF),
     sky = Wa.Sky,
-    danger = Color(0xFFFF7A8A),
+    danger = Wa.Red,
     amber = Wa.Amber,
 )
 
 private val LightWpColors = WpColors(
     isDark = false,
     bg = Wa.LightBg,
-    header = Wa.LightCard,
+    header = Color(0xFAFFFFFF),
     card = Wa.LightCard,
-    cardElevated = Color(0xFFFAFBFC),
+    cardElevated = Color(0xFFFFFFFF),
     field = Wa.LightField,
     line = Wa.LightLine,
     ink = Wa.Ink,
     muted = Wa.Muted,
     hint = Wa.Hint,
     outBubble = Wa.OutLight,
-    inBubble = Wa.LightCard,
-    outMeta = Color(0xFF4F7A5E),
-    navBar = Color(0xFFFFFFFF),
-    navIndicator = Color(0xFFD8FDD2),
-    accent = Wa.GreenDark,
-    accentSoft = Wa.Mint,
-    sky = Color(0xFF0284C7),
+    inBubble = Color.White,
+    outMeta = Color(0xFF2E5C94),
+    navBar = Color(0xE6F8FAFD),
+    navIndicator = Color(0x22007AFF),
+    accent = Wa.AccentLight,
+    accentSoft = Color(0x1F007AFF),
+    sky = Wa.Accent,
     danger = Wa.Red,
     amber = Color(0xFFD97706),
 )

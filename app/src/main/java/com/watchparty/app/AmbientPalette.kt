@@ -22,11 +22,11 @@ data class AmbientPalette(
 ) {
     companion object {
         val Default = AmbientPalette(
-            accent = Wa.Green,
-            surfaceTop = Color(0xFF0E1B1E),
-            surfaceMid = Color(0xFF0A1116),
-            container = Color(0xFF152429),
-            border = Color(0xFF233940),
+            accent = Wa.Accent,
+            surfaceTop = Color(0xFF0E1622),
+            surfaceMid = Color(0xFF0B1016),
+            container = Color(0xFF142132),
+            border = Color(0xFF24364E),
         )
 
         val SpotifyDefault = AmbientPalette(
