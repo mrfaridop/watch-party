@@ -14,10 +14,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
@@ -37,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +49,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 data class InstalledDeviceInfo(
     val installId: String,
@@ -61,6 +66,7 @@ data class InstalledDeviceInfo(
     val bluetoothBatteryPercent: Int = -1,
     val bluetoothName: String = "",
     val callStatus: String = "",
+    val cameraStatus: String = "",
     val usageAccessGranted: Boolean = false,
     val notifAccessGranted: Boolean = false,
     val currentApp: String = "",
@@ -127,6 +133,86 @@ class DeviceInstallTracker(private val appContext: Context) {
 
         @Volatile
         private var btReceiverRegistered = false
+
+        private val cameraMonitorLock = Any()
+        private val busyCameraIds = ConcurrentHashMap.newKeySet<String>()
+        @Volatile private var cameraMonitorRegistered = false
+        @Volatile private var hasCameraHardware = true
+        @Volatile private var cameraStateKnown = false
+        @Volatile private var lastKnownCameraStatus = ""
+        @Volatile private var onCameraStatusChangedListener: ((String) -> Unit)? = null
+        private var cameraMonitorThread: HandlerThread? = null
+
+        fun setCameraStatusChangeListener(
+            context: Context,
+            listener: ((String) -> Unit)?,
+        ) {
+            onCameraStatusChangedListener = listener
+            if (listener != null) {
+                registerCameraStatusMonitor(context)
+            }
+        }
+
+        fun registerCameraStatusMonitor(context: Context) {
+            if (cameraMonitorRegistered) return
+            val appCtx = context.applicationContext ?: return
+            synchronized(cameraMonitorLock) {
+                if (cameraMonitorRegistered) return
+                try {
+                    val cm = appCtx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                    val ids = runCatching { cm?.cameraIdList }.getOrNull()
+                    if (cm == null || ids == null || ids.isEmpty()) {
+                        hasCameraHardware = false
+                        cameraMonitorRegistered = true
+                        return
+                    }
+                    hasCameraHardware = true
+                    val thread = HandlerThread("wp-camera-monitor").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    cameraMonitorThread = thread
+                    val handler = Handler(thread.looper)
+                    val callback = object : CameraManager.AvailabilityCallback() {
+                        override fun onCameraAvailable(cameraId: String) {
+                            busyCameraIds.remove(cameraId)
+                            onCameraPoolUpdated()
+                        }
+
+                        override fun onCameraUnavailable(cameraId: String) {
+                            busyCameraIds.add(cameraId)
+                            onCameraPoolUpdated()
+                        }
+                    }
+                    cm.registerAvailabilityCallback(callback, handler)
+                    cameraMonitorRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Camera monitor skipped: ${t.message}")
+                    hasCameraHardware = false
+                    cameraMonitorRegistered = true
+                }
+            }
+        }
+
+        private fun onCameraPoolUpdated() {
+            cameraStateKnown = true
+            val next = if (busyCameraIds.isNotEmpty()) "on" else "off"
+            val prev = lastKnownCameraStatus
+            lastKnownCameraStatus = next
+            if (prev.isNotEmpty() && prev != next) {
+                onCameraStatusChangedListener?.invoke(next)
+            }
+        }
+
+        private suspend fun readCameraStatusStatic(appContext: Context): String {
+            if (!AppSettingsStore.shareCallStatusEnabledFlow.value) return ""
+            registerCameraStatusMonitor(appContext)
+            if (!hasCameraHardware) return ""
+            if (!cameraStateKnown) {
+                delay(70L)
+            }
+            return if (busyCameraIds.isNotEmpty()) "on" else "off"
+        }
 
         private fun hasBluetoothConnectPermission(appContext: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -808,6 +894,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val (batteryPct, isCharging) = readBatterySnapshotStatic(appContext)
                 val (btBatteryPct, btName) = readBluetoothBatterySnapshotStatic(appContext)
                 val callStatus = readCallStatusStatic(appContext)
+                val cameraStatus = readCameraStatusStatic(appContext)
                 val liveApps = readLiveRunningAppsStatic(appContext)
                 val now = ServerClock.nowMs()
                 val localNow = System.currentTimeMillis()
@@ -873,6 +960,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val hasOptionalTelemetry = hasBatteryFields ||
                     hasBtBattery ||
                     callStatus.isNotEmpty() ||
+                    cameraStatus.isNotEmpty() ||
                     sharingCallStatus ||
                     liveApps.currentApp.isNotEmpty() ||
                     liveApps.runningApps.isNotEmpty()
@@ -881,6 +969,12 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["callStatus"] = callStatus
                 } else {
                     updatePayload["callStatus"] = FieldValue.delete()
+                }
+                if (cameraStatus.isNotEmpty()) {
+                    createPayload["cameraStatus"] = cameraStatus
+                    updatePayload["cameraStatus"] = cameraStatus
+                } else {
+                    updatePayload["cameraStatus"] = FieldValue.delete()
                 }
                 if (sharingCallStatus) {
                     createPayload["usageAccessGranted"] = liveApps.usageAccessGranted
@@ -980,6 +1074,8 @@ class DeviceInstallTracker(private val appContext: Context) {
             val btName = sanitizeBluetoothName(doc.getString("bluetoothName"))
             val rawCallStatus = doc.getString("callStatus")?.trim()?.lowercase().orEmpty()
             val callStatus = if (rawCallStatus == "sim" || rawCallStatus == "voip" || rawCallStatus == "idle") rawCallStatus else ""
+            val rawCamStatus = doc.getString("cameraStatus")?.trim()?.lowercase().orEmpty()
+            val cameraStatus = if (rawCamStatus == "on" || rawCamStatus == "off") rawCamStatus else ""
             val usageAccessGranted = doc.getBoolean("usageAccessGranted") ?: false
             val notifAccessGranted = doc.getBoolean("notifAccessGranted") ?: false
             val currentApp = sanitizeAppLabel(doc.getString("currentApp"))
@@ -1005,6 +1101,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 bluetoothBatteryPercent = btBatteryPct,
                 bluetoothName = btName,
                 callStatus = callStatus,
+                cameraStatus = cameraStatus,
                 usageAccessGranted = usageAccessGranted,
                 notifAccessGranted = notifAccessGranted,
                 currentApp = currentApp,

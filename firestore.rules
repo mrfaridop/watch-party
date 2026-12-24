@@ -397,7 +397,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'installId', 'uid', 'email', 'displayName', 'deviceModel',
           'androidVersion', 'appVersionName', 'appVersionCode',
-          'batteryPercent', 'isCharging', 'bluetoothBatteryPercent', 'bluetoothName', 'callStatus',
+          'batteryPercent', 'isCharging', 'bluetoothBatteryPercent', 'bluetoothName', 'callStatus', 'cameraStatus',
           'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
           'appsUpdatedAtMs', 'refreshAppsAtMs',
           'lastSeenMs', 'firstSeenAt', 'updatedAt'
@@ -431,6 +431,7 @@ service cloud.firestore {
         && (!('bluetoothBatteryPercent' in data) || (data.bluetoothBatteryPercent is int && data.bluetoothBatteryPercent >= 0 && data.bluetoothBatteryPercent <= 100))
         && (!('bluetoothName' in data) || (data.bluetoothName is string && data.bluetoothName.size() >= 1 && data.bluetoothName.size() <= 40))
         && (!('callStatus' in data) || (data.callStatus is string && data.callStatus in ['idle', 'sim', 'voip']))
+        && (!('cameraStatus' in data) || (data.cameraStatus is string && data.cameraStatus in ['on', 'off']))
         && (!('usageAccessGranted' in data) || (data.usageAccessGranted is bool))
         && (!('notifAccessGranted' in data) || (data.notifAccessGranted is bool))
         && (!('currentApp' in data) || (data.currentApp is string && data.currentApp.size() >= 1 && data.currentApp.size() <= 40))
@@ -1045,7 +1046,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'deviceModel', 'androidVersion',
               'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging',
-              'bluetoothBatteryPercent', 'bluetoothName', 'callStatus',
+              'bluetoothBatteryPercent', 'bluetoothName', 'callStatus', 'cameraStatus',
               'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
               'appsUpdatedAtMs', 'lastSeenMs', 'updatedAt'
             ])

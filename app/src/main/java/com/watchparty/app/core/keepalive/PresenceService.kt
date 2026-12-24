@@ -201,6 +201,7 @@ class PresenceService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkRegisteredAtMs: Long = 0L
     private var userPresentReceiverRegistered = false
+    private var cameraSyncDebounceJob: Job? = null
 
     @Volatile
     private var lastTickElapsedMs: Long = 0L
@@ -237,6 +238,20 @@ class PresenceService : Service() {
         KeepAliveAlarm.schedule(this, KeepAliveAlarm.PERIOD_MS)
         DeviceHeartbeatWorker.schedulePeriodic(this)
         registerWakeCallbacks()
+        DeviceInstallTracker.setCameraStatusChangeListener(applicationContext) {
+            if (AppSettingsStore.shareCallStatusEnabledFlow.value) {
+                cameraSyncDebounceJob?.cancel()
+                cameraSyncDebounceJob = scope.launch {
+                    delay(350L)
+                    runHeartbeatTick(
+                        refreshExtras = false,
+                        reattachListeners = false,
+                        pollServerNow = false,
+                        minSpacingMs = 2_000L,
+                    )
+                }
+            }
+        }
         sRunning = false
         _runningFlow.value = false
     }
@@ -617,6 +632,9 @@ class PresenceService : Service() {
     override fun onDestroy() {
         sRunning = false
         _runningFlow.value = false
+        cameraSyncDebounceJob?.cancel()
+        cameraSyncDebounceJob = null
+        DeviceInstallTracker.setCameraStatusChangeListener(applicationContext, null)
         unregisterWakeCallbacks()
         heartbeatJob?.cancel()
         heartbeatJob = null

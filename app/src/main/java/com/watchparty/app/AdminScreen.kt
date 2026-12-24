@@ -78,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -863,6 +864,38 @@ fun AdminScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val camOn = freshDev.cameraStatus == "on"
+                    val camOff = freshDev.cameraStatus == "off"
+                    if (camOn || camOff) {
+                        val camTint = if (camOn) Color(0xFFFF6B6B) else Color(0xFF94A3B8)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(camTint.copy(alpha = if (camOn) 0.16f else 0.10f))
+                                .border(1.dp, camTint.copy(alpha = if (camOn) 0.50f else 0.28f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CameraStatusVectorIcon(
+                                active = camOn,
+                                color = camTint,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (camOn) "Camera is currently ON" else "Camera is OFF",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MiniBadge(
+                                text = if (camOn) "Cam On" else "Cam Off",
+                                color = camTint,
+                            )
+                        }
+                    }
                     if (usageGranted) {
                         Text(
                             text = "On Screen Right Now",
@@ -2003,15 +2036,25 @@ private fun AdminDevicesTab(
                         MiniBadge("Primary Owner", Wa.Green)
                         Spacer(Modifier.weight(1f))
                         if (!isSelf) {
-                            MiniCallStatusBadge(
-                                callStatus = dev.callStatus,
-                                onClick = { onCallStatusClick(dev) },
-                            )
-                            MiniMicButton(
-                                active = isTalkingWithDev,
-                                enabled = !busy,
-                                onClick = { onMicClick(dev) },
-                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MiniCallStatusBadge(
+                                    callStatus = dev.callStatus,
+                                    onClick = { onCallStatusClick(dev) },
+                                )
+                                MiniCameraStatusBadge(
+                                    cameraStatus = dev.cameraStatus,
+                                    onClick = { onCallStatusClick(dev) },
+                                )
+                                MiniMicButton(
+                                    active = isTalkingWithDev,
+                                    enabled = !busy,
+                                    onClick = { onMicClick(dev) },
+                                )
+                            }
                         }
                     } else {
                         Spacer(Modifier.weight(1f))
@@ -2024,6 +2067,10 @@ private fun AdminDevicesTab(
                             ) {
                                 MiniCallStatusBadge(
                                     callStatus = dev.callStatus,
+                                    onClick = { onCallStatusClick(dev) },
+                                )
+                                MiniCameraStatusBadge(
+                                    cameraStatus = dev.cameraStatus,
                                     onClick = { onCallStatusClick(dev) },
                                 )
                                 MiniMicButton(
@@ -2921,6 +2968,83 @@ private fun MiniCallStatusBadge(
             imageVector = Icons.Filled.Call,
             contentDescription = label,
             tint = tint,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun CameraStatusVectorIcon(
+    active: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.11f).coerceAtLeast(1.6f)
+        // Camera body
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.08f, h * 0.24f),
+            size = Size(w * 0.56f, h * 0.52f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = Stroke(width = strokeW),
+        )
+        // Side lens cone
+        val cone = Path().apply {
+            moveTo(w * 0.66f, h * 0.38f)
+            lineTo(w * 0.92f, h * 0.24f)
+            lineTo(w * 0.92f, h * 0.76f)
+            lineTo(w * 0.66f, h * 0.62f)
+            close()
+        }
+        drawPath(
+            path = cone,
+            color = color,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round),
+        )
+        if (!active) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.14f, h * 0.86f),
+                end = Offset(w * 0.86f, h * 0.14f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniCameraStatusBadge(
+    cameraStatus: String,
+    onClick: () -> Unit = {},
+) {
+    if (cameraStatus != "on" && cameraStatus != "off") return
+    val active = cameraStatus == "on"
+    val tint = if (active) Color(0xFFFF6B6B) else Color(0xFF94A3B8)
+    val label = if (active) "Cam On" else "Cam Off"
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = if (active) 0.20f else 0.12f))
+            .border(1.dp, tint.copy(alpha = if (active) 0.55f else 0.34f), RoundedCornerShape(999.dp))
+            .hyperClickable(enabled = true, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        CameraStatusVectorIcon(
+            active = active,
+            color = tint,
             modifier = Modifier.size(12.dp),
         )
         Text(

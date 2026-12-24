@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 138
-        versionName = "1.1.22"
+        versionCode = 139
+        versionName = "1.1.23"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.22 (Build 138): Fixed Firestore rules mismatch on queue writes (fixing Next song repeat and Clear Queue bounce-back), added duplicate guard in playNextFromQueue, cancelled background playlist fetches on Clear Queue, cleaned pending Cue/Glide state on queue clear, and hardened cross-thread voice state visibility.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.23 (Build 139): Added live Camera On/Off status badge ('Cam On' / 'Cam Off') next to Call status in Admin Dashboard Devices tab with instant PresenceService updates and hardened Firestore rules validation.")
     }
 
     val unifiedKeystoreB64 = (
