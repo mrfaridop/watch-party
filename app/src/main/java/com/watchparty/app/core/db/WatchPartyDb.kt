@@ -518,7 +518,7 @@ class WatchPartyDb private constructor(context: Context) :
 
     private fun refreshRoomMetaFromLatestMessage(db: SQLiteDatabase, roomCode: String) {
         db.rawQuery(
-            "SELECT text, ts, is_mine, status FROM messages WHERE room_code=? ORDER BY ts DESC LIMIT 1",
+            "SELECT text, ts, mine, status FROM messages WHERE room_code=? ORDER BY ts DESC LIMIT 1",
             arrayOf(roomCode),
         ).use { c ->
             val cv = ContentValues()

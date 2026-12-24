@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 132
-        versionName = "1.1.16"
+        versionCode = 133
+        versionName = "1.1.17"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.16 (Build 132): Comprehensive stability, sync, audio, voice, security & UI bugfix release (68 verified fixes) — fixes background PresenceService/DeviceHeartbeatWorker self-cancellation loop, serverClockOffsetMs drift poisoning, reaction ON/OFF snapshot replay flips, Manual Mix Deck/crossfade races & Echo-Cut slow-mo lock, standby STATE_ENDED, fallback 403 audioOptions, chat midnight duplicate-key crash & swipe-to-reply stale data, non-finite seek Slider, Android 14+ incoming invite CallStyle drop, POST_NOTIFICATIONS gating, FCM dedup/collision IDs, AdminLiveTalk active-call teardown & mic sync, VoiceNoteEngine/CloudSync leaks, OutboxSyncWorker voice-note data loss, App Lock ERROR_HW_UNAVAILABLE fail-open bypass, single-member bricked rooms, WatchPartyDb stale room_meta, Google Drive OAuth scope cleanup, and all Home v1.1.15 polish items (live sorting, Search Back/IME FAB/gap/reset, Mini-Player timer/unread, Light contrast & Hindi labels).")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.17 (Build 133): Fixed the startup/message-update crash caused by an invalid SQLite column name (is_mine -> mine) in WatchPartyDb room_meta refresh, which triggered SQLiteException: no such column: is_mine.")
     }
 
     val unifiedKeystoreB64 = (
