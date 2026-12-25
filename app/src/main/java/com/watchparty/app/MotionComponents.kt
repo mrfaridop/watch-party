@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,16 +52,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -71,19 +77,26 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -91,9 +104,14 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private val EQ_RESTING_HEIGHTS = floatArrayOf(0.32f, 0.52f, 0.36f, 0.44f)
+private val EQ_FREQ_MULTS = floatArrayOf(1.0f, 1.35f, 0.85f, 1.15f)
+private val EQ_PHASE_OFFSETS = floatArrayOf(0.0f, 1.65f, 3.35f, 4.9f)
+private val AURORA_BG_COLORS = listOf(Color(0xFF0E1622), Color(0xFF0B1016), Wa.DarkBg)
+
 /**
  * Lightweight animated music equalizer bars.
- * Only runs an infinite transition when [playing] is true; calmly settles when paused.
+ * Preserves continuous phase across pause/crossfade and reads animated state in draw phase only.
  */
 @Composable
 internal fun AnimatedEqualizerBars(
@@ -106,26 +124,24 @@ internal fun AnimatedEqualizerBars(
     barSpacing: Dp = 2.dp,
     crossfading: Boolean = false,
 ) {
-    val phase = if (playing) {
-        val transition = rememberInfiniteTransition(label = "eqPhase")
-        val p by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (crossfading) 760 else 1150,
-                    easing = LinearEasing,
-                ),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "eqWave",
-        )
-        p
-    } else {
-        0f
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var lastNanos = 0L
+        val twoPi = (2.0 * PI).toFloat()
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                    val speed = twoPi / (if (crossfading) 0.76f else 1.15f)
+                    phaseState.floatValue = (phaseState.floatValue + dt * speed) % twoPi
+                }
+                lastNanos = nanos
+            }
+        }
     }
 
-    val activeWeight by animateFloatAsState(
+    val activeWeightState = animateFloatAsState(
         targetValue = if (playing) 1f else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "eqActiveWeight",
@@ -133,17 +149,16 @@ internal fun AnimatedEqualizerBars(
 
     val totalW = barWidth * barCount + barSpacing * (barCount - 1).coerceAtLeast(0)
     Canvas(modifier = modifier.size(width = totalW, height = maxHeight)) {
+        val phase = phaseState.floatValue
+        val activeWeight = activeWeightState.value
         val bw = barWidth.toPx()
         val gap = barSpacing.toPx()
         val maxH = size.height
         val radius = bw / 2f
-        val restingHeights = floatArrayOf(0.32f, 0.52f, 0.36f, 0.44f)
-        val freqMults = floatArrayOf(1.0f, 1.35f, 0.85f, 1.15f)
-        val phaseOffsets = floatArrayOf(0.0f, 1.65f, 3.35f, 4.9f)
 
         for (i in 0 until barCount) {
-            val rest = restingHeights[i % restingHeights.size]
-            val wave = 0.24f + 0.74f * ((sin((phase * freqMults[i % freqMults.size]) + phaseOffsets[i % phaseOffsets.size]) + 1f) * 0.5f)
+            val rest = EQ_RESTING_HEIGHTS[i % EQ_RESTING_HEIGHTS.size]
+            val wave = 0.24f + 0.74f * ((sin((phase * EQ_FREQ_MULTS[i % EQ_FREQ_MULTS.size]) + EQ_PHASE_OFFSETS[i % EQ_PHASE_OFFSETS.size]) + 1f) * 0.5f)
             val frac = (rest + (wave - rest) * activeWeight).coerceIn(0.22f, 1f)
             val h = (maxH * frac).coerceAtLeast(bw)
             val x = i * (bw + gap)
@@ -298,15 +313,16 @@ internal fun SlidingSegmentedTabs(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(trackBg)
+            .background(trackBg, RoundedCornerShape(cornerRadius))
             .border(1.dp, trackBorder, RoundedCornerShape(cornerRadius))
             .padding(3.dp),
     ) {
+        val density = LocalDensity.current
         val count = labels.size
         val slotWidth = maxWidth / count
-        val indicatorOffset by animateDpAsState(
-            targetValue = slotWidth * safeSelected,
+        val slotWidthPx = with(density) { slotWidth.toPx() }
+        val indicatorOffsetPx = animateFloatAsState(
+            targetValue = slotWidthPx * safeSelected,
             animationSpec = spring(
                 dampingRatio = 0.78f,
                 stiffness = 430f,
@@ -317,10 +333,10 @@ internal fun SlidingSegmentedTabs(
         // Sliding elevated active capsule
         Box(
             modifier = Modifier
-                .offset(x = indicatorOffset)
+                .offset { IntOffset(indicatorOffsetPx.value.roundToInt(), 0) }
                 .width(slotWidth)
-                .height(height)
-                .shadow(3.dp, RoundedCornerShape(innerCorner))
+                .heightIn(min = height)
+                .shadow(3.dp, RoundedCornerShape(innerCorner), clip = false)
                 .clip(RoundedCornerShape(innerCorner))
                 .background(activeBg)
                 .border(1.dp, activeBorder, RoundedCornerShape(innerCorner)),
@@ -330,7 +346,7 @@ internal fun SlidingSegmentedTabs(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(height),
+                .heightIn(min = height),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             labels.forEachIndexed { index, label ->
@@ -343,7 +359,7 @@ internal fun SlidingSegmentedTabs(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight()
+                        .heightIn(min = height)
                         .clip(RoundedCornerShape(innerCorner))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -353,7 +369,8 @@ internal fun SlidingSegmentedTabs(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                             onSelect(index)
-                        },
+                        }
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -361,8 +378,9 @@ internal fun SlidingSegmentedTabs(
                         color = textColor,
                         fontSize = fontSize,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontFamily = FontFamily.SansSerif,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
                     )
                 }
             }
@@ -371,17 +389,18 @@ internal fun SlidingSegmentedTabs(
 }
 
 /**
- * Lightweight GPU shimmer skeleton card for music search loading states.
+ * Draw-phase GPU shimmer skeleton card for music search loading states (zero per-frame recomposition).
  */
 @Composable
 internal fun ShimmerLoadingRow(
     accent: Color = Wa.Accent,
     modifier: Modifier = Modifier,
+    dark: Boolean = LocalWpColors.current.isDark,
 ) {
     val transition = rememberInfiniteTransition(label = "shimmer")
-    val shimmerX by transition.animateFloat(
-        initialValue = -0.6f,
-        targetValue = 1.6f,
+    val shimmerState = transition.animateFloat(
+        initialValue = -0.45f,
+        targetValue = 1.45f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1250, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
@@ -389,27 +408,40 @@ internal fun ShimmerLoadingRow(
         label = "shimmerOffset",
     )
 
+    val baseTone = if (dark) Color.White.copy(alpha = 0.06f) else Color(0x140F172A)
+    val sweepTone = accent.copy(alpha = if (dark) 0.18f else 0.22f)
+
+    fun Modifier.shimmerDraw(): Modifier = this.drawWithCache {
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
+        val sweepW = (w * 0.65f).coerceAtLeast(80f)
+        val brush = Brush.linearGradient(
+            colors = listOf(baseTone, sweepTone, baseTone),
+            start = Offset(-sweepW, 0f),
+            end = Offset(sweepW, h),
+        )
+        onDrawBehind {
+            drawRect(baseTone)
+            val travel = w + sweepW * 2f
+            val dx = shimmerState.value * travel - sweepW * 0.5f
+            translate(left = dx, top = 0f) {
+                drawRect(brush)
+            }
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .iosGlassSurface(RoundedCornerShape(16.dp), dark = true)
+            .iosGlassSurface(RoundedCornerShape(16.dp), dark = dark)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val brush = Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.06f),
-                accent.copy(alpha = 0.16f),
-                Color.White.copy(alpha = 0.06f),
-            ),
-            start = Offset(shimmerX * 420f - 180f, 0f),
-            end = Offset(shimmerX * 420f + 180f, 80f),
-        )
         Box(
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(11.dp))
-                .background(brush),
+                .shimmerDraw(),
         )
         Spacer(Modifier.width(12.dp))
         Column(
@@ -421,14 +453,14 @@ internal fun ShimmerLoadingRow(
                     .fillMaxWidth(0.76f)
                     .height(12.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(brush),
+                    .shimmerDraw(),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.46f)
                     .height(9.dp)
                     .clip(RoundedCornerShape(5.dp))
-                    .background(brush),
+                    .shimmerDraw(),
             )
         }
         Spacer(Modifier.width(10.dp))
@@ -436,39 +468,39 @@ internal fun ShimmerLoadingRow(
             modifier = Modifier
                 .size(30.dp)
                 .clip(CircleShape)
-                .background(brush),
+                .shimmerDraw(),
         )
     }
 }
 
 /**
  * Draw-phase breathing ambient aurora behind the Room screen.
- * Intensifies softly during Crossfade blends while staying ultra-lightweight.
+ * Preserves drift angle cleanly across pause/resume and caches radial brushes to eliminate per-frame allocations.
  */
 internal fun Modifier.ambientAuroraBackground(
     playing: Boolean,
     crossfading: Boolean,
+    dark: Boolean = true,
 ): Modifier = composed {
-    val drift = if (playing || crossfading) {
-        val inf = rememberInfiniteTransition(label = "auroraDrift")
-        val v by inf.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (crossfading) 4_800 else 11_000,
-                    easing = LinearEasing,
-                ),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "auroraAngle",
-        )
-        v
-    } else {
-        0f
+    val driftState = remember { mutableFloatStateOf(0f) }
+    val active = playing || crossfading
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        var lastNanos = 0L
+        val twoPi = (2.0 * PI).toFloat()
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                    val speed = twoPi / (if (crossfading) 4.8f else 11.0f)
+                    driftState.floatValue = (driftState.floatValue + dt * speed) % twoPi
+                }
+                lastNanos = nanos
+            }
+        }
     }
 
-    val boostAlpha by animateFloatAsState(
+    val boostAlphaState = animateFloatAsState(
         targetValue = when {
             crossfading -> 0.24f
             playing -> 0.13f
@@ -478,42 +510,46 @@ internal fun Modifier.ambientAuroraBackground(
         label = "auroraBoost",
     )
 
-    drawBehind {
-        // Fixed dark Quiet iOS Glass vertical gradient
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF0E1622), Color(0xFF0B1016), Wa.DarkBg),
-            ),
-        )
+    drawWithCache {
         val w = size.width
         val h = size.height
-        val cx1 = w * (0.25f + 0.14f * cos(drift))
-        val cy1 = h * (0.14f + 0.05f * sin(drift))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Wa.Accent.copy(alpha = boostAlpha), Color.Transparent),
-                center = Offset(cx1, cy1),
-                radius = w * 0.72f,
-            ),
-            radius = w * 0.72f,
-            center = Offset(cx1, cy1),
+        val bgBrush = Brush.verticalGradient(
+            colors = if (dark) AURORA_BG_COLORS else listOf(Color(0xFFF3F7FC), Color(0xFFEEF2F7), Wa.LightBg),
         )
-        val cx2 = w * (0.80f - 0.12f * sin(drift))
-        val cy2 = h * (0.36f + 0.06f * cos(drift))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Wa.Accent.copy(alpha = boostAlpha * 0.65f), Color.Transparent),
-                center = Offset(cx2, cy2),
-                radius = w * 0.58f,
-            ),
-            radius = w * 0.58f,
-            center = Offset(cx2, cy2),
+        val r1 = (w * 0.72f).coerceAtLeast(1f)
+        val r2 = (w * 0.58f).coerceAtLeast(1f)
+        val accentColor = if (dark) Wa.Accent else Wa.AccentLight
+        val glowBrush1 = Brush.radialGradient(
+            colors = listOf(accentColor, Color.Transparent),
+            center = Offset.Zero,
+            radius = r1,
         )
+        val glowBrush2 = Brush.radialGradient(
+            colors = listOf(accentColor, Color.Transparent),
+            center = Offset.Zero,
+            radius = r2,
+        )
+        onDrawBehind {
+            drawRect(brush = bgBrush)
+            val drift = driftState.floatValue
+            val alpha = boostAlphaState.value
+            val cx1 = w * (0.25f + 0.14f * cos(drift))
+            val cy1 = h * (0.14f + 0.05f * sin(drift))
+            translate(left = cx1, top = cy1) {
+                drawCircle(brush = glowBrush1, radius = r1, center = Offset.Zero, alpha = alpha)
+            }
+            val cx2 = w * (0.80f - 0.12f * sin(drift))
+            val cy2 = h * (0.36f + 0.06f * cos(drift))
+            translate(left = cx2, top = cy2) {
+                drawCircle(brush = glowBrush2, radius = r2, center = Offset.Zero, alpha = alpha * 0.65f)
+            }
+        }
     }
 }
 
 /**
  * Audio-reactive concentric sonar pulse rings around the live Voice Mic button.
+ * Smoothed enter/exit fade and post-wrap easing with zero per-frame allocations.
  */
 @Composable
 internal fun SonarPulseRings(
@@ -523,42 +559,52 @@ internal fun SonarPulseRings(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    if (!active) return
-    val transition = rememberInfiniteTransition(label = "sonarPulse")
-    val ring1 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (speaking) 950 else 1700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "sonarR1",
+    val activeFadeState = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "sonarFade",
     )
-    val ring2 by transition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 1.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (speaking) 950 else 1700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "sonarR2",
-    )
+    if (!active && activeFadeState.value <= 0.01f) return
+
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                    val period = if (speaking) 0.95f else 1.70f
+                    phaseState.floatValue = (phaseState.floatValue + dt / period) % 1f
+                }
+                lastNanos = nanos
+            }
+        }
+    }
 
     val amp = if (speaking) (0.55f + audioLevel.coerceIn(0f, 1f) * 0.45f) else 0.28f
 
     Canvas(modifier = modifier) {
+        val masterAlpha = activeFadeState.value
+        if (masterAlpha <= 0.01f) return@Canvas
         val baseR = size.minDimension * 0.36f
         val maxExtra = size.minDimension * 0.22f * (0.7f + 0.3f * amp)
         val center = Offset(size.width / 2f, size.height / 2f)
+        val strokeBasePx = 2.2.dp.toPx()
+        val rawBase = phaseState.floatValue
+        val maxPeakAlpha = if (speaking) 0.55f else 0.28f
 
-        listOf(ring1, ring2 % 1f).forEach { p ->
+        for (ringIdx in 0 until 2) {
+            val wrapped = if (ringIdx == 0) rawBase else (rawBase + 0.5f) % 1f
+            val p = FastOutSlowInEasing.transform(wrapped)
             val r = baseR + maxExtra * p
-            val alpha = ((1f - p) * (if (speaking) 0.55f else 0.28f)).coerceIn(0f, 1f)
+            val alpha = ((1f - p) * maxPeakAlpha * masterAlpha).coerceIn(0f, 1f)
             drawCircle(
-                color = color.copy(alpha = alpha),
+                color = color,
                 radius = r,
                 center = center,
-                style = Stroke(width = (2.2.dp.toPx() * (1f - p * 0.45f)).coerceAtLeast(1f)),
+                alpha = alpha,
+                style = Stroke(width = (strokeBasePx * (1f - p * 0.45f)).coerceAtLeast(1f)),
             )
         }
     }
@@ -566,6 +612,7 @@ internal fun SonarPulseRings(
 
 /**
  * YouTube-style double-tap seek ripple arc + animated sequential chevron arrows.
+ * Zero recomposition during animation & pre-cached brushes/paths.
  */
 @Composable
 internal fun SeekRippleOverlay(
@@ -573,6 +620,7 @@ internal fun SeekRippleOverlay(
     tick: Int,
     accentColor: Color,
     modifier: Modifier = Modifier,
+    secondsLabel: String = "10s",
 ) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(tick) {
@@ -582,82 +630,98 @@ internal fun SeekRippleOverlay(
             animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
         )
     }
+    val progressState: State<Float> = progress.asState()
+    val chevronPaths = remember { Array(3) { Path() } }
 
-    val p = progress.value
     Box(
         modifier = modifier
             .fillMaxHeight()
             .fillMaxWidth(0.42f),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val originX = if (isLeft) -w * 0.18f else w * 1.18f
-            val center = Offset(originX, h * 0.5f)
-            val maxR = maxOf(w * 1.15f, h * 0.85f)
-            val rippleR = maxR * (0.35f + 0.65f * p)
-            val bgAlpha = (0.32f * (1f - p * 0.55f)).coerceIn(0f, 0.32f)
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        accentColor.copy(alpha = bgAlpha * 0.7f),
-                        Color.Black.copy(alpha = bgAlpha),
-                        Color.Transparent,
-                    ),
-                    center = center,
-                    radius = rippleR,
-                ),
-                radius = rippleR,
-                center = center,
-            )
-
-            // Expanding subtle accent arc ring
-            val ringAlpha = ((1f - p) * 0.55f).coerceIn(0f, 0.55f)
-            drawCircle(
-                color = accentColor.copy(alpha = ringAlpha),
-                radius = rippleR * 0.82f,
-                center = center,
-                style = Stroke(width = 2.dp.toPx()),
-            )
-        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val originX = if (isLeft) -w * 0.18f else w * 1.18f
+                    val origin = Offset(originX, h * 0.5f)
+                    val maxR = maxOf(w * 1.15f, h * 0.85f).coerceAtLeast(1f)
+                    val glowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.7f),
+                            Color.Black,
+                            Color.Transparent,
+                        ),
+                        center = Offset.Zero,
+                        radius = maxR,
+                    )
+                    val ringStroke = Stroke(width = 2.dp.toPx())
+                    onDrawBehind {
+                        val p = progressState.value
+                        val scaleFrac = 0.35f + 0.65f * p
+                        val rippleR = maxR * scaleFrac
+                        val bgAlpha = (0.32f * (1f - p * 0.55f)).coerceIn(0f, 0.32f)
+                        translate(left = origin.x, top = origin.y) {
+                            scale(scale = scaleFrac, pivot = Offset.Zero) {
+                                drawCircle(
+                                    brush = glowBrush,
+                                    radius = maxR,
+                                    center = Offset.Zero,
+                                    alpha = bgAlpha,
+                                )
+                            }
+                        }
+                        val ringAlpha = ((1f - p) * 0.55f).coerceIn(0f, 0.55f)
+                        drawCircle(
+                            color = accentColor,
+                            radius = rippleR * 0.82f,
+                            center = origin,
+                            alpha = ringAlpha,
+                            style = ringStroke,
+                        )
+                    }
+                },
+        ) { }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.graphicsLayer {
+                val p = progressState.value
                 alpha = if (p > 0.78f) ((1f - p) / 0.22f).coerceIn(0f, 1f) else 1f
                 val sc = 0.90f + 0.12f * (1f - abs(p - 0.35f)).coerceIn(0f, 1f)
                 scaleX = sc
                 scaleY = sc
             },
         ) {
-            // 3 staggered animated chevrons
             Row(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val order = if (isLeft) listOf(2, 1, 0) else listOf(0, 1, 2)
-                order.forEach { stepIdx ->
-                    val wave = ((p * 2.2f - stepIdx * 0.25f).coerceIn(0f, 1f))
-                    val cAlpha = (0.28f + 0.72f * sin(wave * PI).toFloat()).coerceIn(0.22f, 1f)
+                for (i in 0 until 3) {
+                    val stepIdx = if (isLeft) (2 - i) else i
+                    val chevronPath = chevronPaths[i]
                     Canvas(modifier = Modifier.size(width = 9.dp, height = 14.dp)) {
+                        val p = progressState.value
+                        val wave = (p * 2.2f - stepIdx * 0.25f).coerceIn(0f, 1f)
+                        val cAlpha = (0.28f + 0.72f * sin(wave * PI).toFloat()).coerceIn(0.22f, 1f)
                         val cw = size.width
                         val ch = size.height
-                        val path = Path().apply {
-                            if (isLeft) {
-                                moveTo(cw * 0.78f, ch * 0.14f)
-                                lineTo(cw * 0.22f, ch * 0.50f)
-                                lineTo(cw * 0.78f, ch * 0.86f)
-                            } else {
-                                moveTo(cw * 0.22f, ch * 0.14f)
-                                lineTo(cw * 0.78f, ch * 0.50f)
-                                lineTo(cw * 0.22f, ch * 0.86f)
-                            }
+                        chevronPath.reset()
+                        if (isLeft) {
+                            chevronPath.moveTo(cw * 0.78f, ch * 0.14f)
+                            chevronPath.lineTo(cw * 0.22f, ch * 0.50f)
+                            chevronPath.lineTo(cw * 0.78f, ch * 0.86f)
+                        } else {
+                            chevronPath.moveTo(cw * 0.22f, ch * 0.14f)
+                            chevronPath.lineTo(cw * 0.78f, ch * 0.50f)
+                            chevronPath.lineTo(cw * 0.22f, ch * 0.86f)
                         }
                         drawPath(
-                            path = path,
-                            color = Color.White.copy(alpha = cAlpha),
+                            path = chevronPath,
+                            color = Color.White,
+                            alpha = cAlpha,
                             style = Stroke(
                                 width = 2.3.dp.toPx(),
                                 cap = StrokeCap.Round,
@@ -669,11 +733,10 @@ internal fun SeekRippleOverlay(
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "10s",
+                text = secondsLabel,
                 color = Color.White,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
         }
@@ -682,7 +745,7 @@ internal fun SeekRippleOverlay(
 
 /**
  * Smooth swipe-left-to-remove wrapper for Up Next queue items with spring snap-back
- * and a crisp red delete reveal behind the row.
+ * and zero drag-frame recomposition or race conditions.
  */
 @Composable
 internal fun SwipeToRemoveQueueRow(
@@ -694,25 +757,31 @@ internal fun SwipeToRemoveQueueRow(
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val offsetX = remember(key) { Animatable(0f) }
     val dismissThresholdPx = with(density) { 96.dp.toPx() }
     val maxDragPx = with(density) { 150.dp.toPx() }
-    var crossedHaptic by remember(key) { mutableStateOf(false) }
-
-    val dragFraction = (-offsetX.value / dismissThresholdPx).coerceIn(0f, 1.2f)
+    val removeLabel = stringResource(R.string.action_remove)
+    val releaseLabel = stringResource(R.string.action_release)
+    val showReveal by remember(key) {
+        derivedStateOf { offsetX.value < -2f }
+    }
+    val crossedThreshold by remember(key) {
+        derivedStateOf { -offsetX.value >= dismissThresholdPx }
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp)),
     ) {
-        // Red delete reveal layer behind the swiping card
-        if (offsetX.value < -2f) {
+        if (showReveal) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(Wa.Red.copy(alpha = (0.22f + 0.55f * dragFraction.coerceAtMost(1f))))
+                    .drawBehind {
+                        val frac = (-offsetX.value / dismissThresholdPx).coerceIn(0f, 1f)
+                        drawRect(Wa.Red.copy(alpha = 0.22f + 0.55f * frac))
+                    }
                     .padding(end = 18.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
@@ -720,10 +789,11 @@ internal fun SwipeToRemoveQueueRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.graphicsLayer {
-                        val s = 0.82f + 0.22f * dragFraction.coerceAtMost(1f)
+                        val frac = (-offsetX.value / dismissThresholdPx).coerceIn(0f, 1f)
+                        val s = 0.82f + 0.22f * frac
                         scaleX = s
                         scaleY = s
-                        alpha = dragFraction.coerceIn(0.25f, 1f)
+                        alpha = frac.coerceIn(0.25f, 1f)
                     },
                 ) {
                     Icon(
@@ -733,7 +803,7 @@ internal fun SwipeToRemoveQueueRow(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = if (dragFraction >= 1f) "Release" else "Remove",
+                        text = if (crossedThreshold) releaseLabel else removeLabel,
                         color = Color.White,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -742,23 +812,55 @@ internal fun SwipeToRemoveQueueRow(
             }
         }
 
-        // Foreground draggable content
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .pointerInput(key, enabled) {
                     if (!enabled) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            scope.launch {
-                                if (offsetX.value <= -dismissThresholdPx) {
-                                    offsetX.animateTo(
-                                        targetValue = -maxDragPx * 2.2f,
-                                        animationSpec = tween(170, easing = FastOutSlowInEasing),
-                                    )
-                                    onRemove()
-                                } else {
+                    coroutineScope {
+                        var currentDragPx = 0f
+                        var crossedHaptic = false
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                currentDragPx = offsetX.value
+                                crossedHaptic = currentDragPx <= -dismissThresholdPx
+                            },
+                            onDragEnd = {
+                                val latest = currentDragPx
+                                launch {
+                                    if (latest <= -dismissThresholdPx) {
+                                        offsetX.animateTo(
+                                            targetValue = -maxDragPx * 2.2f,
+                                            animationSpec = tween(170, easing = FastOutSlowInEasing),
+                                        )
+                                        onRemove()
+                                        // Recover gracefully if onRemove fails/delays leaving row present
+                                        delay(450)
+                                        if (offsetX.value < -maxDragPx) {
+                                            offsetX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            )
+                                        }
+                                    } else {
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                        )
+                                    }
+                                    currentDragPx = 0f
+                                    crossedHaptic = false
+                                }
+                            },
+                            onDragCancel = {
+                                launch {
                                     offsetX.animateTo(
                                         targetValue = 0f,
                                         animationSpec = spring(
@@ -766,26 +868,16 @@ internal fun SwipeToRemoveQueueRow(
                                             stiffness = Spring.StiffnessMedium,
                                         ),
                                     )
+                                    currentDragPx = 0f
+                                    crossedHaptic = false
                                 }
-                                crossedHaptic = false
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch {
-                                offsetX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                                )
-                                crossedHaptic = false
-                            }
-                        },
-                        onHorizontalDrag = { _, dragAmount ->
-                            scope.launch {
-                                val next = (offsetX.value + dragAmount).coerceIn(-maxDragPx, 0f)
-                                offsetX.snapTo(next)
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                val next = (currentDragPx + dragAmount).coerceIn(-maxDragPx, 0f)
+                                currentDragPx = next
+                                launch(start = CoroutineStart.UNDISPATCHED) {
+                                    offsetX.snapTo(next)
+                                }
                                 val nowCrossed = next <= -dismissThresholdPx
                                 if (nowCrossed && !crossedHaptic) {
                                     crossedHaptic = true
@@ -793,9 +885,9 @@ internal fun SwipeToRemoveQueueRow(
                                 } else if (!nowCrossed && crossedHaptic) {
                                     crossedHaptic = false
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 },
         ) {
             content()

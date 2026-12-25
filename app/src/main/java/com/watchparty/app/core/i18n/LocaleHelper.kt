@@ -1,10 +1,14 @@
 package com.watchparty.app.core.i18n
 
+import androidx.annotation.StringRes
 import android.app.LocaleManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.watchparty.app.R
 import java.util.Locale
 
 /**
@@ -20,6 +24,16 @@ object LocaleHelper {
         HINDI -> HINDI
         else -> SYSTEM
     }
+
+    @StringRes
+    fun labelRes(tag: String): Int = when (normalize(tag)) {
+        ENGLISH -> R.string.lang_english
+        HINDI -> R.string.lang_hindi
+        else -> R.string.lang_system
+    }
+
+    @Composable
+    fun localizedLabel(tag: String): String = stringResource(labelRes(tag))
 
     fun label(tag: String): String = when (normalize(tag)) {
         ENGLISH -> "English"

@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -178,6 +181,7 @@ fun Modifier.iosGlassSurface(
     dark: Boolean = true,
     accentBorder: Color? = null,
     strong: Boolean = false,
+    clipContent: Boolean = true,
 ): Modifier {
     val fill = when {
         dark && strong -> IosGlass.DarkGlassStrong
@@ -196,9 +200,9 @@ fun Modifier.iosGlassSurface(
         IosGlass.specular(dark = dark, strong = strong)
     }
     return this
-        .clip(shape)
-        .background(fill)
-        .background(IosGlass.sheen(dark))
+        .then(if (clipContent) Modifier.clip(shape) else Modifier)
+        .background(fill, shape)
+        .background(IosGlass.sheen(dark), shape)
         .border(width = 1.dp, brush = borderBrush, shape = shape)
 }
 
@@ -214,23 +218,31 @@ fun IosGlassCircleIcon(
     iconSize: Dp = 18.dp,
     enabled: Boolean = true,
     accentBorder: Color? = null,
+    minTouchTarget: Dp = 44.dp,
 ) {
     val resolvedTint = (tint ?: if (dark) Wa.DarkText else Wa.Ink).let {
         if (enabled) it else it.copy(alpha = 0.42f)
     }
+    val hitSize = maxOf(size, minTouchTarget)
     Box(
         modifier = modifier
-            .size(size)
-            .hyperClickable(enabled = enabled, pressedScale = 0.92f, onClick = onClick)
-            .iosGlassSurface(CircleShape, dark = dark, accentBorder = accentBorder, strong = false),
+            .sizeIn(minWidth = hitSize, minHeight = hitSize)
+            .hyperClickable(enabled = enabled, pressedScale = 0.92f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = resolvedTint,
-            modifier = Modifier.size(iconSize),
-        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .iosGlassSurface(CircleShape, dark = dark, accentBorder = accentBorder, strong = false),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = resolvedTint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
@@ -260,7 +272,7 @@ fun IosSegmentedBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .iosGlassSurface(outerShape, dark = dark, strong = false)
+            .iosGlassSurface(outerShape, dark = dark, strong = false, clipContent = false)
             .padding(3.dp),
     ) {
         val slotWidth = maxWidth / labels.size
@@ -273,7 +285,7 @@ fun IosSegmentedBar(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .width(slotWidth)
-                .height(height)
+                .heightIn(min = height)
                 .then(
                     if (!dark) Modifier.shadow(2.dp, thumbShape, clip = false) else Modifier,
                 )
@@ -284,7 +296,7 @@ fun IosSegmentedBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(height),
+                .heightIn(min = height),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             labels.forEachIndexed { idx, label ->
@@ -297,7 +309,7 @@ fun IosSegmentedBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight()
+                        .heightIn(min = height)
                         .clip(thumbShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -305,7 +317,8 @@ fun IosSegmentedBar(
                         ) {
                             if (!selected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelect(idx)
-                        },
+                        }
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -314,6 +327,8 @@ fun IosSegmentedBar(
                         fontSize = fontSize,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
                     )
                 }
             }

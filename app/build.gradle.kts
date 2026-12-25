@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 139
-        versionName = "1.1.23"
+        versionCode = 140
+        versionName = "1.1.24"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.23 (Build 139): Added live Camera On/Off status badge (Cam On / Cam Off) next to Call status in Admin Dashboard Devices tab with instant PresenceService updates and hardened Firestore rules validation.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.24 (Build 140): Fixed 50 verified UI, theme, layout, and motion bugs across Home, Room chat, video player overlays, Audio Mixer, Manual Mix Deck, Queue drag-reorder, Browse WebView, Google Drive, Admin Dashboard, and Incoming Call screen, with full Light/Dark Mode parity and Hindi/English localization.")
     }
 
     val unifiedKeystoreB64 = (

@@ -20,6 +20,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -29,6 +30,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -40,6 +42,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -49,10 +52,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -80,20 +85,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import com.watchparty.app.core.chat.ChatProtocol
-import com.watchparty.app.core.chat.ChatWallpaper
-import com.watchparty.app.core.drive.GoogleDriveManager
-import com.watchparty.app.core.voice.VoiceNoteEngine
-import com.watchparty.app.feature.chat.ChatWallpaperBackdrop
-import com.watchparty.app.feature.chat.EditMessageDialog
-import com.watchparty.app.feature.chat.MessageActionSheet
-import com.watchparty.app.feature.chat.MessageReactionsRow
-import com.watchparty.app.feature.chat.MessageTickIcon
-import com.watchparty.app.feature.chat.RoomInfoAndMediaSheet
-import com.watchparty.app.feature.chat.RoomSearchBar
-import com.watchparty.app.feature.chat.VoiceNoteBubble
-import com.watchparty.app.feature.chat.VoiceRecordBar
-import com.watchparty.app.feature.drive.GoogleDriveSheet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -106,6 +97,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -127,12 +119,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import kotlinx.coroutines.launch
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -141,9 +132,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.watchparty.app.core.chat.ChatProtocol
+import com.watchparty.app.core.chat.ChatWallpaper
+import com.watchparty.app.core.drive.GoogleDriveManager
+import com.watchparty.app.core.voice.VoiceNoteEngine
+import com.watchparty.app.feature.chat.ChatWallpaperBackdrop
+import com.watchparty.app.feature.chat.EditMessageDialog
+import com.watchparty.app.feature.chat.MessageActionSheet
+import com.watchparty.app.feature.chat.MessageReactionsRow
+import com.watchparty.app.feature.chat.MessageTickIcon
+import com.watchparty.app.feature.chat.RoomInfoAndMediaSheet
+import com.watchparty.app.feature.chat.RoomSearchBar
+import com.watchparty.app.feature.chat.VoiceNoteBubble
+import com.watchparty.app.feature.chat.VoiceRecordBar
+import com.watchparty.app.feature.drive.GoogleDriveSheet
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -177,12 +186,24 @@ fun parseYoutubeMessageLink(input: String): ParsedYoutubeLink? {
     return ParsedYoutubeLink(videoId = videoId, playlistId = playlistId, matchedUrl = url)
 }
 
-private val CHAT_TIME_FMT = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val CHAT_TIME_FMT = object : ThreadLocal<Pair<String, SimpleDateFormat>>() {
+    override fun initialValue(): Pair<String, SimpleDateFormat> {
+        val loc = Locale.getDefault()
+        return loc.toLanguageTag() to SimpleDateFormat("HH:mm", loc)
+    }
 }
 
-private fun chatTime(ts: Long): String =
-    CHAT_TIME_FMT.get()?.format(Date(ts)) ?: ""
+private fun chatTime(ts: Long): String {
+    val loc = Locale.getDefault()
+    val tag = loc.toLanguageTag()
+    val cached = CHAT_TIME_FMT.get()
+    val fmt = if (cached != null && cached.first == tag) {
+        cached.second
+    } else {
+        SimpleDateFormat("HH:mm", loc).also { CHAT_TIME_FMT.set(tag to it) }
+    }
+    return fmt.format(Date(ts))
+}
 
 @Composable
 fun RoomScreen(
@@ -471,6 +492,25 @@ fun RoomScreen(
 
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val wp = LocalWpColors.current
+    val localeConfig = LocalConfiguration.current
+    val currentLocaleTag = localeConfig.locales[0]?.toLanguageTag() ?: Locale.getDefault().toLanguageTag()
+    val isHindi = (localeConfig.locales[0]?.language ?: Locale.getDefault().language) == "hi"
+    val todayLabel = if (isHindi) "आज" else "Today"
+    val yesterdayLabel = if (isHindi) "कल" else "Yesterday"
+
+    LaunchedEffect(imeVisible, inPipMode, player) {
+        player.setCompactOrPipFit(imeVisible || inPipMode)
+    }
+
+    val sharedVideoHost = remember(player) {
+        movableContentOf { mod: Modifier ->
+            PlayerSurfaceHost(
+                player = player,
+                modifier = mod,
+            )
+        }
+    }
 
     val filteredChatMessages = remember(messages, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -482,14 +522,39 @@ fun RoomScreen(
                 )
         }
     }
-    val chatEntries = remember(filteredChatMessages) { buildChatEntries(filteredChatMessages) }
+    val chatEntries = remember(filteredChatMessages, currentLocaleTag) {
+        buildChatEntries(filteredChatMessages, todayLabel, yesterdayLabel)
+    }
     val lastMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(lastMessageId, chatEntries.size, controller.tab, controller.isFullscreen, inPipMode, imeVisible) {
+    var lastAutoScrolledMsgId by remember(controller.roomCode) { mutableStateOf<String?>(null) }
+    var forceScrollToLatest by remember(controller.roomCode) { mutableStateOf(false) }
+    val isNearChatBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total == 0 || lastVisible >= total - 3
+        }
+    }
+    LaunchedEffect(lastMessageId, chatEntries.size, controller.tab, controller.isFullscreen, inPipMode) {
         if (!inPipMode && !controller.isFullscreen && controller.tab == 1) {
             vm.markRoomChatRead()
-            if (chatEntries.isNotEmpty() && searchQuery.isBlank()) {
+            val hasNewMessage = lastMessageId != null && lastMessageId != lastAutoScrolledMsgId
+            if (chatEntries.isNotEmpty() && searchQuery.isBlank() &&
+                (forceScrollToLatest || (hasNewMessage && (lastAutoScrolledMsgId == null || isNearChatBottom || messages.lastOrNull()?.mine == true)))
+            ) {
+                lastAutoScrolledMsgId = lastMessageId
+                forceScrollToLatest = false
                 listState.animateScrollToItem(chatEntries.lastIndex)
+            } else if (hasNewMessage) {
+                lastAutoScrolledMsgId = lastMessageId
             }
+        }
+    }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && !inPipMode && !controller.isFullscreen && controller.tab == 1 &&
+            isNearChatBottom && chatEntries.isNotEmpty() && searchQuery.isBlank()
+        ) {
+            listState.animateScrollToItem(chatEntries.lastIndex)
         }
     }
     LaunchedEffect(controller.unreadChatCount, controller.roomCode) {
@@ -532,84 +597,7 @@ fun RoomScreen(
         }
     }
 
-    // Picture-in-Picture mode: keep RoomScreen composed so chat draft & scroll position survive PiP
-    if (inPipMode && currentVideoId.isNotBlank()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
-            PlayerSurfaceHost(
-                player = player,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        return
-    }
-
-    // Fullscreen landscape mode
-    if (controller.isFullscreen && currentVideoId.isNotBlank()) {
-        val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: roomTitle
-        FullscreenPlayerScreen(
-            player = player,
-            videoId = currentVideoId,
-            songTitle = currentSongTitle,
-            canPrev = videoHistory.isNotEmpty(),
-            canNext = videoQueue.isNotEmpty(),
-            paused = controller.paused,
-            buffering = controller.buffering,
-            muted = controller.muted,
-            musicVolume = controller.musicVolume,
-            progress = progress,
-            showReplay = controller.showReplay,
-            availableQualities = controller.availableQualities,
-            selectedQuality = controller.selectedQuality,
-            activeQuality = controller.activeQuality,
-            selectedAudioQuality = controller.selectedAudioQuality,
-            activeAudioKbps = controller.activeAudioKbps,
-            activeAudioCodec = controller.activeAudioCodec,
-            isSpotifyTrack = isSpotifyTrack,
-            zoomFill = controller.zoomFill,
-            captionsAvailable = controller.captionsAvailable,
-            captionsEnabled = controller.captionsEnabled,
-            playbackSpeed = controller.playbackSpeed,
-            tempBoost2x = controller.tempBoost2x,
-            floatingReactions = controller.floatingReactions,
-            onPrev = { controller.handlePrev() },
-            onNext = { controller.handleNext() },
-            onTogglePlay = { controller.togglePlay() },
-            onSkipBack10 = { controller.skipBy(-10.0) },
-            onSkipForward10 = { controller.skipBy(10.0) },
-            onToggleMute = { controller.toggleMute() },
-            onVolumeChange = {
-                controller.userAdjustingVolume = true
-                controller.setLocalMusicVolume(it)
-            },
-            onVolumeFinished = { controller.commitMusicVolume() },
-            onToggleCaptions = { controller.toggleCaptions() },
-            onToggleScaleMode = { controller.toggleScaleMode() },
-            onSelectQuality = { controller.handleSelectQuality(it) },
-            onSelectAudioQuality = { controller.handleSelectAudioQuality(it, isSpotifyTrack) },
-            onSelectSpeed = { controller.setSpeed(it) },
-            onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
-            onSeekChange = { progress.userSeeking = true; progress.seekValue = it },
-            onSeekFinished = {
-                val t = progress.seekValue.toDouble()
-                progress.userSeeking = false
-                controller.seekTo(t)
-            },
-            onReplay = { controller.replay() },
-            relatedVideos = relatedVideos,
-            canAutoplay = canAutoplayRecommended,
-            onPlayRecommended = { rec, auto -> playRecommendedVideo(rec, auto) },
-            onReact = { vm.sendReaction(it) },
-            onExitFullscreen = { controller.isFullscreen = false },
-            accentColor = Wa.Accent,
-        )
-        return
-    }
-
-    BackHandler {
+    BackHandler(enabled = !inPipMode && !controller.isFullscreen) {
         if (controller.tab == 0) {
             if (browseHolder.canGoBack) {
                 browseHolder.goBack()
@@ -624,158 +612,103 @@ fun RoomScreen(
         }
     }
 
-    SystemBars(light = false, color = Color(0xFF0E1622))
+    if (!inPipMode && !controller.isFullscreen) {
+        SystemBars(light = !wp.isDark, color = if (wp.isDark) Color(0xFF0E1622) else wp.bg)
+    }
 
     val connected = connection == "Connected"
     val showRetryConnect = connection == "Connection error" || connection == "Reconnecting…"
+    var browseMounted by remember { mutableStateOf(controller.tab == 0) }
+    if (controller.tab == 0) browseMounted = true
+    val otherPeerName = peers.firstOrNull { it.id != vm.clientId }?.name?.takeIf { it.isNotBlank() }
+    val headerTitle = otherPeerName ?: roomTitle.ifBlank { "Watch Party" }
+    val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: headerTitle
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .ambientAuroraBackground(
-                playing = currentVideoId.isNotBlank() && !controller.paused,
-                crossfading = controller.crossfadeActive,
-            ),
-    ) {
-        val otherPeerName = peers.firstOrNull { it.id != vm.clientId }?.name?.takeIf { it.isNotBlank() }
-        val headerTitle = otherPeerName ?: roomTitle.ifBlank { "Watch Party" }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .ambientAuroraBackground(
+                    playing = currentVideoId.isNotBlank() && !controller.paused,
+                    crossfading = controller.crossfadeActive,
+                    dark = wp.isDark,
+                ),
+        ) {
+            RoomHeader(
+                title = headerTitle,
+                connected = connected,
+                connection = connection,
+                peerCount = peers.size,
+                typingName = peerTypingName,
+                voiceStatus = voiceManager.voiceStatus,
+                voiceMuted = voiceManager.selfMuted,
+                remoteSpeaking = voiceManager.remoteSpeaking,
+                microSyncActive = controller.microSyncActive,
+                mixerHighlight = voiceManager.voiceEnabled || controller.crossfadeMode != CrossfadeMode.OFF,
+                showRetry = showRetryConnect,
+                canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
+                dark = wp.isDark,
+                onBack = { handleMinimizeOrLeave() },
+                onHeaderClick = { showRoomInfoSheet = true },
+                onToggleSearch = {
+                    showSearchBar = !showSearchBar
+                    if (!showSearchBar) searchQuery = ""
+                },
+                onRetryConnect = { vm.retryConnection() },
+                onOpenMixer = { showAudioMixerSheet = true },
+                onEnterPip = { onEnterPip() },
+            )
 
-        RoomHeader(
-            title = headerTitle,
-            connected = connected,
-            connection = connection,
-            peerCount = peers.size,
-            typingName = peerTypingName,
-            voiceStatus = voiceManager.voiceStatus,
-            voiceMuted = voiceManager.selfMuted,
-            remoteSpeaking = voiceManager.remoteSpeaking,
-            microSyncActive = controller.microSyncActive,
-            mixerHighlight = voiceManager.voiceEnabled || controller.crossfadeMode != CrossfadeMode.OFF,
-            showRetry = showRetryConnect,
-            canPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && currentVideoId.isNotBlank(),
-            onBack = { handleMinimizeOrLeave() },
-            onHeaderClick = { showRoomInfoSheet = true },
-            onToggleSearch = {
-                showSearchBar = !showSearchBar
-                if (!showSearchBar) searchQuery = ""
-            },
-            onRetryConnect = { vm.retryConnection() },
-            onOpenMixer = { showAudioMixerSheet = true },
-            onEnterPip = { onEnterPip() },
-        )
-
-        RoomSearchBar(
-            visible = showSearchBar && controller.tab == 1,
-            query = searchQuery,
-            matchCount = filteredChatMessages.size,
-            accentColor = Wa.Accent,
-            onQueryChange = { searchQuery = it.take(80) },
-            onClose = {
-                showSearchBar = false
-                searchQuery = ""
-            },
-        )
-
-        if (!imeVisible || controller.tab == 0) {
-            RoomTabs(
-                tab = controller.tab,
-                unreadCount = controller.unreadChatCount,
-                onSelect = {
-                    controller.tab = it
-                    if (it == 1) controller.unreadChatCount = 0
+            RoomSearchBar(
+                visible = showSearchBar && controller.tab == 1,
+                query = searchQuery,
+                matchCount = filteredChatMessages.size,
+                accentColor = wp.accent,
+                onQueryChange = { searchQuery = it.take(80) },
+                onClose = {
+                    showSearchBar = false
+                    searchQuery = ""
                 },
             )
-        }
 
-        AnimatedContent(
-            targetState = controller.tab,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
-                    fadeOut(tween(130))
-            },
-            label = "roomTabContent",
-        ) { activeTab ->
-            if (activeTab == 0) {
-                BrowseScreen(
-                    holder = browseHolder,
-                    onLoadVideo = { id ->
-                        vm.markYoutubeVideo(id)
-                        vm.loadVideo(id)
-                        controller.startLocalPlayback(id)
-                        vm.addVideoSystemMessage(id, "You loaded")
-                        controller.tab = 1
-                    },
-                    onAddToQueue = { id ->
-                        vm.markYoutubeVideo(id)
-                        when (vm.addToQueue(id)) {
-                            MainViewModel.QueueAddResult.ADDED ->
-                                vm.addVideoSystemMessage(id, "Added to queue")
-                            MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
-                                vm.addSystemMessage("Song is already in the queue")
-                            MainViewModel.QueueAddResult.QUEUE_FULL ->
-                                vm.addSystemMessage("Queue is full (max ${vm.effectiveQueueCap()} songs)")
-                        }
-                    },
-                    onLoadPlaylist = { playlistId, seedId ->
-                        vm.loadPlaylist(playlistId, seedId) { vid ->
-                            controller.startLocalPlayback(vid)
-                        }
-                        controller.tab = 1
-                    },
-                    onAddPlaylistToQueue = { playlistId, seedId ->
-                        vm.addPlaylistToQueue(playlistId, seedId)
-                    },
-                    onLoadSpotifyLink = { sp, fallbackTracks, fallbackTitle ->
-                        vm.loadSpotifyLink(sp, fallbackTracks, fallbackTitle) { vid ->
-                            controller.startLocalPlayback(vid)
-                        }
-                        controller.tab = 1
-                    },
-                    onAddSpotifyLinkToQueue = { sp, fallbackTracks, fallbackTitle ->
-                        vm.addSpotifyToQueue(sp, fallbackTracks, fallbackTitle)
-                    },
-                    onLoadSpotifyTrackList = { tracks, label ->
-                        vm.loadSpotifyTrackList(tracks, label) { vid ->
-                            controller.startLocalPlayback(vid)
-                        }
-                        controller.tab = 1
-                    },
-                    onAddSpotifyTrackListToQueue = { tracks, label ->
-                        vm.addSpotifyTrackListToQueue(tracks, label)
-                    },
-                    onLoadSpotifyTrack = { track ->
-                        vm.loadSpotifyTrackMeta(track) { vid ->
-                            controller.startLocalPlayback(vid)
-                        }
-                        controller.tab = 1
-                    },
-                    onAddSpotifyTrackToQueue = { track ->
-                        vm.addSpotifyTrackMetaToQueue(track)
-                    },
-                    onLoadSearchSong = { song ->
-                        vm.loadSearchMusicSong(song) { vid ->
-                            controller.startLocalPlayback(vid)
-                        }
-                        controller.tab = 1
-                    },
-                    onAddSearchSongToQueue = { song ->
-                        vm.addSearchMusicSongToQueue(song)
+            AnimatedVisibility(
+                visible = !imeVisible || controller.tab == 0,
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(170)) + fadeOut(tween(140)),
+            ) {
+                RoomTabs(
+                    tab = controller.tab,
+                    unreadCount = controller.unreadChatCount,
+                    dark = wp.isDark,
+                    onSelect = {
+                        controller.tab = it
+                        if (it == 1) controller.unreadChatCount = 0
                     },
                 )
-            } else {
-                val currentSongTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: headerTitle
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                // Party view (kept alive across Browse tab switches to preserve PlayerSurfaceHost & chat scroll)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .zIndex(if (controller.tab == 1) 1f else 0f)
+                        .graphicsLayer { alpha = if (controller.tab == 1) 1f else 0f }
                         .background(Color.Transparent)
                         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
                 ) {
-                    if (!imeVisible || currentVideoId.isNotBlank()) {
+                    AnimatedVisibility(
+                        visible = !imeVisible || currentVideoId.isNotBlank(),
+                        enter = expandVertically(tween(210)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(170)) + fadeOut(tween(140)),
+                    ) {
                         PartyVideoCard(
                             player = player,
+                            videoSurface = if (!inPipMode && !controller.isFullscreen) sharedVideoHost else null,
                             currentVideoId = currentVideoId,
                             songTitle = currentSongTitle,
                             connected = connected,
@@ -785,231 +718,424 @@ fun RoomScreen(
                             paused = controller.paused,
                             buffering = controller.buffering,
                             crossfadeActive = controller.crossfadeActive,
-                        muted = controller.muted,
-                        musicVolume = controller.musicVolume,
-                        progress = progress,
-                        showReplay = controller.showReplay,
-                        availableQualities = controller.availableQualities,
-                        selectedQuality = controller.selectedQuality,
-                        activeQuality = controller.activeQuality,
-                        selectedAudioQuality = controller.selectedAudioQuality,
-                        activeAudioKbps = controller.activeAudioKbps,
-                        activeAudioCodec = controller.activeAudioCodec,
-                        isSpotifyTrack = isSpotifyTrack,
-                        zoomFill = controller.zoomFill,
-                        captionsAvailable = controller.captionsAvailable,
-                        captionsEnabled = controller.captionsEnabled,
-                        playbackSpeed = controller.playbackSpeed,
-                        tempBoost2x = controller.tempBoost2x,
-                        videoQueue = videoQueue,
-                        videoTitles = videoTitles,
-                        floatingReactions = controller.floatingReactions,
-                        compactForKeyboard = imeVisible,
-                        showQueueStrip = false,
+                            muted = controller.muted,
+                            musicVolume = controller.musicVolume,
+                            progress = progress,
+                            showReplay = controller.showReplay,
+                            availableQualities = controller.availableQualities,
+                            selectedQuality = controller.selectedQuality,
+                            activeQuality = controller.activeQuality,
+                            selectedAudioQuality = controller.selectedAudioQuality,
+                            activeAudioKbps = controller.activeAudioKbps,
+                            activeAudioCodec = controller.activeAudioCodec,
+                            isSpotifyTrack = isSpotifyTrack,
+                            zoomFill = controller.zoomFill,
+                            captionsAvailable = controller.captionsAvailable,
+                            captionsEnabled = controller.captionsEnabled,
+                            playbackSpeed = controller.playbackSpeed,
+                            tempBoost2x = controller.tempBoost2x,
+                            videoQueue = videoQueue,
+                            videoTitles = videoTitles,
+                            floatingReactions = controller.floatingReactions,
+                            compactForKeyboard = imeVisible,
+                            showQueueStrip = false,
+                            onOpenAddSong = { showAddSongSheet = true },
+                            onPrev = { controller.handlePrev() },
+                            onNext = { controller.handleNext() },
+                            onTogglePlay = { controller.togglePlay() },
+                            onSkipBack10 = { controller.skipBy(-10.0) },
+                            onSkipForward10 = { controller.skipBy(10.0) },
+                            onToggleMute = { controller.toggleMute() },
+                            onVolumeChange = {
+                                controller.userAdjustingVolume = true
+                                controller.setLocalMusicVolume(it)
+                            },
+                            onVolumeFinished = { controller.commitMusicVolume() },
+                            onToggleCaptions = { controller.toggleCaptions() },
+                            onToggleScaleMode = { controller.toggleScaleMode() },
+                            onEnterFullscreen = { controller.isFullscreen = true },
+                            onSelectQuality = { controller.handleSelectQuality(it) },
+                            onSelectAudioQuality = { controller.handleSelectAudioQuality(it, isSpotifyTrack) },
+                            onSelectSpeed = { controller.setSpeed(it) },
+                            onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
+                            onSeekChange = { progress.userSeeking = true; progress.seekValue = it },
+                            onSeekFinished = {
+                                val t = progress.seekValue.toDouble()
+                                progress.beginPendingSeek(t)
+                                controller.seekTo(t)
+                            },
+                            onReplay = { controller.replay() },
+                            relatedVideos = relatedVideos,
+                            canAutoplay = canAutoplayRecommended,
+                            onPlayRecommended = { rec, auto -> playRecommendedVideo(rec, auto) },
+                            onPlayFromQueue = { vid ->
+                                vm.playFromQueue(vid)
+                                controller.startLocalPlayback(vid)
+                                vm.addVideoSystemMessage(vid, "Playing from queue")
+                            },
+                            onRemoveFromQueue = { vid ->
+                                vm.removeFromQueue(vid)
+                            },
+                            onClearQueue = {
+                                vm.clearQueue()
+                                vm.addSystemMessage("Queue cleared")
+                            },
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = !imeVisible,
+                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(170)) + fadeOut(tween(140)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Transparent),
+                        ) {
+                            NowPlayingActionStrip(
+                                hasVideo = currentVideoId.isNotBlank(),
+                                playing = currentVideoId.isNotBlank() && !controller.paused,
+                                songTitle = currentSongTitle,
+                                isSpotifyTrack = isSpotifyTrack,
+                                isDriveTrack = isDriveTrack,
+                                crossfadeActive = controller.crossfadeActive,
+                                manualMixActive = controller.manualMixActive,
+                                manualMixPos = controller.manualMixPos,
+                                queueCount = videoQueue.size,
+                                onOpenQueue = { showQueueSheet = true },
+                                onOpenAddSong = { showAddSongSheet = true },
+                                onOpenAudioMixer = { showAudioMixerSheet = true },
+                            )
+
+                            PlayerStatusBanner(
+                                hasVideo = currentVideoId.isNotBlank(),
+                                progress = progress,
+                                playerStatus = controller.playerStatus,
+                                onRetry = { player.retry() },
+                                onOpenYoutubeSignIn = {
+                                    controller.tab = 0
+                                    browseHolder.openYoutubeSignIn()
+                                },
+                                onOpenGoogleDrive = { showDriveSheet = true },
+                            )
+
+                            ReactionsBar(
+                                expanded = reactionsExpanded,
+                                onToggleExpanded = { reactionsExpanded = !reactionsExpanded },
+                                onReact = { vm.sendReaction(it) },
+                            )
+                        }
+                    }
+
+                    RoomChatSection(
+                        chatEntries = chatEntries,
+                        listState = listState,
+                        seenMessageIds = controller.seenChatMessageIds,
+                        chatInput = chatInput,
+                        replyingTo = replyingTo,
+                        wallpaper = chatWallpaper,
+                        vnRecording = vnRecording,
+                        vnElapsedSec = vnElapsedSec,
+                        vnLiveAmp = vnLiveAmp,
+                        vnPlayingPath = vnPlayingPath,
+                        vnPlayProgress = vnPlayProgress,
+                        vnPlaySpeed = vnPlaySpeed,
+                        loadingHistoryMsgId = loadingHistoryMsgId,
+                        voiceEnabled = voiceManager.voiceEnabled,
+                        voiceStatus = voiceManager.voiceStatus,
+                        voiceMuted = voiceManager.selfMuted,
+                        remoteSpeaking = voiceManager.remoteSpeaking,
+                        remoteAudioLevel = voiceManager.remoteAudioLevel,
+                        remoteVoiceName = voiceManager.remoteVoiceName,
+                        voiceStatusText = voiceManager.statusMessage,
+                        micPermissionError = micPermError,
+                        micPermissionBlocked = micPermPermanentlyDenied,
+                        onDismissMicError = {
+                            micPermError = ""
+                            micPermPermanentlyDenied = false
+                            voiceManager.clearError()
+                        },
+                        onRequestMicPermission = {
+                            if (micPermPermanentlyDenied) openMicAppSettings() else ensureVoiceStarted()
+                        },
+                        onMicButtonClick = { onMicButtonClick() },
                         onOpenAddSong = { showAddSongSheet = true },
-                        onPrev = { controller.handlePrev() },
-                        onNext = { controller.handleNext() },
-                        onTogglePlay = { controller.togglePlay() },
-                        onSkipBack10 = { controller.skipBy(-10.0) },
-                        onSkipForward10 = { controller.skipBy(10.0) },
-                        onToggleMute = { controller.toggleMute() },
-                        onVolumeChange = {
-                            controller.userAdjustingVolume = true
-                            controller.setLocalMusicVolume(it)
+                        onOpenMixer = { showAudioMixerSheet = true },
+                        onToggleVoiceMute = { voiceManager.toggleMute() },
+                        onRetryVoice = { ensureVoiceStarted() },
+                        onReplyToMessage = { replyingTo = it },
+                        onLongPressMessage = { selectedActionMsg = it },
+                        onToggleReaction = { msgId, emoji -> vm.sendReactionOnMessage(msgId, emoji) },
+                        onPlaySongHistory = { msg ->
+                            vm.playSongHistoryMessage(msg) { vid ->
+                                controller.startLocalPlayback(vid)
+                            }
                         },
-                        onVolumeFinished = { controller.commitMusicVolume() },
-                        onToggleCaptions = { controller.toggleCaptions() },
-                        onToggleScaleMode = { controller.toggleScaleMode() },
-                        onEnterFullscreen = { controller.isFullscreen = true },
-                        onSelectQuality = { controller.handleSelectQuality(it) },
-                        onSelectAudioQuality = { controller.handleSelectAudioQuality(it, isSpotifyTrack) },
-                        onSelectSpeed = { controller.setSpeed(it) },
-                        onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
-                        onSeekChange = {
-                            progress.userSeeking = true
-                            progress.seekValue = it
+                        onToggleVoiceNotePlay = { path -> voiceNoteEngine.togglePlayback(path) },
+                        onCycleVoiceNoteSpeed = { voiceNoteEngine.cycleSpeed() },
+                        onStartVoiceNoteRecord = {
+                            val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (!micOk) {
+                                ensureVoiceStarted()
+                            } else if (!voiceNoteEngine.startRecording()) {
+                                Toast.makeText(context, "Unable to record voice note right now", Toast.LENGTH_SHORT).show()
+                            }
                         },
-                        onSeekFinished = {
-                            val t = progress.seekValue.toDouble()
-                            progress.userSeeking = false
-                            controller.seekTo(t)
+                        onCancelVoiceNoteRecord = { voiceNoteEngine.stopRecording(save = false) },
+                        onSendVoiceNoteRecord = {
+                            val rec = voiceNoteEngine.stopRecording(save = true)
+                            if (rec != null) {
+                                forceScrollToLatest = true
+                                vm.sendVoiceNote(rec.durationSec, rec.filePath)
+                            } else {
+                                Toast.makeText(context, "Hold a little longer to record", Toast.LENGTH_SHORT).show()
+                            }
                         },
-                        onReplay = { controller.replay() },
-                        relatedVideos = relatedVideos,
-                        canAutoplay = canAutoplayRecommended,
-                        onPlayRecommended = { rec, auto -> playRecommendedVideo(rec, auto) },
-                        onPlayFromQueue = { vid ->
-                            vm.playFromQueue(vid)
-                            controller.startLocalPlayback(vid)
-                            vm.addVideoSystemMessage(vid, "Playing from queue")
+                        onClearReply = { replyingTo = null },
+                        onChatInputChange = {
+                            chatInput = it
+                            vm.sendTypingState(it.isNotBlank())
                         },
-                        onRemoveFromQueue = { vid ->
-                            vm.removeFromQueue(vid)
+                        onSendChat = {
+                            val text = chatInput.trim()
+                            if (text.isNotBlank()) {
+                                val replyTarget = replyingTo
+                                val yt = parseYoutubeMessageLink(text)
+                                val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
+                                val gd = if (yt == null && sp == null) GoogleDriveManager.parseDriveLink(text) else null
+                                if (yt != null) {
+                                    if (yt.playlistId != null) {
+                                        vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
+                                            controller.startLocalPlayback(vid)
+                                        }
+                                    } else if (yt.videoId != null) {
+                                        vm.markYoutubeVideo(yt.videoId)
+                                        vm.loadVideo(yt.videoId)
+                                        controller.startLocalPlayback(yt.videoId)
+                                        vm.addVideoSystemMessage(yt.videoId, "You loaded")
+                                    }
+                                    val extraMsg = text.replace(yt.matchedUrl, "").trim()
+                                    if (extraMsg.isNotBlank()) {
+                                        forceScrollToLatest = true
+                                        vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
+                                    }
+                                } else if (sp != null) {
+                                    vm.loadSpotifyLink(sp) { vid ->
+                                        controller.startLocalPlayback(vid)
+                                    }
+                                    val extraMsg = text.replace(sp.matchedUrl, "").trim()
+                                    if (extraMsg.isNotBlank()) {
+                                        forceScrollToLatest = true
+                                        vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
+                                    }
+                                } else if (gd != null) {
+                                    val vid = vm.playDriveLinkId(gd.fileId)
+                                    controller.startLocalPlayback(vid)
+                                    val extraMsg = text.replace(gd.matchedUrl, "").trim()
+                                    if (extraMsg.isNotBlank()) {
+                                        forceScrollToLatest = true
+                                        vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
+                                    }
+                                } else {
+                                    forceScrollToLatest = true
+                                    vm.sendChat(formatChatWithReply(text, replyTarget))
+                                }
+                                chatInput = ""
+                                replyingTo = null
+                            }
                         },
-                        onClearQueue = {
-                            vm.clearQueue()
-                            vm.addSystemMessage("Queue cleared")
-                        },
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
-                if (!imeVisible) {
-                    Column(
+                // Browse view stays mounted after first visit so scroll/page state survives tab switches
+                if (browseMounted) {
+                    val isBrowseVisible = controller.tab == 0
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color.Transparent),
+                            .fillMaxSize()
+                            .zIndex(if (isBrowseVisible) 2f else 0f)
+                            .graphicsLayer {
+                                alpha = if (isBrowseVisible) 1f else 0f
+                                translationX = if (isBrowseVisible) 0f else size.width * 1.15f
+                            }
+                            .background(wp.bg),
                     ) {
-                        NowPlayingActionStrip(
-                            hasVideo = currentVideoId.isNotBlank(),
-                            playing = currentVideoId.isNotBlank() && !controller.paused,
-                            songTitle = currentSongTitle,
-                            isSpotifyTrack = isSpotifyTrack,
-                            isDriveTrack = isDriveTrack,
-                            crossfadeActive = controller.crossfadeActive,
-                            manualMixActive = controller.manualMixActive,
-                            manualMixPos = controller.manualMixPos,
-                            queueCount = videoQueue.size,
-                            onOpenQueue = { showQueueSheet = true },
-                            onOpenAddSong = { showAddSongSheet = true },
-                            onOpenAudioMixer = { showAudioMixerSheet = true },
-                        )
-
-                        PlayerStatusBanner(
-                            hasVideo = currentVideoId.isNotBlank(),
-                            progress = progress,
-                            playerStatus = controller.playerStatus,
-                            onRetry = { player.retry() },
-                            onOpenYoutubeSignIn = {
-                                controller.tab = 0
-                                browseHolder.openYoutubeSignIn()
+                        BrowseScreen(
+                            holder = browseHolder,
+                            onLoadVideo = { id ->
+                                vm.markYoutubeVideo(id)
+                                vm.loadVideo(id)
+                                controller.startLocalPlayback(id)
+                                vm.addVideoSystemMessage(id, "You loaded")
+                                controller.tab = 1
                             },
-                            onOpenGoogleDrive = { showDriveSheet = true },
-                        )
-
-                        ReactionsBar(
-                            expanded = reactionsExpanded,
-                            onToggleExpanded = { reactionsExpanded = !reactionsExpanded },
-                            onReact = { vm.sendReaction(it) },
+                            onAddToQueue = { id ->
+                                vm.markYoutubeVideo(id)
+                                when (vm.addToQueue(id)) {
+                                    MainViewModel.QueueAddResult.ADDED ->
+                                        vm.addVideoSystemMessage(id, "Added to queue")
+                                    MainViewModel.QueueAddResult.ALREADY_IN_QUEUE ->
+                                        vm.addSystemMessage("Song is already in the queue")
+                                    MainViewModel.QueueAddResult.QUEUE_FULL ->
+                                        vm.addSystemMessage("Queue is full (max ${vm.effectiveQueueCap()} songs)")
+                                }
+                            },
+                            onLoadPlaylist = { playlistId, seedId ->
+                                vm.loadPlaylist(playlistId, seedId) { vid ->
+                                    controller.startLocalPlayback(vid)
+                                }
+                                controller.tab = 1
+                            },
+                            onAddPlaylistToQueue = { playlistId, seedId ->
+                                vm.addPlaylistToQueue(playlistId, seedId)
+                            },
+                            onLoadSpotifyLink = { sp, fallbackTracks, fallbackTitle ->
+                                vm.loadSpotifyLink(sp, fallbackTracks, fallbackTitle) { vid ->
+                                    controller.startLocalPlayback(vid)
+                                }
+                                controller.tab = 1
+                            },
+                            onAddSpotifyLinkToQueue = { sp, fallbackTracks, fallbackTitle ->
+                                vm.addSpotifyToQueue(sp, fallbackTracks, fallbackTitle)
+                            },
+                            onLoadSpotifyTrackList = { tracks, label ->
+                                vm.loadSpotifyTrackList(tracks, label) { vid ->
+                                    controller.startLocalPlayback(vid)
+                                }
+                                controller.tab = 1
+                            },
+                            onAddSpotifyTrackListToQueue = { tracks, label ->
+                                vm.addSpotifyTrackListToQueue(tracks, label)
+                            },
+                            onLoadSpotifyTrack = { track ->
+                                vm.loadSpotifyTrackMeta(track) { vid ->
+                                    controller.startLocalPlayback(vid)
+                                }
+                                controller.tab = 1
+                            },
+                            onAddSpotifyTrackToQueue = { track ->
+                                vm.addSpotifyTrackMetaToQueue(track)
+                            },
+                            onLoadSearchSong = { song ->
+                                vm.loadSearchMusicSong(song) { vid ->
+                                    controller.startLocalPlayback(vid)
+                                }
+                                controller.tab = 1
+                            },
+                            onAddSearchSongToQueue = { song ->
+                                vm.addSearchMusicSongToQueue(song)
+                            },
                         )
                     }
                 }
-
-                RoomChatSection(
-                    chatEntries = chatEntries,
-                    listState = listState,
-                    chatInput = chatInput,
-                    replyingTo = replyingTo,
-                    wallpaper = chatWallpaper,
-                    vnRecording = vnRecording,
-                    vnElapsedSec = vnElapsedSec,
-                    vnLiveAmp = vnLiveAmp,
-                    vnPlayingPath = vnPlayingPath,
-                    vnPlayProgress = vnPlayProgress,
-                    vnPlaySpeed = vnPlaySpeed,
-                    loadingHistoryMsgId = loadingHistoryMsgId,
-                    voiceEnabled = voiceManager.voiceEnabled,
-                    voiceStatus = voiceManager.voiceStatus,
-                    voiceMuted = voiceManager.selfMuted,
-                    remoteSpeaking = voiceManager.remoteSpeaking,
-                    remoteAudioLevel = voiceManager.remoteAudioLevel,
-                    remoteVoiceName = voiceManager.remoteVoiceName,
-                    voiceStatusText = voiceManager.statusMessage,
-                    micPermissionError = micPermError,
-                    micPermissionBlocked = micPermPermanentlyDenied,
-                    onDismissMicError = {
-                        micPermError = ""
-                        micPermPermanentlyDenied = false
-                        voiceManager.clearError()
-                    },
-                    onRequestMicPermission = {
-                        if (micPermPermanentlyDenied) openMicAppSettings() else ensureVoiceStarted()
-                    },
-                    onMicButtonClick = { onMicButtonClick() },
-                    onOpenAddSong = { showAddSongSheet = true },
-                    onOpenMixer = { showAudioMixerSheet = true },
-                    onToggleVoiceMute = { voiceManager.toggleMute() },
-                    onRetryVoice = { ensureVoiceStarted() },
-                    onReplyToMessage = { replyingTo = it },
-                    onLongPressMessage = { selectedActionMsg = it },
-                    onToggleReaction = { msgId, emoji -> vm.sendReactionOnMessage(msgId, emoji) },
-                    onPlaySongHistory = { msg ->
-                        vm.playSongHistoryMessage(msg) { vid ->
-                            controller.startLocalPlayback(vid)
-                        }
-                    },
-                    onToggleVoiceNotePlay = { path -> voiceNoteEngine.togglePlayback(path) },
-                    onCycleVoiceNoteSpeed = { voiceNoteEngine.cycleSpeed() },
-                    onStartVoiceNoteRecord = {
-                        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                            PackageManager.PERMISSION_GRANTED
-                        if (!micOk) {
-                            ensureVoiceStarted()
-                        } else if (!voiceNoteEngine.startRecording()) {
-                            Toast.makeText(context, "Unable to record voice note right now", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onCancelVoiceNoteRecord = { voiceNoteEngine.stopRecording(save = false) },
-                    onSendVoiceNoteRecord = {
-                        val rec = voiceNoteEngine.stopRecording(save = true)
-                        if (rec != null) {
-                            vm.sendVoiceNote(rec.durationSec, rec.filePath)
-                        } else {
-                            Toast.makeText(context, "Hold a little longer to record", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onClearReply = { replyingTo = null },
-                    onChatInputChange = {
-                        chatInput = it
-                        vm.sendTypingState(it.isNotBlank())
-                    },
-                    onSendChat = {
-                        val text = chatInput.trim()
-                        if (text.isNotBlank()) {
-                            val replyTarget = replyingTo
-                            val yt = parseYoutubeMessageLink(text)
-                            val sp = if (yt == null) SpotifyResolver.parseSpotifyLink(text) else null
-                            val gd = if (yt == null && sp == null) GoogleDriveManager.parseDriveLink(text) else null
-                            if (yt != null) {
-                                if (yt.playlistId != null) {
-                                    vm.loadPlaylist(yt.playlistId, yt.videoId) { vid ->
-                                        controller.startLocalPlayback(vid)
-                                    }
-                                } else if (yt.videoId != null) {
-                                    vm.markYoutubeVideo(yt.videoId)
-                                    vm.loadVideo(yt.videoId)
-                                    controller.startLocalPlayback(yt.videoId)
-                                    vm.addVideoSystemMessage(yt.videoId, "You loaded")
-                                }
-                                val extraMsg = text.replace(yt.matchedUrl, "").trim()
-                                if (extraMsg.isNotBlank()) {
-                                    vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
-                                }
-                            } else if (sp != null) {
-                                vm.loadSpotifyLink(sp) { vid ->
-                                    controller.startLocalPlayback(vid)
-                                }
-                                val extraMsg = text.replace(sp.matchedUrl, "").trim()
-                                if (extraMsg.isNotBlank()) {
-                                    vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
-                                }
-                            } else if (gd != null) {
-                                val vid = vm.playDriveLinkId(gd.fileId)
-                                controller.startLocalPlayback(vid)
-                                val extraMsg = text.replace(gd.matchedUrl, "").trim()
-                                if (extraMsg.isNotBlank()) {
-                                    vm.sendChat(formatChatWithReply(extraMsg, replyTarget))
-                                }
-                            } else {
-                                vm.sendChat(formatChatWithReply(text, replyTarget))
-                            }
-                            chatInput = ""
-                            replyingTo = null
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
+
+        // Fullscreen landscape overlay (keeps Room tree & sheets alive underneath)
+        if (controller.isFullscreen && currentVideoId.isNotBlank() && !inPipMode) {
+            FullscreenPlayerScreen(
+                player = player,
+                videoSurface = sharedVideoHost,
+                videoId = currentVideoId,
+                songTitle = currentSongTitle,
+                canPrev = videoHistory.isNotEmpty(),
+                canNext = videoQueue.isNotEmpty(),
+                paused = controller.paused,
+                buffering = controller.buffering,
+                muted = controller.muted,
+                musicVolume = controller.musicVolume,
+                progress = progress,
+                showReplay = controller.showReplay,
+                availableQualities = controller.availableQualities,
+                selectedQuality = controller.selectedQuality,
+                activeQuality = controller.activeQuality,
+                selectedAudioQuality = controller.selectedAudioQuality,
+                activeAudioKbps = controller.activeAudioKbps,
+                activeAudioCodec = controller.activeAudioCodec,
+                isSpotifyTrack = isSpotifyTrack,
+                zoomFill = controller.zoomFill,
+                captionsAvailable = controller.captionsAvailable,
+                captionsEnabled = controller.captionsEnabled,
+                playbackSpeed = controller.playbackSpeed,
+                tempBoost2x = controller.tempBoost2x,
+                floatingReactions = controller.floatingReactions,
+                onPrev = { controller.handlePrev() },
+                onNext = { controller.handleNext() },
+                onTogglePlay = { controller.togglePlay() },
+                onSkipBack10 = { controller.skipBy(-10.0) },
+                onSkipForward10 = { controller.skipBy(10.0) },
+                onToggleMute = { controller.toggleMute() },
+                onVolumeChange = {
+                    controller.userAdjustingVolume = true
+                    controller.setLocalMusicVolume(it)
+                },
+                onVolumeFinished = { controller.commitMusicVolume() },
+                onToggleCaptions = { controller.toggleCaptions() },
+                onToggleScaleMode = { controller.toggleScaleMode() },
+                onSelectQuality = { controller.handleSelectQuality(it) },
+                onSelectAudioQuality = { controller.handleSelectAudioQuality(it, isSpotifyTrack) },
+                onSelectSpeed = { controller.setSpeed(it) },
+                onSetTempBoost2x = { controller.setTempSpeedBoost2x(it) },
+                onSeekChange = { progress.userSeeking = true; progress.seekValue = it },
+                onSeekFinished = {
+                    val t = progress.seekValue.toDouble()
+                    progress.beginPendingSeek(t)
+                    controller.seekTo(t)
+                },
+                onReplay = { controller.replay() },
+                relatedVideos = relatedVideos,
+                canAutoplay = canAutoplayRecommended,
+                onPlayRecommended = { rec, auto -> playRecommendedVideo(rec, auto) },
+                onReact = { vm.sendReaction(it) },
+                onExitFullscreen = { controller.isFullscreen = false },
+                accentColor = wp.accent,
+            )
+        }
+
+        // Picture-in-Picture overlay (preserves open sheets, reactions, and avoids squishing empty room)
+        if (inPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (currentVideoId.isNotBlank()) {
+                    sharedVideoHost(Modifier.fillMaxSize())
+                    if (controller.showReplay) {
+                        ReplayOverlay(
+                            onReplay = { controller.replay() },
+                            relatedVideos = relatedVideos,
+                            canAutoplay = canAutoplayRecommended,
+                            onPlayRecommended = { rec, auto -> playRecommendedVideo(rec, auto) },
+                            isFullscreen = false,
+                            compact = true,
+                            accentColor = wp.accent,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                    if (controller.floatingReactions.isNotEmpty()) {
+                        FloatingReactionsOverlay(
+                            reactions = controller.floatingReactions,
+                            accentColor = wp.accent,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = roomTitle.ifBlank { "Watch Party" },
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
+            }
         }
     }
 
@@ -1205,22 +1331,22 @@ fun RoomScreen(
         AlertDialog(
             onDismissRequest = { showClearChatDialog = false },
             shape = RoundedCornerShape(28.dp),
-            containerColor = IosGlass.DarkSheet,
-            titleContentColor = Color.White,
-            textContentColor = Wa.DarkText,
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
             title = { Text("Clear chat?") },
-            text = { Text("Previous messages in this room will be cleared on both devices.") },
+            text = { Text("Previous messages in this room will be cleared on both devices.", color = wp.muted) },
             confirmButton = {
                 TextButton(onClick = {
                     showClearChatDialog = false
                     vm.clearChat()
                 }) {
-                    Text("Clear", color = Wa.Red)
+                    Text(stringResource(R.string.action_clear), color = Wa.Red, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearChatDialog = false }) {
-                    Text("Cancel", color = Wa.DarkMuted)
+                    Text(stringResource(R.string.action_cancel), color = wp.muted)
                 }
             },
         )
@@ -1313,6 +1439,7 @@ private fun RoomHeader(
     mixerHighlight: Boolean,
     showRetry: Boolean,
     canPip: Boolean,
+    dark: Boolean = true,
     onBack: () -> Unit,
     onHeaderClick: () -> Unit = {},
     onToggleSearch: () -> Unit = {},
@@ -1320,6 +1447,13 @@ private fun RoomHeader(
     onOpenMixer: () -> Unit,
     onEnterPip: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val ink = if (dark) Wa.DarkText else Wa.Ink
+    val muted = if (dark) Wa.DarkMuted else Wa.Muted
+    val greenInk = if (dark) Wa.Green else Wa.GreenDark
+    val dotBg = if (dark) IosGlass.DarkBg else Wa.LightBg
+    val typingOne = stringResource(R.string.room_chat_typing_one, typingName)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1332,17 +1466,18 @@ private fun RoomHeader(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = "Back",
             onClick = onBack,
-            dark = true,
-            tint = Wa.DarkText,
-            size = 36.dp,
-            iconSize = 18.dp,
+            dark = dark,
+            tint = ink,
+            size = 34.dp,
+            iconSize = 17.dp,
+            minTouchTarget = 38.dp,
         )
-        Spacer(Modifier.width(8.dp))
-        Box(modifier = Modifier.size(36.dp)) {
+        Spacer(Modifier.width(6.dp))
+        Box(modifier = Modifier.size(34.dp)) {
             InitialsAvatar(
                 name = title,
-                size = 34.dp,
-                colors = listOf(Wa.Accent, Color(0xFF0B1016)),
+                size = 32.dp,
+                colors = listOf(wp.accent, Color(0xFF0B1016)),
                 modifier = Modifier.align(Alignment.Center),
             )
             Box(
@@ -1350,7 +1485,7 @@ private fun RoomHeader(
                     .align(Alignment.BottomEnd)
                     .size(11.dp)
                     .clip(CircleShape)
-                    .background(IosGlass.DarkBg)
+                    .background(dotBg)
                     .padding(1.5.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1358,32 +1493,31 @@ private fun RoomHeader(
                     online = connected,
                     size = 8.dp,
                     color = when {
-                        remoteSpeaking -> Wa.Accent
+                        remoteSpeaking -> wp.accent
                         connected -> Wa.Green
                         else -> Wa.Red
                     },
                 )
             }
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Column(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onHeaderClick)
+                .clickable(onClick = if (showRetry) onRetryConnect else onHeaderClick)
                 .padding(horizontal = 2.dp, vertical = 2.dp),
         ) {
             Text(
                 text = title,
-                color = Wa.DarkText,
-                fontSize = 15.5.sp,
+                color = ink,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Lock, contentDescription = null, tint = Wa.DarkMuted, modifier = Modifier.size(10.dp))
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = muted, modifier = Modifier.size(10.dp))
                 Spacer(Modifier.width(4.dp))
                 val friendHere = connected && peerCount > 1
                 val voiceTag = when {
@@ -1397,98 +1531,104 @@ private fun RoomHeader(
                 val syncTag = if (microSyncActive && connected) " · Syncing" else ""
                 Text(
                     text = when {
-                        typingName.isNotBlank() -> "$typingName is typing…"
+                        typingName.isNotBlank() -> typingOne
+                        showRetry -> "$connection · Retry"
                         friendHere -> "$peerCount in room$voiceTag$syncTag"
                         connected -> "Waiting…$voiceTag"
                         else -> connection
                     },
                     color = when {
-                        typingName.isNotBlank() -> Wa.Green
-                        voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> Wa.Amber
-                        remoteSpeaking || microSyncActive -> Wa.Accent
-                        voiceStatus == VoiceStatus.CONNECTED -> Wa.Green
-                        friendHere -> Wa.Green
-                        connected -> Wa.DarkMuted
+                        typingName.isNotBlank() -> greenInk
+                        voiceMuted && (voiceStatus == VoiceStatus.CONNECTED || voiceStatus == VoiceStatus.WAITING_FRIEND) -> wp.amber
+                        remoteSpeaking || microSyncActive -> wp.accent
+                        voiceStatus == VoiceStatus.CONNECTED -> greenInk
+                        friendHere -> greenInk
+                        connected -> muted
                         else -> Wa.Red
                     },
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        Spacer(Modifier.width(4.dp))
         IosGlassCircleIcon(
             icon = Icons.Filled.Search,
-            contentDescription = "Search chat",
+            contentDescription = stringResource(R.string.room_search_hint),
             onClick = onToggleSearch,
-            dark = true,
-            tint = Wa.DarkMuted,
-            size = 36.dp,
-            iconSize = 18.dp,
+            dark = dark,
+            tint = muted,
+            size = 34.dp,
+            iconSize = 17.dp,
+            minTouchTarget = 38.dp,
         )
-        Spacer(Modifier.width(6.dp))
         if (showRetry) {
+            Spacer(Modifier.width(4.dp))
+            IosGlassCircleIcon(
+                icon = Icons.Filled.Refresh,
+                contentDescription = "Retry connection",
+                onClick = onRetryConnect,
+                dark = dark,
+                tint = wp.accent,
+                size = 34.dp,
+                iconSize = 17.dp,
+                accentBorder = wp.accent.copy(alpha = 0.44f),
+                minTouchTarget = 38.dp,
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = 38.dp, minHeight = 38.dp)
+                .hyperClickable(pressedScale = 0.92f, onClick = onOpenMixer),
+            contentAlignment = Alignment.Center,
+        ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .hyperClickable(pressedScale = 0.92f, onClick = onRetryConnect)
+                    .size(34.dp)
                     .iosGlassSurface(
                         CircleShape,
-                        dark = true,
-                        accentBorder = Wa.Accent.copy(alpha = 0.44f),
+                        dark = dark,
+                        accentBorder = if (mixerHighlight) wp.accent else null,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Filled.Refresh,
-                    contentDescription = "Retry connection",
-                    tint = Wa.Accent,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-        }
-        // Compact Mixer icon button (saves ~45dp so room status never clips)
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .hyperClickable(pressedScale = 0.92f, onClick = onOpenMixer)
-                .iosGlassSurface(
-                    CircleShape,
-                    dark = true,
-                    accentBorder = if (mixerHighlight) Wa.Accent else null,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            MixerVectorIcon(
-                color = Wa.Accent,
-                modifier = Modifier.size(18.dp),
-            )
-            if (mixerHighlight) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(Wa.Accent),
-                )
-            }
-        }
-        if (canPip) {
-            Spacer(Modifier.width(6.dp))
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .hyperClickable(pressedScale = 0.92f, onClick = onEnterPip)
-                    .iosGlassSurface(CircleShape, dark = true),
-                contentAlignment = Alignment.Center,
-            ) {
-                PipVectorIcon(
-                    color = Wa.DarkText,
+                MixerVectorIcon(
+                    color = wp.accent,
                     modifier = Modifier.size(17.dp),
                 )
+                if (mixerHighlight) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(wp.accent),
+                    )
+                }
+            }
+        }
+        if (canPip && !showRetry) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 38.dp, minHeight = 38.dp)
+                    .hyperClickable(pressedScale = 0.92f, onClick = onEnterPip),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .iosGlassSurface(CircleShape, dark = dark),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PipVectorIcon(
+                        color = ink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -1498,18 +1638,22 @@ private fun RoomHeader(
 private fun RoomTabs(
     tab: Int,
     unreadCount: Int,
+    dark: Boolean = true,
     onSelect: (Int) -> Unit,
 ) {
-    val partyLabel = if (unreadCount > 0 && tab != 1) "Party · $unreadCount" else "Party"
+    val browseLabel = stringResource(R.string.tab_browse)
+    val baseParty = stringResource(R.string.tab_party)
+    val partyLabel = if (unreadCount > 0 && tab != 1) "$baseParty · $unreadCount" else baseParty
+    val wp = LocalWpColors.current
     SlidingSegmentedTabs(
-        labels = listOf("Browse", partyLabel),
+        labels = listOf(browseLabel, partyLabel),
         selectedIndex = tab,
-        activeBg = Color(0x28FFFFFF),
-        activeBorder = Wa.Accent.copy(alpha = 0.48f),
-        activeTextColor = Color.White,
-        inactiveTextColor = Wa.DarkMuted,
-        trackBg = IosGlass.DarkGlass,
-        trackBorder = Color(0x22FFFFFF),
+        activeBg = if (dark) Color(0x28FFFFFF) else Color.White,
+        activeBorder = wp.accent.copy(alpha = 0.48f),
+        activeTextColor = if (dark) Color.White else Wa.Ink,
+        inactiveTextColor = wp.muted,
+        trackBg = if (dark) IosGlass.DarkGlass else IosGlass.LightGlass,
+        trackBorder = if (dark) Color(0x22FFFFFF) else Wa.LightLine,
         onSelect = onSelect,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         height = 36.dp,
@@ -1521,6 +1665,7 @@ private fun RoomTabs(
 @Composable
 private fun PartyVideoCard(
     player: ExoYoutubePlayer,
+    videoSurface: (@Composable (Modifier) -> Unit)? = null,
     currentVideoId: String,
     songTitle: String,
     connected: Boolean,
@@ -1590,11 +1735,21 @@ private fun PartyVideoCard(
         0f
     }
 
-    val videoShape = if (compactForKeyboard) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp)
+    val cardRadius by animateDpAsState(
+        targetValue = if (compactForKeyboard) 0.dp else 18.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "videoCardRadius",
+    )
+    val cardHPad by animateDpAsState(
+        targetValue = if (compactForKeyboard) 0.dp else 10.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "videoCardPad",
+    )
+    val videoShape = RoundedCornerShape(cardRadius)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (compactForKeyboard) 0.dp else 10.dp)
+            .padding(horizontal = cardHPad)
             .clip(videoShape)
             .background(Color.Black)
             .border(
@@ -1643,7 +1798,6 @@ private fun PartyVideoCard(
                             color = Wa.DarkText,
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.SansSerif,
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
@@ -1654,7 +1808,6 @@ private fun PartyVideoCard(
                             color = Wa.DarkMuted,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
-                            fontFamily = FontFamily.SansSerif,
                         )
                         Spacer(Modifier.height(12.dp))
                         Row(
@@ -1677,28 +1830,27 @@ private fun PartyVideoCard(
                                 color = Wa.Accent.onAccentInk(),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.SansSerif,
                             )
                         }
                     }
                 }
             } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (compactForKeyboard) {
-                                Modifier.height(116.dp)
-                            } else {
-                                Modifier.aspectRatio(16f / 9f)
-                            }
-                        ),
-                ) {
-                    PlayerSurfaceHost(
-                        player = player,
-                        modifier = Modifier.fillMaxSize(),
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val expandedHeight = maxWidth * 9f / 16f
+                    val animatedHeight by animateDpAsState(
+                        targetValue = if (compactForKeyboard) 116.dp else expandedHeight,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "videoPlayerHeight",
                     )
-                    if (showReplay) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(animatedHeight),
+                    ) {
+                        if (videoSurface != null) {
+                            videoSurface(Modifier.fillMaxSize())
+                        }
+                        if (showReplay) {
                         ReplayOverlay(
                             onReplay = onReplay,
                             relatedVideos = relatedVideos,
@@ -1753,6 +1905,7 @@ private fun PartyVideoCard(
                             onSeekFinished = onSeekFinished,
                             modifier = Modifier.matchParentSize(),
                         )
+                        }
                     }
                 }
             }
@@ -1799,13 +1952,14 @@ private fun NowPlayingActionStrip(
     onOpenAddSong: () -> Unit,
     onOpenAudioMixer: () -> Unit = {},
 ) {
+    val wp = LocalWpColors.current
     val djStyle by AppSettingsStore.djMixStyleFlow.collectAsState()
     val mixVisualActive = crossfadeActive || manualMixActive
     val eqColor = when {
-        mixVisualActive -> Wa.Accent
+        mixVisualActive -> wp.accent
         isDriveTrack -> Color(0xFF4285F4)
         isSpotifyTrack -> Color(0xFF1DB954)
-        else -> Wa.Accent
+        else -> wp.accent
     }
 
     Row(
@@ -1814,8 +1968,8 @@ private fun NowPlayingActionStrip(
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .iosGlassSurface(
                 shape = RoundedCornerShape(18.dp),
-                dark = true,
-                accentBorder = if (mixVisualActive) Wa.Accent else null,
+                dark = wp.isDark,
+                accentBorder = if (mixVisualActive) wp.accent else null,
             )
             .clickable(enabled = manualMixActive) { onOpenAudioMixer() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1836,19 +1990,18 @@ private fun NowPlayingActionStrip(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(Wa.DarkMuted),
+                    .background(wp.muted),
             )
         }
         Spacer(Modifier.width(9.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = if (hasVideo) songTitle.ifBlank { "Now Playing" } else "Ready for music",
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                fontFamily = FontFamily.SansSerif,
             )
             Text(
                 text = when {
@@ -1860,11 +2013,10 @@ private fun NowPlayingActionStrip(
                     isSpotifyTrack -> "Spotify Sync · High Clarity"
                     else -> "YouTube Sync · Live"
                 },
-                color = if (mixVisualActive) Wa.Accent else Wa.DarkMuted,
+                color = if (mixVisualActive) wp.accent else wp.muted,
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                fontFamily = FontFamily.SansSerif,
             )
         }
         Spacer(Modifier.width(6.dp))
@@ -1873,8 +2025,8 @@ private fun NowPlayingActionStrip(
                 .hyperClickable(pressedScale = 0.93f, onClick = onOpenQueue)
                 .iosGlassSurface(
                     shape = RoundedCornerShape(12.dp),
-                    dark = true,
-                    accentBorder = if (queueCount > 0) Wa.Accent.copy(alpha = 0.36f) else null,
+                    dark = wp.isDark,
+                    accentBorder = if (queueCount > 0) wp.accent.copy(alpha = 0.36f) else null,
                 )
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
@@ -1882,18 +2034,16 @@ private fun NowPlayingActionStrip(
                 AnimatedCounterText(
                     count = queueCount,
                     prefix = "Queue · ",
-                    color = Wa.Accent,
+                    color = wp.accent,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.SansSerif,
                 )
             } else {
                 Text(
                     text = "Queue",
-                    color = Wa.DarkText,
+                    color = wp.ink,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.SansSerif,
                 )
             }
         }
@@ -1902,15 +2052,14 @@ private fun NowPlayingActionStrip(
             modifier = Modifier
                 .hyperClickable(pressedScale = 0.93f, onClick = onOpenAddSong)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Wa.Accent)
+                .background(wp.accent)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
             Text(
                 text = "+ Add",
-                color = Wa.Accent.onAccentInk(),
+                color = wp.accent.onAccentInk(),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
             )
         }
     }
@@ -1933,8 +2082,14 @@ private fun PlayerStatusBanner(
     val isDrivePrompt = playerStatus.contains("drive", ignoreCase = true)
     val isBlockMsg = !isDrivePrompt && (playerStatus.contains("block", ignoreCase = true) ||
         playerStatus.contains("sign-in", ignoreCase = true))
-    val bannerBg = if (infoOnly) Color(0xFF0B1016).copy(alpha = 0.72f) else Color(0xFF281219)
-    val bannerBorder = if (infoOnly) Color(0xFF24364E) else Wa.Red.copy(alpha = 0.45f)
+    val wp = LocalWpColors.current
+    val bannerBg = when {
+        infoOnly && wp.isDark -> Color(0xFF0B1016).copy(alpha = 0.80f)
+        infoOnly -> IosGlass.LightGlassStrong
+        wp.isDark -> Color(0xFF281219)
+        else -> Color(0xFFFEECEE)
+    }
+    val bannerBorder = if (infoOnly) wp.line else Wa.Red.copy(alpha = 0.45f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1947,10 +2102,9 @@ private fun PlayerStatusBanner(
     ) {
         Text(
             text = playerStatus,
-            color = if (infoOnly) Wa.DarkMuted else Color(0xFFFFB0BE),
+            color = if (infoOnly) wp.muted else if (wp.isDark) Color(0xFFFFB0BE) else Wa.Red,
             fontSize = 11.5.sp,
             lineHeight = 15.sp,
-            fontFamily = FontFamily.SansSerif,
             modifier = Modifier.weight(1f),
         )
         if (!infoOnly) {
@@ -2012,23 +2166,43 @@ private sealed interface ChatListEntry {
     }
 }
 
-private val CHAT_DATE_FMT = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM yyyy", Locale.getDefault())
+private val CHAT_DATE_FMT = object : ThreadLocal<Pair<String, SimpleDateFormat>>() {
+    override fun initialValue(): Pair<String, SimpleDateFormat> {
+        val loc = Locale.getDefault()
+        return loc.toLanguageTag() to SimpleDateFormat("d MMM yyyy", loc)
+    }
 }
 
-private fun formatChatDateLabel(tsMs: Long, todayCal: Calendar): String {
+private fun formatChatDateLabel(
+    tsMs: Long,
+    todayCal: Calendar,
+    todayLabel: String = "Today",
+    yesterdayLabel: String = "Yesterday",
+): String {
     val msgCal = Calendar.getInstance().apply { timeInMillis = tsMs }
     val sameDay = msgCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
         msgCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR)
-    if (sameDay) return "Today"
+    if (sameDay) return todayLabel
     val yesterdayCal = (todayCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
     val isYesterday = msgCal.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
         msgCal.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR)
-    if (isYesterday) return "Yesterday"
-    return CHAT_DATE_FMT.get()?.format(Date(tsMs)).orEmpty()
+    if (isYesterday) return yesterdayLabel
+    val loc = Locale.getDefault()
+    val tag = loc.toLanguageTag()
+    val cached = CHAT_DATE_FMT.get()
+    val fmt = if (cached != null && cached.first == tag) {
+        cached.second
+    } else {
+        SimpleDateFormat("d MMM yyyy", loc).also { CHAT_DATE_FMT.set(tag to it) }
+    }
+    return fmt.format(Date(tsMs))
 }
 
-private fun buildChatEntries(messages: List<ChatMsg>): List<ChatListEntry> {
+private fun buildChatEntries(
+    messages: List<ChatMsg>,
+    todayLabel: String = "Today",
+    yesterdayLabel: String = "Yesterday",
+): List<ChatListEntry> {
     if (messages.isEmpty()) return emptyList()
     val todayCal = Calendar.getInstance()
     val out = ArrayList<ChatListEntry>(messages.size + 4)
@@ -2046,7 +2220,7 @@ private fun buildChatEntries(messages: List<ChatMsg>): List<ChatListEntry> {
                 out.add(
                     ChatListEntry.DateHeader(
                         key = entryKey,
-                        label = formatChatDateLabel(msg.ts, todayCal),
+                        label = formatChatDateLabel(msg.ts, todayCal, todayLabel, yesterdayLabel),
                     ),
                 )
             }
@@ -2057,9 +2231,10 @@ private fun buildChatEntries(messages: List<ChatMsg>): List<ChatListEntry> {
 }
 
 @Composable
-private fun ChatDatePill(label: String) {
+private fun ChatDatePill(label: String, modifier: Modifier = Modifier) {
+    val wp = LocalWpColors.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         contentAlignment = Alignment.Center,
@@ -2067,16 +2242,15 @@ private fun ChatDatePill(label: String) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xD9151F28))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                .background(if (wp.isDark) Color(0xD9151F28) else Color(0xEBFFFFFF))
+                .border(1.dp, if (wp.isDark) Color.White.copy(alpha = 0.08f) else Wa.LightLine, RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 3.dp),
         ) {
             Text(
                 text = label,
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.SansSerif,
             )
         }
     }
@@ -2088,72 +2262,86 @@ private fun ReactionsBar(
     onToggleExpanded: () -> Unit = {},
     onReact: (String) -> Unit,
 ) {
-    if (!expanded) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0B1016).copy(alpha = 0.65f))
-                    .border(1.dp, Color(0xFF24364E), RoundedCornerShape(12.dp))
-                    .clickable(onClick = onToggleExpanded)
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text("Reactions", color = Wa.DarkMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = "Expand reactions",
-                    tint = Wa.DarkMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-        return
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        REACTION_EMOJIS.forEach { emoji ->
+    val wp = LocalWpColors.current
+    val chipBg = if (wp.isDark) Color(0xFF0B1016).copy(alpha = 0.72f) else Color(0xE6FFFFFF)
+    val chipBorder = if (wp.isDark) Color(0xFF24364E) else Wa.LightLine
+
+    AnimatedContent(
+        targetState = expanded,
+        transitionSpec = {
+            (expandVertically(tween(180)) + fadeIn(tween(160))) togetherWith
+                (shrinkVertically(tween(150)) + fadeOut(tween(130)))
+        },
+        label = "reactionsBarExpand",
+    ) { isExpanded ->
+        if (!isExpanded) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
-                    .hyperClickable(pressedScale = 0.90f, haptic = true) {
-                        onReact(emoji)
-                    }
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF0B1016).copy(alpha = 0.75f))
-                    .border(1.dp, Color(0xFF24364E), RoundedCornerShape(16.dp)),
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = emoji, fontSize = 15.5.sp)
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(chipBg)
+                        .border(1.dp, chipBorder, RoundedCornerShape(14.dp))
+                        .clickable(onClick = onToggleExpanded)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Reactions", color = wp.muted, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "Expand reactions",
+                        tint = wp.muted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
-        }
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF0B1016).copy(alpha = 0.65f))
-                .border(1.dp, Color(0xFF24364E), CircleShape)
-                .clickable(onClick = onToggleExpanded),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowUp,
-                contentDescription = "Collapse reactions",
-                tint = Wa.DarkMuted,
-                modifier = Modifier.size(16.dp),
-            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                REACTION_EMOJIS.forEach { emoji ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .hyperClickable(pressedScale = 0.90f, haptic = true) {
+                                onReact(emoji)
+                            }
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(chipBg)
+                            .border(1.dp, chipBorder, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = emoji, fontSize = 16.sp)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(chipBg)
+                        .border(1.dp, chipBorder, CircleShape)
+                        .clickable(onClick = onToggleExpanded),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowUp,
+                        contentDescription = "Collapse reactions",
+                        tint = wp.muted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -2163,6 +2351,7 @@ private fun ReactionsBar(
 private fun RoomChatSection(
     chatEntries: List<ChatListEntry>,
     listState: LazyListState,
+    seenMessageIds: MutableSet<String>,
     chatInput: String,
     replyingTo: ChatMsg?,
     wallpaper: ChatWallpaper,
@@ -2203,13 +2392,14 @@ private fun RoomChatSection(
     onSendChat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val wp = LocalWpColors.current
     val haptic = LocalHapticFeedback.current
     val chatScope = rememberCoroutineScope()
     val showScrollToBottom by remember(chatEntries.size) {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 4 && lastVisible < total - 2
+            total > 0 && listState.canScrollForward && (lastVisible < total - 2 || listState.firstVisibleItemIndex > 0)
         }
     }
 
@@ -2222,7 +2412,7 @@ private fun RoomChatSection(
         ) {
             ChatWallpaperBackdrop(
                 wallpaper = wallpaper,
-                isDark = true,
+                isDark = wp.isDark,
                 modifier = Modifier.fillMaxSize(),
             )
             LazyColumn(
@@ -2236,10 +2426,9 @@ private fun RoomChatSection(
                         Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                             Text(
                                 "Say hi or paste a YouTube / Spotify link",
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
-                                fontFamily = FontFamily.SansSerif,
                             )
                         }
                     }
@@ -2255,12 +2444,21 @@ private fun RoomChatSection(
                     },
                 ) { entry ->
                     when (entry) {
-                        is ChatListEntry.DateHeader -> ChatDatePill(label = entry.label)
+                        is ChatListEntry.DateHeader -> ChatDatePill(
+                            label = entry.label,
+                            modifier = Modifier.animateItem(
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            ),
+                        )
                         is ChatListEntry.MessageItem -> {
                             val msg = entry.msg
                             ChatMessageRow(
                                 msg = msg,
-                                accentColor = Wa.Accent,
+                                seenMessageIds = seenMessageIds,
+                                accentColor = wp.accent,
                                 vnPlayingPath = vnPlayingPath,
                                 vnPlayProgress = vnPlayProgress,
                                 vnPlaySpeed = vnPlaySpeed,
@@ -2291,7 +2489,7 @@ private fun RoomChatSection(
                     .height(10.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent),
+                            listOf((if (wp.isDark) Color.Black else wp.bg).copy(alpha = 0.28f), Color.Transparent),
                         ),
                     ),
             )
@@ -2300,16 +2498,14 @@ private fun RoomChatSection(
             androidx.compose.animation.AnimatedVisibility(
                 visible = showScrollToBottom,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.8f),
-                exit = fadeOut(tween(150)),
+                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 10.dp),
+                    .padding(end = 10.dp, bottom = 10.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .shadow(6.dp, CircleShape)
-                        .iosGlassSurface(CircleShape, dark = true, strong = true)
+                        .size(44.dp)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (chatEntries.isNotEmpty()) {
@@ -2320,12 +2516,20 @@ private fun RoomChatSection(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "Jump to latest",
-                        tint = Wa.Accent,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .shadow(6.dp, CircleShape, clip = false)
+                            .iosGlassSurface(CircleShape, dark = wp.isDark, strong = true),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Jump to latest",
+                            tint = wp.accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -2356,13 +2560,20 @@ private fun RoomChatSection(
             val target = replyingTo
             if (target != null) {
                 val parsedTarget = remember(target.id, target.text) { parseQuotedChatMessage(target.text) }
+                val previewBody = remember(target.id, target.text, target.deleted) {
+                    if (ChatProtocol.parseVoiceNote(target.text) != null) {
+                        ChatProtocol.humanPreview(target.text, target.deleted)
+                    } else {
+                        parsedTarget.body
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 3.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF0B1016).copy(alpha = 0.92f))
-                        .border(1.dp, Color(0xFF24364E), RoundedCornerShape(14.dp))
+                        .background(if (wp.isDark) Color(0xFF0B1016).copy(alpha = 0.92f) else Color(0xF0FFFFFF))
+                        .border(1.dp, if (wp.isDark) Color(0xFF24364E) else wp.line, RoundedCornerShape(14.dp))
                         .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2371,36 +2582,34 @@ private fun RoomChatSection(
                             .width(3.dp)
                             .height(30.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Wa.Accent),
+                            .background(wp.accent),
                     )
                     Spacer(Modifier.width(9.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (target.mine) "Replying to yourself" else "Replying to ${target.name}",
-                            color = Wa.Accent,
+                            color = wp.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontFamily = FontFamily.SansSerif,
                         )
                         Text(
-                            text = parsedTarget.body,
-                            color = Wa.DarkMuted,
+                            text = previewBody,
+                            color = wp.muted,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontFamily = FontFamily.SansSerif,
                         )
                     }
                     IconButton(
                         onClick = onClearReply,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Cancel reply",
-                            tint = Wa.DarkMuted,
+                            tint = wp.muted,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -2408,104 +2617,125 @@ private fun RoomChatSection(
             }
         }
 
-        if (vnRecording) {
-            VoiceRecordBar(
-                elapsedSec = vnElapsedSec,
-                liveAmplitude = vnLiveAmp,
-                accentColor = Wa.Accent,
-                onCancel = onCancelVoiceNoteRecord,
-                onSend = onSendVoiceNoteRecord,
-            )
-        } else {
-            // Material 3 Expressive Floating Pill Dock (WhatsApp-style Send / Voice Note toggle)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Transparent)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-            ) {
-                Row(
+        AnimatedContent(
+            targetState = vnRecording,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(130)) },
+            label = "composerBarMode",
+        ) { isRec ->
+            if (isRec) {
+                VoiceRecordBar(
+                    elapsedSec = vnElapsedSec,
+                    liveAmplitude = vnLiveAmp,
+                    accentColor = wp.accent,
+                    onCancel = onCancelVoiceNoteRecord,
+                    onSend = onSendVoiceNoteRecord,
+                )
+            } else {
+                // Material 3 Expressive Floating Pill Dock (clipContent = false keeps SonarPulseRings unclipped)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(10.dp, RoundedCornerShape(28.dp))
-                        .iosGlassSurface(RoundedCornerShape(28.dp), dark = true, strong = true)
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(Color.Transparent)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
-                    VoiceMicButton(
-                        voiceEnabled = voiceEnabled,
-                        voiceStatus = voiceStatus,
-                        voiceMuted = voiceMuted,
-                        remoteSpeaking = remoteSpeaking,
-                        remoteAudioLevel = remoteAudioLevel,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onMicButtonClick()
-                        },
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(38.dp)
-                            .hyperClickable(pressedScale = 0.90f, onClick = onOpenAddSong)
-                            .iosGlassSurface(
-                                CircleShape,
-                                dark = true,
-                                accentBorder = Wa.Accent.copy(alpha = 0.32f),
-                            ),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .shadow(10.dp, RoundedCornerShape(28.dp), clip = false)
+                            .iosGlassSurface(RoundedCornerShape(28.dp), dark = wp.isDark, strong = true, clipContent = false)
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Filled.Add,
-                            contentDescription = "Add song",
-                            tint = Wa.Accent,
-                            modifier = Modifier.size(20.dp),
+                        VoiceMicButton(
+                            voiceEnabled = voiceEnabled,
+                            voiceStatus = voiceStatus,
+                            voiceMuted = voiceMuted,
+                            remoteSpeaking = remoteSpeaking,
+                            remoteAudioLevel = remoteAudioLevel,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onMicButtonClick()
+                            },
                         )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        WaTextField(
-                            value = chatInput,
-                            onValueChange = onChatInputChange,
-                            placeholder = "Message or song link…",
-                            dark = true,
-                            height = 42.dp,
-                            cornerRadius = 21.dp,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { onSendChat() }),
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    val hasText = chatInput.isNotBlank()
-                    val onActionInk = Wa.Accent.onAccentInk()
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .hyperClickable(
-                                pressedScale = 0.90f,
-                                onClick = {
-                                    if (hasText) {
-                                        onSendChat()
-                                    } else {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onStartVoiceNoteRecord()
-                                    }
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 42.dp, minHeight = 42.dp)
+                                .hyperClickable(pressedScale = 0.90f, onClick = onOpenAddSong),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .iosGlassSurface(
+                                        CircleShape,
+                                        dark = wp.isDark,
+                                        accentBorder = wp.accent.copy(alpha = 0.32f),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Filled.Add,
+                                    contentDescription = "Add song",
+                                    tint = wp.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            WaTextField(
+                                value = chatInput,
+                                onValueChange = onChatInputChange,
+                                placeholder = "Message or song link…",
+                                dark = wp.isDark,
+                                height = 42.dp,
+                                cornerRadius = 21.dp,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { onSendChat() }),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        val hasText = chatInput.isNotBlank()
+                        val onActionInk = wp.accent.onAccentInk()
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .hyperClickable(
+                                    pressedScale = 0.90f,
+                                    onClick = {
+                                        if (hasText) {
+                                            onSendChat()
+                                        } else {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onStartVoiceNoteRecord()
+                                        }
+                                    },
+                                )
+                                .clip(CircleShape)
+                                .background(wp.accent)
+                                .border(0.75.dp, Color(0x38FFFFFF), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AnimatedContent(
+                                targetState = hasText,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.72f, animationSpec = tween(140)) + fadeIn(tween(140))) togetherWith
+                                        (scaleOut(targetScale = 0.72f, animationSpec = tween(110)) + fadeOut(tween(110)))
                                 },
-                            )
-                            .clip(CircleShape)
-                            .background(Wa.Accent)
-                            .border(0.75.dp, Color(0x38FFFFFF), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (hasText) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send",
-                                tint = onActionInk,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        } else {
-                            VoiceNoteWaveformIcon(tint = onActionInk, size = 19.dp)
+                                label = "sendVoiceToggle",
+                            ) { showSend ->
+                                if (showSend) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send",
+                                        tint = onActionInk,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                } else {
+                                    VoiceNoteWaveformIcon(tint = onActionInk, size = 19.dp)
+                                }
+                            }
                         }
                     }
                 }
@@ -2523,6 +2753,7 @@ private fun VoiceMicButton(
     remoteAudioLevel: Float,
     onClick: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     val isConnectingOrWaiting = voiceEnabled && !isLive && voiceStatus != VoiceStatus.ERROR
     val isError = voiceStatus == VoiceStatus.ERROR
@@ -2544,46 +2775,44 @@ private fun VoiceMicButton(
     }
 
     val bgColor = when {
-        voiceEnabled && voiceMuted -> Color(0xFF3E1822)
-        isError -> Color(0xFF3E1822)
-        isLive -> Wa.Accent
-        isConnectingOrWaiting -> Wa.Accent.copy(alpha = 0.22f)
-        else -> Color(0x16FFFFFF)
+        voiceEnabled && voiceMuted -> if (wp.isDark) Color(0xFF3E1822) else Color(0xFFFCE3E7)
+        isError -> if (wp.isDark) Color(0xFF3E1822) else Color(0xFFFCE3E7)
+        isLive -> wp.accent
+        isConnectingOrWaiting -> wp.accent.copy(alpha = 0.22f)
+        else -> wp.field
     }
     val borderColor = when {
         voiceEnabled && voiceMuted -> Wa.Red
         isError -> Wa.Red
         isLive && remoteSpeaking -> Color.White.copy(alpha = pulseAlpha)
-        isLive -> Wa.Accent
-        isConnectingOrWaiting -> Wa.Accent.copy(alpha = pulseAlpha)
-        else -> Color(0x28FFFFFF)
+        isLive -> wp.accent
+        isConnectingOrWaiting -> wp.accent.copy(alpha = pulseAlpha)
+        else -> wp.line
     }
     val iconColor = when {
-        voiceEnabled && voiceMuted -> Color(0xFFFF8AA1)
-        isError -> Color(0xFFFF8AA1)
-        isLive -> Wa.Accent.onAccentInk()
-        isConnectingOrWaiting -> Wa.Accent
-        else -> Wa.DarkText
+        voiceEnabled && voiceMuted -> if (wp.isDark) Color(0xFFFF8AA1) else Wa.Red
+        isError -> if (wp.isDark) Color(0xFFFF8AA1) else Wa.Red
+        isLive -> wp.accent.onAccentInk()
+        isConnectingOrWaiting -> wp.accent
+        else -> wp.ink
     }
 
     Box(
         modifier = Modifier.size(46.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (isLive && !voiceMuted) {
-            SonarPulseRings(
-                active = true,
-                speaking = remoteSpeaking,
-                audioLevel = remoteAudioLevel,
-                color = Wa.Accent,
-                modifier = Modifier.size(56.dp),
-            )
-        }
+        SonarPulseRings(
+            active = isLive && !voiceMuted,
+            speaking = remoteSpeaking,
+            audioLevel = remoteAudioLevel,
+            color = wp.accent,
+            modifier = Modifier.size(56.dp),
+        )
         Box(
             modifier = Modifier
                 .size(42.dp)
                 .hyperClickable(pressedScale = 0.90f, haptic = false, onClick = onClick)
-                .shadow(if (isLive) 6.dp else 1.dp, CircleShape)
+                .shadow(if (isLive) 6.dp else 1.dp, CircleShape, clip = false)
                 .clip(CircleShape)
                 .background(bgColor)
                 .border(if (isLive && remoteSpeaking) 2.dp else 1.5.dp, borderColor, CircleShape),
@@ -2615,155 +2844,190 @@ private fun VoiceStatusStrip(
     onToggleMute: () -> Unit,
     onRetryVoice: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val hasPermError = micPermissionError.isNotBlank()
     val hasVoiceError = voiceStatus == VoiceStatus.ERROR && voiceStatusText.isNotBlank()
     val visible = hasPermError || hasVoiceError || voiceEnabled
+    val modeKey = when {
+        hasPermError -> 1
+        hasVoiceError -> 2
+        voiceEnabled -> 3
+        else -> 0
+    }
     AnimatedVisibility(
         visible = visible,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
     ) {
-        if (hasPermError) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF281219))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = micPermissionError,
-                    color = Color(0xFFFF9DB0),
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.Accent)
-                        .clickable(onClick = onRequestMicPermission)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        if (micPermissionBlocked) "Settings" else "Allow",
-                        color = Wa.Accent.onAccentInk(),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.DarkCard)
-                        .clickable(onClick = onDismissError)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Text("OK", color = Wa.DarkText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        } else if (hasVoiceError) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF281219))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StatusDot(online = false, size = 8.dp, color = Wa.Red)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = voiceStatusText,
-                    color = Color(0xFFFF9DB0),
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Wa.Accent)
-                        .clickable(onClick = onRetryVoice)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text("Retry", color = Wa.Accent.onAccentInk(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        } else if (voiceEnabled) {
-            val isLive = voiceStatus == VoiceStatus.CONNECTED
-            val dotColor = when {
-                voiceMuted -> Wa.Red
-                isLive -> Wa.Accent
-                else -> Wa.Amber
-            }
-            val friendLabel = remoteVoiceName.ifBlank { "Friend" }
-            val label = when {
-                isLive && remoteSpeaking && voiceMuted -> "$friendLabel speaking… · Muted"
-                isLive && remoteSpeaking -> "$friendLabel speaking…"
-                isLive && voiceMuted -> "Voice Live ($friendLabel) · Muted"
-                voiceMuted -> "Mic Muted"
-                voiceStatusText.isNotBlank() -> voiceStatusText
-                isLive -> "Voice Live · $friendLabel"
-                else -> "Mic ON"
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 3.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (isLive && remoteSpeaking) Color(0xFF142132) else Color(0xFF0B1016).copy(alpha = 0.85f))
-                    .border(1.dp, if (isLive && remoteSpeaking) Wa.Accent.copy(alpha = 0.55f) else Color(0xFF24364E), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onOpenMixer),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (isLive) {
-                        LiveVoiceWaveform(
-                            active = remoteSpeaking,
-                            level = remoteAudioLevel,
-                            color = if (remoteSpeaking) Wa.Accent else Wa.DarkMuted,
-                            modifier = Modifier.height(16.dp),
+        AnimatedContent(
+            targetState = modeKey,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(130)) },
+            label = "voiceStripMode",
+        ) { mode ->
+            when (mode) {
+                1 -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (wp.isDark) Color(0xFF281219) else Color(0xFFFEECEE))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = micPermissionError,
+                            color = if (wp.isDark) Color(0xFFFF9DB0) else Wa.Red,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f),
                         )
-                    } else {
-                        StatusDot(online = false, size = 8.dp, color = dotColor)
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(wp.accent)
+                                .clickable(onClick = onRequestMicPermission)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (micPermissionBlocked) "Settings" else "Allow",
+                                color = wp.accent.onAccentInk(),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(wp.cardElevated)
+                                .clickable(onClick = onDismissError)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("OK", color = wp.ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = label,
-                        color = if (isLive && remoteSpeaking) Wa.Accent else Wa.DarkText,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (isLive && remoteSpeaking) FontWeight.Bold else FontWeight.Medium,
-                        fontFamily = FontFamily.SansSerif,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (voiceMuted) Wa.Red.copy(alpha = 0.24f) else Wa.DarkCard)
-                        .border(1.dp, if (voiceMuted) Wa.Red else Wa.DarkLine, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleMute)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = if (voiceMuted) "Unmute" else "Mute",
-                        color = if (voiceMuted) Color(0xFFFF8AA1) else Wa.DarkText,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.SansSerif,
-                    )
+                2 -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (wp.isDark) Color(0xFF281219) else Color(0xFFFEECEE))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusDot(online = false, size = 8.dp, color = Wa.Red)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = voiceStatusText,
+                            color = if (wp.isDark) Color(0xFFFF9DB0) else Wa.Red,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(wp.accent)
+                                .clickable(onClick = onRetryVoice)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Retry", color = wp.accent.onAccentInk(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                3 -> {
+                    val isLive = voiceStatus == VoiceStatus.CONNECTED
+                    val dotColor = when {
+                        voiceMuted -> Wa.Red
+                        isLive -> wp.accent
+                        else -> Wa.Amber
+                    }
+                    val friendLabel = remoteVoiceName.ifBlank { "Friend" }
+                    val label = when {
+                        isLive && remoteSpeaking && voiceMuted -> "$friendLabel speaking… · Muted"
+                        isLive && remoteSpeaking -> "$friendLabel speaking…"
+                        isLive && voiceMuted -> "Voice Live ($friendLabel) · Muted"
+                        voiceMuted -> "Mic Muted"
+                        voiceStatusText.isNotBlank() -> voiceStatusText
+                        isLive -> "Voice Live · $friendLabel"
+                        else -> "Mic ON"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                when {
+                                    isLive && remoteSpeaking && wp.isDark -> Color(0xFF142132)
+                                    isLive && remoteSpeaking -> wp.accentSoft
+                                    wp.isDark -> Color(0xFF0B1016).copy(alpha = 0.85f)
+                                    else -> Color(0xF0FFFFFF)
+                                },
+                            )
+                            .border(
+                                1.dp,
+                                if (isLive && remoteSpeaking) wp.accent.copy(alpha = 0.55f) else wp.line,
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 32.dp)
+                                .clickable(onClick = onOpenMixer),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isLive) {
+                                LiveVoiceWaveform(
+                                    active = remoteSpeaking,
+                                    level = remoteAudioLevel,
+                                    color = if (remoteSpeaking) wp.accent else wp.muted,
+                                    modifier = Modifier.height(16.dp),
+                                )
+                            } else {
+                                StatusDot(online = false, size = 8.dp, color = dotColor)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = label,
+                                color = if (isLive && remoteSpeaking) wp.accent else wp.ink,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isLive && remoteSpeaking) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (voiceMuted) Wa.Red.copy(alpha = 0.22f) else wp.field,
+                                )
+                                .border(1.dp, if (voiceMuted) Wa.Red else wp.line, RoundedCornerShape(10.dp))
+                                .clickable(onClick = onToggleMute)
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (voiceMuted) "Unmute" else "Mute",
+                                color = if (voiceMuted) (if (wp.isDark) Color(0xFFFF8AA1) else Wa.Red) else wp.ink,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2946,7 +3210,12 @@ private fun parseQuotedChatMessage(raw: String): ParsedChatMessage {
 private fun formatChatWithReply(text: String, replyTo: ChatMsg?): String {
     if (replyTo == null) return text
     val author = replyTo.name.replace('\n', ' ').replace(':', ' ').trim().take(28).ifBlank { "Friend" }
-    val cleanTargetBody = parseQuotedChatMessage(replyTo.text).body
+    val rawTarget = if (ChatProtocol.parseVoiceNote(replyTo.text) != null) {
+        ChatProtocol.humanPreview(replyTo.text, replyTo.deleted)
+    } else {
+        parseQuotedChatMessage(replyTo.text).body
+    }
+    val cleanTargetBody = rawTarget
         .replace('\n', ' ')
         .replace(Regex("\\s+"), " ")
         .trim()
@@ -2960,6 +3229,7 @@ private fun formatChatWithReply(text: String, replyTo: ChatMsg?): String {
 @Composable
 private fun ChatMessageRow(
     msg: ChatMsg,
+    seenMessageIds: MutableSet<String>,
     accentColor: Color = Wa.Green,
     vnPlayingPath: String? = null,
     vnPlayProgress: Float = 0f,
@@ -2973,12 +3243,13 @@ private fun ChatMessageRow(
     onCycleVoiceNoteSpeed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val ctx = LocalContext.current
+    val wp = LocalWpColors.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val shouldPopIn = remember(msg.id) {
-        val age = System.currentTimeMillis() - msg.ts
-        age in -5_000L..3_500L
+        val fresh = (System.currentTimeMillis() - msg.ts) in -5_000L..3_500L
+        fresh && seenMessageIds.add(msg.id)
     }
     val enterAnim = remember(msg.id) { Animatable(if (shouldPopIn) 0f else 1f) }
     LaunchedEffect(msg.id) {
@@ -2992,8 +3263,8 @@ private fun ChatMessageRow(
             )
         }
     }
-    val enterProgress = enterAnim.value
     val rowModifier = modifier.graphicsLayer {
+        val enterProgress = enterAnim.value
         alpha = enterProgress.coerceIn(0f, 1f)
         val inv = 1f - enterProgress
         translationY = inv * 18f
@@ -3005,15 +3276,18 @@ private fun ChatMessageRow(
     if (msg.name == "System") {
         val songHistory = remember(msg.id, msg.text) { ChatProtocol.parseSongHistory(msg.text) }
         if (songHistory != null) {
+            val historyAccent = if (wp.isDark) (if (accentColor == Wa.Green) Wa.Sky else accentColor) else wp.accent
+            val historySurface = if (wp.isDark) Color(0xE0111824) else Color(0xF0FFFFFF)
+            val historyTitleInk = if (wp.isDark) Wa.DarkText else Wa.Ink
             Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Row(
                     modifier = Modifier
                         .widthIn(max = 316.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xE0111824))
+                        .background(historySurface)
                         .border(
                             width = 1.dp,
-                            color = if (isHistoryLoading) Wa.Sky else Wa.Accent.copy(alpha = 0.38f),
+                            color = if (isHistoryLoading) historyAccent else historyAccent.copy(alpha = 0.38f),
                             shape = RoundedCornerShape(14.dp),
                         )
                         .clickable(enabled = !isHistoryLoading) {
@@ -3026,23 +3300,23 @@ private fun ChatMessageRow(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .background(Wa.Accent.copy(alpha = 0.20f))
-                            .border(1.dp, Wa.Accent.copy(alpha = 0.45f), CircleShape),
+                            .background(historyAccent.copy(alpha = 0.18f))
+                            .border(1.dp, historyAccent.copy(alpha = 0.45f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isHistoryLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(13.dp),
-                                color = Wa.Sky,
+                                color = historyAccent,
                                 strokeWidth = 1.8.dp,
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = "Play song",
-                                tint = Wa.Sky,
+                                tint = historyAccent,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
@@ -3050,22 +3324,20 @@ private fun ChatMessageRow(
                     Column(modifier = Modifier.weight(1f, fill = false)) {
                         Text(
                             text = if (isHistoryLoading) "${songHistory.actionLabel} · Loading…" else "${songHistory.actionLabel} · Tap to play",
-                            color = Wa.Sky,
+                            color = historyAccent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontFamily = FontFamily.SansSerif,
                         )
                         Text(
                             text = songHistory.songTitle,
-                            color = Wa.DarkText,
+                            color = historyTitleInk,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             lineHeight = 16.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            fontFamily = FontFamily.SansSerif,
                         )
                     }
                 }
@@ -3074,19 +3346,25 @@ private fun ChatMessageRow(
             val isJoined = msg.text.contains("joined the room", ignoreCase = true) || msg.text.startsWith("✅")
             val isCancelled = msg.text.contains("declined the invite", ignoreCase = true) || msg.text.startsWith("❌")
             val pillBg = when {
-                isJoined -> Wa.Green.copy(alpha = 0.22f)
-                isCancelled -> Color(0xFFEF5350).copy(alpha = 0.22f)
-                else -> Color(0xD8141A24)
+                isJoined && wp.isDark -> Color(0xE0102A1D)
+                isJoined -> Color(0xEDE6F7EE)
+                isCancelled && wp.isDark -> Color(0xE0311419)
+                isCancelled -> Color(0xEDFEECEE)
+                wp.isDark -> Color(0xD8141A24)
+                else -> Color(0xEBFFFFFF)
             }
             val pillBorder = when {
-                isJoined -> Wa.Green.copy(alpha = 0.36f)
-                isCancelled -> Color(0xFFEF5350).copy(alpha = 0.36f)
-                else -> Color(0x24FFFFFF)
+                isJoined -> Wa.Green.copy(alpha = 0.44f)
+                isCancelled -> Wa.Red.copy(alpha = 0.40f)
+                else -> wp.line
             }
             val pillTextColor = when {
-                isJoined -> Wa.Green
-                isCancelled -> Color(0xFFFFB4B4)
-                else -> Color(0xFFD5DCE6)
+                isJoined && wp.isDark -> Color(0xFF7CE8A6)
+                isJoined -> Wa.GreenDeep
+                isCancelled && wp.isDark -> Color(0xFFFFB4B4)
+                isCancelled -> Wa.Red
+                wp.isDark -> Color(0xFFD5DCE6)
+                else -> Wa.Ink
             }
             Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(
@@ -3101,7 +3379,6 @@ private fun ChatMessageRow(
                         color = pillTextColor,
                         fontSize = 11.sp,
                         fontWeight = if (isJoined || isCancelled) FontWeight.SemiBold else FontWeight.Medium,
-                        fontFamily = FontFamily.SansSerif,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -3112,7 +3389,10 @@ private fun ChatMessageRow(
         val parsed = remember(msg.id, msg.text) { parseQuotedChatMessage(msg.text) }
         val maxSwipePx = with(density) { 54.dp.toPx() }
         val triggerSwipePx = with(density) { 36.dp.toPx() }
-        var swipeOffsetPx by remember(msg.id) { mutableFloatStateOf(0f) }
+        val swipeOffsetAnim = remember(msg.id) { Animatable(0f) }
+        val showReplyBadge by remember(msg.id) {
+            derivedStateOf { kotlin.math.abs(swipeOffsetAnim.value) > 6f }
+        }
         var swipeHapticFired by remember(msg.id) { mutableStateOf(false) }
 
         val bubbleShape = RoundedCornerShape(
@@ -3123,43 +3403,76 @@ private fun ChatMessageRow(
         )
         val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
         val latestDeleted by rememberUpdatedState(msg.deleted)
+        val inBubbleColor = if (wp.isDark) Wa.DarkText else Wa.Ink
+        val outBubbleColor = if (wp.isDark) Color.White else Wa.Ink
+        val outBubbleBg = if (wp.isDark) Wa.OutDark else wp.outBubble
+        val outMetaTint = if (wp.isDark) Color(0xFFD6E9FF) else wp.outMeta
+        val incomingMetaTint = wp.muted
         Box(
             modifier = rowModifier
                 .fillMaxWidth()
-                .pointerInput(msg.id) {
+                .pointerInput(msg.id, isMe) {
+                    var dragPx = 0f
                     detectHorizontalDragGestures(
-                        onDragStart = { swipeHapticFired = false },
+                        onDragStart = {
+                            dragPx = swipeOffsetAnim.value
+                            swipeHapticFired = false
+                        },
                         onHorizontalDrag = { _, dragAmount ->
                             if (latestDeleted) return@detectHorizontalDragGestures
-                            val next = (swipeOffsetPx + dragAmount).coerceIn(0f, maxSwipePx)
-                            swipeOffsetPx = next
-                            if (!swipeHapticFired && next >= triggerSwipePx) {
+                            val next = if (isMe) {
+                                (dragPx + dragAmount).coerceIn(-maxSwipePx, 0f)
+                            } else {
+                                (dragPx + dragAmount).coerceIn(0f, maxSwipePx)
+                            }
+                            dragPx = next
+                            scope.launch { swipeOffsetAnim.snapTo(next) }
+                            val progressPx = kotlin.math.abs(next)
+                            if (!swipeHapticFired && progressPx >= triggerSwipePx) {
                                 swipeHapticFired = true
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         },
                         onDragEnd = {
-                            if (!latestDeleted && swipeOffsetPx >= triggerSwipePx) {
+                            if (!latestDeleted && kotlin.math.abs(dragPx) >= triggerSwipePx) {
                                 latestOnSwipeReply()
                             }
-                            swipeOffsetPx = 0f
+                            dragPx = 0f
                             swipeHapticFired = false
+                            scope.launch {
+                                swipeOffsetAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                )
+                            }
                         },
                         onDragCancel = {
-                            swipeOffsetPx = 0f
+                            dragPx = 0f
                             swipeHapticFired = false
+                            scope.launch {
+                                swipeOffsetAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                )
+                            }
                         },
                     )
                 },
         ) {
-            if (swipeOffsetPx > 6f) {
-                val badgeAlpha = (swipeOffsetPx / triggerSwipePx).coerceIn(0f, 1f)
+            if (showReplyBadge) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 6.dp)
+                        .align(if (isMe) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(horizontal = 6.dp)
                         .size(28.dp)
                         .graphicsLayer {
+                            val badgeAlpha = (kotlin.math.abs(swipeOffsetAnim.value) / triggerSwipePx).coerceIn(0f, 1f)
                             alpha = badgeAlpha
                             val s = 0.7f + 0.3f * badgeAlpha
                             scaleX = s
@@ -3182,7 +3495,7 @@ private fun ChatMessageRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationX = swipeOffsetPx },
+                    .graphicsLayer { translationX = swipeOffsetAnim.value },
                 horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
             ) {
                 Box(
@@ -3193,10 +3506,14 @@ private fun ChatMessageRow(
                             if (isMe) {
                                 Modifier
                                     .clip(bubbleShape)
-                                    .background(Wa.OutDark)
-                                    .border(0.75.dp, Color.White.copy(alpha = 0.16f), bubbleShape)
+                                    .background(outBubbleBg)
+                                    .border(
+                                        0.75.dp,
+                                        if (wp.isDark) Color.White.copy(alpha = 0.16f) else wp.accent.copy(alpha = 0.24f),
+                                        bubbleShape,
+                                    )
                             } else {
-                                Modifier.iosGlassSurface(shape = bubbleShape, dark = true)
+                                Modifier.iosGlassSurface(shape = bubbleShape, dark = wp.isDark)
                             },
                         )
                         .combinedClickable(
@@ -3217,22 +3534,41 @@ private fun ChatMessageRow(
                     Column {
                         if (!isMe) {
                             Text(
-                                msg.name,
-                                color = if (accentColor == Wa.Accent) IosGlass.BlueIce else accentColor,
+                                text = msg.name,
+                                color = if (wp.isDark && accentColor == Wa.Accent) IosGlass.BlueIce else accentColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.SansSerif,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(2.dp))
                         }
                         if (parsed.replyAuthor != null && parsed.replySnippet != null) {
-                            val replyTint = if (isMe) Color(0xFFD6E9FF) else accentColor
+                            val replyTint = when {
+                                isMe && wp.isDark -> Color(0xFFD6E9FF)
+                                isMe -> wp.accent
+                                wp.isDark && accentColor == Wa.Accent -> IosGlass.BlueIce
+                                else -> accentColor
+                            }
+                            val replyBg = if (isMe && wp.isDark) {
+                                Color.Black.copy(alpha = 0.22f)
+                            } else if (wp.isDark) {
+                                Color.Black.copy(alpha = 0.24f)
+                            } else {
+                                wp.field
+                            }
+                            val safeReplySnippet = remember(msg.id, parsed.replySnippet) {
+                                if (parsed.replySnippet.startsWith("<<wp:vn:")) {
+                                    ChatProtocol.humanPreview(parsed.replySnippet)
+                                } else {
+                                    parsed.replySnippet
+                                }
+                            }
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
                                     .padding(bottom = 5.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.22f))
+                                    .background(replyBg)
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -3244,7 +3580,7 @@ private fun ChatMessageRow(
                                         .background(replyTint),
                                 )
                                 Spacer(Modifier.width(7.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
                                     Text(
                                         text = parsed.replyAuthor,
                                         color = replyTint,
@@ -3252,15 +3588,13 @@ private fun ChatMessageRow(
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        fontFamily = FontFamily.SansSerif,
                                     )
                                     Text(
-                                        text = parsed.replySnippet,
-                                        color = Color.White.copy(alpha = 0.80f),
+                                        text = safeReplySnippet,
+                                        color = if (isMe && wp.isDark) Color.White.copy(alpha = 0.85f) else if (wp.isDark) Color.White.copy(alpha = 0.80f) else Wa.Ink.copy(alpha = 0.82f),
                                         fontSize = 11.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        fontFamily = FontFamily.SansSerif,
                                     )
                                 }
                             }
@@ -3269,9 +3603,8 @@ private fun ChatMessageRow(
                         if (msg.deleted) {
                             Text(
                                 text = ChatProtocol.DELETED_PLACEHOLDER,
-                                color = if (isMe) Color(0xFFD6E9FF) else Wa.DarkMuted,
+                                color = if (isMe) outMetaTint else incomingMetaTint,
                                 fontSize = 13.sp,
-                                fontFamily = FontFamily.SansSerif,
                             )
                         } else if (parsedVn != null) {
                             VoiceNoteBubble(
@@ -3289,10 +3622,9 @@ private fun ChatMessageRow(
                         } else {
                             Text(
                                 parsed.body,
-                                color = Wa.DarkText,
+                                color = if (isMe) outBubbleColor else inBubbleColor,
                                 fontSize = 14.sp,
                                 lineHeight = 19.sp,
-                                fontFamily = FontFamily.SansSerif,
                             )
                         }
                         Spacer(Modifier.height(2.dp))
@@ -3309,20 +3641,17 @@ private fun ChatMessageRow(
                                     modifier = Modifier.size(10.dp),
                                 )
                             }
-                            val outMetaTint = Color(0xFFD6E9FF)
                             if (msg.edited && !msg.deleted) {
                                 Text(
                                     text = "edited",
-                                    color = if (isMe) outMetaTint else Wa.DarkMuted,
+                                    color = if (isMe) outMetaTint else incomingMetaTint,
                                     fontSize = 9.5.sp,
-                                    fontFamily = FontFamily.SansSerif,
                                 )
                             }
                             Text(
                                 chatTime(msg.ts),
-                                color = if (isMe) outMetaTint else Wa.DarkMuted,
+                                color = if (isMe) outMetaTint else incomingMetaTint,
                                 fontSize = 10.sp,
-                                fontFamily = FontFamily.SansSerif,
                                 style = TextStyle(fontFeatureSettings = "tnum"),
                             )
                             if (isMe && !msg.deleted) {

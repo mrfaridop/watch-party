@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,7 +37,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
@@ -44,14 +47,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -65,6 +71,7 @@ import com.watchparty.app.R
 import com.watchparty.app.RoomInviteNotifier
 import com.watchparty.app.Wa
 import com.watchparty.app.core.calling.CallTonePlayer
+import com.watchparty.app.core.i18n.LocaleHelper
 import com.watchparty.app.iosGlassSurface
 
 /**
@@ -82,6 +89,14 @@ class IncomingInviteActivity : ComponentActivity() {
     private var inviteId: String = ""
     private var notifId: Int = 0
     private var isGroup: Boolean = false
+    private data class InviteUiState(
+        val callerName: String = "Friend",
+        val subtitle: String = "",
+        val acceptLabel: String = "",
+        val declineLabel: String = "",
+    )
+
+    private var uiState by mutableStateOf(InviteUiState())
     private var prevCancelListener: ((String, String) -> Unit)? = null
     private var myCancelListener: ((String, String) -> Unit)? = null
 
@@ -90,10 +105,44 @@ class IncomingInviteActivity : ComponentActivity() {
         finishQuietly()
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        val tag = LocaleHelper.readMirror(newBase)
+        super.attachBaseContext(LocaleHelper.wrapContext(newBase, tag))
+    }
+
+    private fun applyInviteIntent(intent: Intent?): Boolean {
+        val nextCode = intent?.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
+        if (nextCode.length != 12) return false
+        val changed = nextCode != roomCode
+        roomCode = nextCode
+        fromEmail = intent?.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
+        fromName = intent?.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().trim().ifBlank { "Friend" }
+        inviteId = intent?.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
+        isGroup = intent?.getBooleanExtra(RoomInviteNotifier.EXTRA_IS_GROUP, false) ?: false
+        notifId = intent?.getIntExtra(
+            RoomInviteNotifier.EXTRA_NOTIF_ID,
+            RoomInviteNotifier.notificationIdForRoom(roomCode),
+        ) ?: RoomInviteNotifier.notificationIdForRoom(roomCode)
+        uiState = InviteUiState(
+            callerName = fromName,
+            subtitle = getString(if (isGroup) R.string.incoming_group_invite_title else R.string.incoming_invite_title),
+            acceptLabel = getString(R.string.action_join),
+            declineLabel = getString(R.string.action_decline),
+        )
+        return changed
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        recreate()
+        val prevCode = roomCode
+        if (!applyInviteIntent(intent)) return
+        handler.removeCallbacks(autoDismissRunnable)
+        handler.postDelayed(autoDismissRunnable, 60_000L)
+        if (prevCode != roomCode) {
+            stopRinging()
+            startRingingIfAllowed()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,17 +150,7 @@ class IncomingInviteActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setupLockScreenFlags()
 
-        roomCode = intent.getStringExtra(RoomInviteNotifier.EXTRA_ROOM_CODE).orEmpty().trim().uppercase()
-        fromEmail = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_EMAIL).orEmpty().trim().lowercase()
-        fromName = intent.getStringExtra(RoomInviteNotifier.EXTRA_FROM_NAME).orEmpty().trim().ifBlank { "Friend" }
-        inviteId = intent.getStringExtra(RoomInviteNotifier.EXTRA_INVITE_ID).orEmpty().trim()
-        isGroup = intent.getBooleanExtra(RoomInviteNotifier.EXTRA_IS_GROUP, false)
-        notifId = intent.getIntExtra(
-            RoomInviteNotifier.EXTRA_NOTIF_ID,
-            if (roomCode.isNotBlank()) RoomInviteNotifier.notificationIdForRoom(roomCode) else 0,
-        )
-
-        if (roomCode.length != 12) {
+        if (!applyInviteIntent(intent)) {
             finishQuietly()
             return
         }
@@ -130,18 +169,13 @@ class IncomingInviteActivity : ComponentActivity() {
         startRingingIfAllowed()
         handler.postDelayed(autoDismissRunnable, 60_000L)
 
-        val subtitle = getString(
-            if (isGroup) R.string.incoming_group_invite_title else R.string.incoming_invite_title,
-        )
-        val acceptLabel = getString(R.string.action_join)
-        val declineLabel = getString(R.string.action_decline)
-
         setContent {
+            val state = uiState
             IncomingCallScreenUi(
-                callerName = fromName,
-                subtitle = subtitle,
-                acceptLabel = acceptLabel,
-                declineLabel = declineLabel,
+                callerName = state.callerName,
+                subtitle = state.subtitle,
+                acceptLabel = state.acceptLabel,
+                declineLabel = state.declineLabel,
                 onAccept = { handleAccept() },
                 onDecline = { handleDecline() },
             )
@@ -220,6 +254,12 @@ class IncomingInviteActivity : ComponentActivity() {
         CallTonePlayer.playConnectedTone()
         RoomInviteNotifier.cancelNotificationById(this, notifId)
         RoomInviteNotifier.cancelNotification(this, roomCode)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.requestDismissKeyguard(this, null)
+            } catch (_: Throwable) {
+            }
+        }
         val joinIntent = Intent(this, MainActivity::class.java).apply {
             action = RoomInviteNotifier.ACTION_JOIN_INVITE
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -258,6 +298,11 @@ class IncomingInviteActivity : ComponentActivity() {
         finish()
     }
 
+    override fun onStop() {
+        stopRinging()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(autoDismissRunnable)
         stopRinging()
@@ -282,13 +327,13 @@ private fun IncomingCallScreenUi(
     val initials = callerName.trim().split(" ").filter { it.isNotBlank() }.take(2)
         .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
     val pulse = rememberInfiniteTransition(label = "incomingRing")
-    val ringScale by pulse.animateFloat(
+    val ringScaleState = pulse.animateFloat(
         initialValue = 0.94f,
         targetValue = 1.24f,
         animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
         label = "ringScale",
     )
-    val ringAlpha by pulse.animateFloat(
+    val ringAlphaState = pulse.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.08f,
         animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
@@ -299,118 +344,137 @@ private fun IncomingCallScreenUi(
         modifier = Modifier.fillMaxSize(),
     ) {
         IosGlassBackdrop(dark = true)
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 32.dp, vertical = 40.dp),
+                .navigationBarsPadding(),
         ) {
+            val compactLayout = maxHeight < 580.dp
+            val ringSize = if (compactLayout) 132.dp else 164.dp
+            val avatarSize = if (compactLayout) 104.dp else 124.dp
             Column(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 64.dp),
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 28.dp, vertical = if (compactLayout) 20.dp else 36.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier
-                        .iosGlassSurface(
-                            shape = CircleShape,
-                            dark = true,
-                            accentBorder = Wa.Accent.copy(alpha = 0.36f),
-                        )
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                Column(
+                    modifier = Modifier.padding(top = if (compactLayout) 16.dp else 44.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = subtitle,
-                        color = IosGlass.BlueIce,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.4.sp,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = callerName,
-                    color = Color.White,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(48.dp))
-                Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(164.dp)
-                            .scale(ringScale)
-                            .clip(CircleShape)
-                            .background(Wa.Accent.copy(alpha = ringAlpha)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(124.dp)
-                            .clip(HyperSquircleShape)
-                            .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
-                            .border(1.5.dp, Color(0x44FFFFFF), HyperSquircleShape),
-                        contentAlignment = Alignment.Center,
+                            .iosGlassSurface(
+                                shape = CircleShape,
+                                dark = true,
+                                accentBorder = Wa.Accent.copy(alpha = 0.36f),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = initials,
-                            color = Color.White,
-                            fontSize = 42.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = subtitle,
+                            color = IosGlass.BlueIce,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.4.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = callerName,
+                        color = Color.White,
+                        fontSize = if (compactLayout) 24.sp else 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(if (compactLayout) 24.dp else 44.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(ringSize)
+                                .graphicsLayer {
+                                    val s = ringScaleState.value
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = ringAlphaState.value
+                                }
+                                .clip(CircleShape)
+                                .background(Wa.Accent),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(avatarSize)
+                                .clip(HyperSquircleShape)
+                                .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
+                                .border(1.5.dp, Color(0x44FFFFFF), HyperSquircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = initials,
+                                color = Color.White,
+                                fontSize = if (compactLayout) 34.sp else 42.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
-            }
 
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(bottom = 28.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(IosGlass.Rose)
-                            .border(1.dp, Color(0x44FFFFFF), CircleShape)
-                            .clickable(onClick = onDecline),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = declineLabel,
-                            tint = Color.White,
-                            modifier = Modifier.size(32.dp),
-                        )
+                Spacer(Modifier.height(24.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(IosGlass.Rose)
+                                .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                                .clickable(onClick = onDecline),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = declineLabel,
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(declineLabel, color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(declineLabel, color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(IosGlass.OnlineGreen)
-                            .border(1.dp, Color(0x44FFFFFF), CircleShape)
-                            .clickable(onClick = onAccept),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Call,
-                            contentDescription = acceptLabel,
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp),
-                        )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(IosGlass.OnlineGreen)
+                                .border(1.dp, Color(0x44FFFFFF), CircleShape)
+                                .clickable(onClick = onAccept),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = acceptLabel,
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(acceptLabel, color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(acceptLabel, color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

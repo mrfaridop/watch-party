@@ -1,5 +1,6 @@
 package com.watchparty.app
 
+import androidx.annotation.StringRes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -8,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -220,6 +222,16 @@ object ThemeMode {
     const val LIGHT = 2
 
     fun coerce(value: Int): Int = value.coerceIn(SYSTEM, LIGHT)
+    @StringRes
+    fun labelRes(mode: Int): Int = when (coerce(mode)) {
+        LIGHT -> R.string.theme_light
+        DARK -> R.string.theme_dark
+        else -> R.string.theme_system
+    }
+
+    @Composable
+    fun localizedLabel(mode: Int): String = stringResource(labelRes(mode))
+
     fun label(mode: Int): String = when (coerce(mode)) {
         LIGHT -> "Light"
         DARK -> "Dark"

@@ -1,7 +1,10 @@
 package com.watchparty.app
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -10,22 +13,29 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,7 +75,7 @@ import com.watchparty.app.feature.drive.DriveTriangleLogo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +91,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -141,7 +152,7 @@ internal fun LiveVoiceWaveform(
  * Clean WhatsApp-style Audio bottom sheet: Music Volume, Friend's Voice,
  * Auto-Duck, Crossfade, and quick Mute/Start Voice control.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AudioMixerBottomSheet(
     musicVolume: Float,
@@ -205,821 +216,866 @@ internal fun AudioMixerBottomSheet(
     onEnableOrRetryVoice: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val accent = Wa.Accent
+    val accent = wp.accent
+    val dark = wp.isDark
     val friendLabel = remoteVoiceName.ifBlank { "Friend" }
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     var showingCrossfade by remember { mutableStateOf(false) }
 
-    // Pre-buffer Deck B when Audio sheet opens with a queued track ready
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = accent,
+        uncheckedThumbColor = wp.muted,
+        uncheckedTrackColor = wp.line.copy(alpha = 0.72f),
+        uncheckedBorderColor = wp.muted.copy(alpha = 0.45f),
+    )
+
+    // Pre-buffer Deck B when Audio sheet opens with any queued track ready (YouTube, Spotify, or Drive)
     LaunchedEffect(manualMixNextVideoId) {
-        if (manualMixNextVideoId.length == 11) {
+        if (manualMixNextVideoId.isNotBlank()) {
             onPrepareManualDeckB()
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (showingCrossfade) {
+                showingCrossfade = false
+            } else {
+                onDismiss()
+            }
+        },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = IosGlass.DarkSheet,
-        contentColor = Wa.DarkText,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+        containerColor = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        contentColor = wp.ink,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = wp.muted.copy(alpha = 0.45f)) },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Clean Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Audio",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (bluetoothHeadsetConnected) {
-                            "Bluetooth earbuds connected"
-                        } else {
-                            "Music & voice balance"
-                        },
-                        color = if (bluetoothHeadsetConnected) Wa.Green else Wa.DarkMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-                if (isLive) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.16f))
-                            .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LiveVoiceWaveform(
-                            active = remoteSpeaking,
-                            level = remoteAudioLevel,
-                            color = accent,
-                        )
-                        Text(
-                            text = when {
-                                remoteSpeaking && voicePingMs != null -> "$friendLabel · ${voicePingMs}ms"
-                                remoteSpeaking -> friendLabel
-                                voicePingMs != null -> "India · ${voicePingMs}ms"
-                                else -> "India Live"
-                            },
-                            color = accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
+        BackHandler(enabled = showingCrossfade) { showingCrossfade = false }
 
-            // Music Volume Card
-            val musicPct = if (musicMuted) 0 else (musicVolume * 100f).roundToInt().coerceIn(0, 100)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .iosGlassSurface(RoundedCornerShape(22.dp), dark = true)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.18f))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleMusicMute()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (musicPct == 0) {
-                            SpeakerVectorIcon(
-                                muted = true,
-                                color = accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            MusicNoteVectorIcon(
-                                color = accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Music",
-                            color = Color.White,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Synced playback volume",
-                            color = Wa.DarkMuted,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Text(
-                        text = "$musicPct%",
-                        color = accent,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Slider(
-                    value = if (musicMuted) 0f else musicVolume.coerceIn(0f, 1f),
-                    onValueChange = onMusicVolumeChange,
-                    onValueChangeFinished = onMusicVolumeFinished,
-                    valueRange = 0f..1f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = accent,
-                        activeTrackColor = accent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.14f),
-                    ),
+        AnimatedContent(
+            targetState = showingCrossfade,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "mixerCrossfadeSwitch",
+        ) { inCrossfade ->
+            if (inCrossfade) {
+                CrossfadeSettingsPanel(
+                    crossfadeMode = crossfadeMode,
+                    crossfadeSeconds = crossfadeSeconds,
+                    djMixStyle = djMixStyle,
+                    djBeatmatchEnabled = djBeatmatchEnabled,
+                    djSmartSkipEnabled = djSmartSkipEnabled,
+                    djBrakeEnabled = djBrakeEnabled,
+                    accent = accent,
+                    dark = dark,
+                    onSelectMode = { mode ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectCrossfadeMode(mode)
+                    },
+                    onChangeSeconds = onChangeCrossfadeSeconds,
+                    onChangeSecondsFinished = onChangeCrossfadeSecondsFinished,
+                    onSelectDjMixStyle = { style ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectDjMixStyle(style)
+                    },
+                    onToggleDjBeatmatch = { enabled ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleDjBeatmatch(enabled)
+                    },
+                    onToggleDjSmartSkip = { enabled ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleDjSmartSkip(enabled)
+                    },
+                    onToggleDjBrake = { enabled ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleDjBrake(enabled)
+                    },
+                    onBack = { showingCrossfade = false },
                 )
-            }
-
-            // Friend Voice Volume Card
-            val voicePct = (voiceGain * 100f).roundToInt().coerceIn(20, 200)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .iosGlassSurface(RoundedCornerShape(22.dp), dark = true)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Wa.Green.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MicVectorIcon(
-                            color = Wa.Green,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "$friendLabel's Voice",
-                            color = Color.White,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = when {
-                                isLive && voicePingMs != null -> "India server · ${voicePingMs} ms ping"
-                                isLive -> "India server · Connected"
-                                else -> "Clear voice over music"
-                            },
-                            color = if (isLive && voicePingMs != null) Wa.Green else Wa.DarkMuted,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Text(
-                        text = "$voicePct%",
-                        color = Wa.Green,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Slider(
-                    value = voiceGain.coerceIn(0.2f, 2.0f),
-                    onValueChange = onVoiceGainChange,
-                    valueRange = 0.2f..2.0f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Wa.Green,
-                        activeTrackColor = Wa.Green,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.14f),
-                    ),
-                )
-            }
-
-            // Minimal Preferences Card (Auto-Duck + Crossfade only)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .iosGlassSurface(RoundedCornerShape(22.dp), dark = true),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleAutoDuck(!autoDuckEnabled) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Auto-Duck",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Lower music automatically while speaking",
-                            color = Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                        )
-                    }
-                    Switch(
-                        checked = autoDuckEnabled,
-                        onCheckedChange = onToggleAutoDuck,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accent,
-                        ),
-                    )
-                }
-                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleVolumeNormalization(!volumeNormalizationEnabled) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Volume Normalization",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Balance quiet & loud videos automatically",
-                            color = Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                        )
-                    }
-                    Switch(
-                        checked = volumeNormalizationEnabled,
-                        onCheckedChange = onToggleVolumeNormalization,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accent,
-                        ),
-                    )
-                }
-                if (bluetoothHeadsetConnected) {
-                    HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleBluetoothMic(!bluetoothMicEnabled) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Bluetooth Mic",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Use headset mic · Off keeps phone mic + HD stereo music",
-                                color = Wa.DarkMuted,
-                                fontSize = 11.5.sp,
-                            )
-                        }
-                        Switch(
-                            checked = bluetoothMicEnabled,
-                            onCheckedChange = onToggleBluetoothMic,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = accent,
-                            ),
-                        )
-                    }
-                }
-                HorizontalDivider(color = Wa.DarkLine.copy(alpha = 0.6f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showingCrossfade = true
-                        }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Crossfade",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Smoothly blend one song into the next",
-                            color = Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (crossfadeMode != CrossfadeMode.OFF) accent.copy(alpha = 0.16f)
-                                else Color.White.copy(alpha = 0.08f),
-                            )
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = if (crossfadeMode != CrossfadeMode.OFF) {
-                                "${CrossfadeMode.badgeLabel(crossfadeMode, crossfadeSeconds)} · ${DjMixStyle.shortLabel(djMixStyle)}"
-                            } else {
-                                "Off"
-                            },
-                            color = if (crossfadeMode != CrossfadeMode.OFF) accent else Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open Crossfade",
-                        tint = Wa.DarkMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            // Manual Mix Deck (Deck A <-> Deck B live crossfader + Cue B + Restart B + Auto-Glide + Drop B + Retry + BPM)
-            if (manualMixNextVideoId.length == 11 && manualMixCurrentTitle.isNotBlank()) {
-                val deckAPct = ((1f - manualMixPos) * 100f).roundToInt().coerceIn(0, 100)
-                val deckBPct = (manualMixPos * 100f).roundToInt().coerceIn(0, 100)
-                var glideSec by remember { mutableStateOf(crossfadeSeconds.toDouble().coerceIn(2.0, 12.0)) }
-                var deckATime by remember { mutableStateOf(readDeckATimeMs()) }
-                var deckBTime by remember { mutableStateOf(readDeckBTimeMs()) }
-                var deckBpms by remember { mutableStateOf(readDeckBpms()) }
-
-                LaunchedEffect(manualMixNextVideoId, manualDeckBReady, manualMixActive, djBeatmatchEnabled) {
-                    while (true) {
-                        deckATime = readDeckATimeMs()
-                        deckBTime = readDeckBTimeMs()
-                        deckBpms = readDeckBpms()
-                        delay(250L)
-                    }
-                }
-
+            } else {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .iosGlassSurface(
-                            shape = RoundedCornerShape(22.dp),
-                            dark = true,
-                            accentBorder = if (manualMixActive) accent.copy(alpha = 0.55f) else null,
-                        )
-                        .padding(horizontal = 15.dp, vertical = 13.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    // Clean Header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Manual Mix Deck",
-                                color = Color.White,
-                                fontSize = 14.sp,
+                                text = stringResource(R.string.sheet_mixer_title),
+                                color = wp.ink,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = when {
-                                    manualGliding -> "Gliding to Deck B…"
-                                    manualDeckBFailed && !manualDeckBReady -> "Deck B load failed"
-                                    manualCuePending -> "Buffering Cue B…"
-                                    manualDeckBReady -> "Deck B ready · ${DjMixStyle.shortLabel(djMixStyle)}"
-                                    else -> "Buffering Deck B…"
+                                text = if (bluetoothHeadsetConnected) {
+                                    "Bluetooth earbuds connected"
+                                } else {
+                                    "Music & voice balance"
                                 },
-                                color = when {
-                                    manualDeckBFailed && !manualDeckBReady -> Wa.Red
-                                    manualDeckBReady || manualGliding -> accent
-                                    else -> Wa.DarkMuted
-                                },
-                                fontSize = 11.5.sp,
+                                color = if (bluetoothHeadsetConnected) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.muted,
+                                fontSize = 12.sp,
                             )
                         }
-                        if (manualDeckBFailed && !manualDeckBReady) {
+                        if (isLive) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = 0.16f))
+                                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                LiveVoiceWaveform(
+                                    active = remoteSpeaking,
+                                    level = remoteAudioLevel,
+                                    color = accent,
+                                )
+                                Text(
+                                    text = when {
+                                        remoteSpeaking && voicePingMs != null -> "$friendLabel · ${voicePingMs}ms"
+                                        remoteSpeaking -> friendLabel
+                                        voicePingMs != null -> "India · ${voicePingMs}ms"
+                                        else -> "India Live"
+                                    },
+                                    color = accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+
+                    // Music Volume Card
+                    val musicPct = if (musicMuted) 0 else (musicVolume * 100f).roundToInt().coerceIn(0, 100)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .iosGlassSurface(RoundedCornerShape(22.dp), dark = dark)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .iosGlassSurface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        dark = true,
-                                        accentBorder = Wa.Red.copy(alpha = 0.55f),
-                                    )
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = 0.18f))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onRetryManualDeckB()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        onToggleMusicMute()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (musicPct == 0) {
+                                    SpeakerVectorIcon(
+                                        muted = true,
+                                        color = accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                } else {
+                                    MusicNoteVectorIcon(
+                                        color = accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Music",
+                                    color = wp.ink,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Synced playback volume",
+                                    color = wp.muted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Text(
+                                text = "$musicPct%",
+                                color = accent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Slider(
+                            value = if (musicMuted) 0f else musicVolume.coerceIn(0f, 1f),
+                            onValueChange = onMusicVolumeChange,
+                            onValueChangeFinished = onMusicVolumeFinished,
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = accent,
+                                activeTrackColor = accent,
+                                inactiveTrackColor = wp.ink.copy(alpha = 0.16f),
+                            ),
+                        )
+                    }
+
+                    // Friend Voice Volume Card
+                    val voicePct = (voiceGain * 100f).roundToInt().coerceIn(20, 200)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .iosGlassSurface(RoundedCornerShape(22.dp), dark = dark)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background((if (wp.isDark) Wa.Green else Wa.GreenDark).copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                MicVectorIcon(
+                                    color = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$friendLabel's Voice",
+                                    color = wp.ink,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = when {
+                                        isLive && voicePingMs != null -> "India server · ${voicePingMs} ms ping"
+                                        isLive -> "India server · Connected"
+                                        else -> "Clear voice over music"
+                                    },
+                                    color = if (isLive && voicePingMs != null) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.muted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Text(
+                                text = "$voicePct%",
+                                color = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Slider(
+                            value = voiceGain.coerceIn(0.2f, 2.0f),
+                            onValueChange = onVoiceGainChange,
+                            valueRange = 0.2f..2.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                                activeTrackColor = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                                inactiveTrackColor = wp.ink.copy(alpha = 0.16f),
+                            ),
+                        )
+                    }
+
+                    // Minimal Preferences Card
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .iosGlassSurface(RoundedCornerShape(22.dp), dark = dark),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleAutoDuck(!autoDuckEnabled) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-Duck",
+                                    color = wp.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Lower music automatically while speaking",
+                                    color = wp.muted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                            Switch(
+                                checked = autoDuckEnabled,
+                                onCheckedChange = onToggleAutoDuck,
+                                colors = switchColors,
+                            )
+                        }
+                        HorizontalDivider(color = wp.line.copy(alpha = 0.6f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleVolumeNormalization(!volumeNormalizationEnabled) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Volume Normalization",
+                                    color = wp.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Balance quiet & loud videos automatically",
+                                    color = wp.muted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                            Switch(
+                                checked = volumeNormalizationEnabled,
+                                onCheckedChange = onToggleVolumeNormalization,
+                                colors = switchColors,
+                            )
+                        }
+                        if (bluetoothHeadsetConnected) {
+                            HorizontalDivider(color = wp.line.copy(alpha = 0.6f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleBluetoothMic(!bluetoothMicEnabled) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Bluetooth Mic",
+                                        color = wp.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Use headset mic · Off keeps phone mic + HD stereo music",
+                                        color = wp.muted,
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                                Switch(
+                                    checked = bluetoothMicEnabled,
+                                    onCheckedChange = onToggleBluetoothMic,
+                                    colors = switchColors,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = wp.line.copy(alpha = 0.6f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showingCrossfade = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Crossfade",
+                                    color = wp.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Smoothly blend one song into the next",
+                                    color = wp.muted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (crossfadeMode != CrossfadeMode.OFF) accent.copy(alpha = 0.16f)
+                                        else wp.field,
+                                    )
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
                             ) {
                                 Text(
-                                    text = "Retry B",
-                                    color = Wa.Red,
+                                    text = if (crossfadeMode != CrossfadeMode.OFF) {
+                                        "${CrossfadeMode.badgeLabel(crossfadeMode, crossfadeSeconds)} · ${DjMixStyle.shortLabel(djMixStyle)}"
+                                    } else {
+                                        "Off"
+                                    },
+                                    color = if (crossfadeMode != CrossfadeMode.OFF) accent else wp.muted,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Open Crossfade",
+                                tint = wp.muted,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                        if (manualDeckBReady) {
+                    }
+
+                    // Manual Mix Deck (works with YouTube, Spotify & Drive queue items; smooth visibility)
+                    val deckAvailable = manualMixNextVideoId.isNotBlank() && manualMixCurrentTitle.isNotBlank()
+                    AnimatedVisibility(
+                        visible = deckAvailable,
+                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+                    ) {
+                        val deckAPct = ((1f - manualMixPos) * 100f).roundToInt().coerceIn(0, 100)
+                        val deckBPct = (manualMixPos * 100f).roundToInt().coerceIn(0, 100)
+                        var glideSec by remember(manualMixNextVideoId, crossfadeSeconds) {
+                            mutableStateOf(
+                                when {
+                                    crossfadeSeconds in 1..12 -> crossfadeSeconds.toDouble()
+                                    else -> 8.0
+                                },
+                            )
+                        }
+                        var deckATime by remember(manualMixNextVideoId) { mutableStateOf(readDeckATimeMs()) }
+                        var deckBTime by remember(manualMixNextVideoId) { mutableStateOf(readDeckBTimeMs()) }
+                        var deckBpms by remember(manualMixNextVideoId) { mutableStateOf(readDeckBpms()) }
+
+                        LaunchedEffect(manualMixNextVideoId, manualDeckBReady, manualMixActive, djBeatmatchEnabled) {
+                            while (true) {
+                                deckATime = readDeckATimeMs()
+                                deckBTime = readDeckBTimeMs()
+                                deckBpms = readDeckBpms()
+                                delay(250L)
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .iosGlassSurface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    dark = dark,
+                                    accentBorder = if (manualMixActive) accent.copy(alpha = 0.55f) else null,
+                                )
+                                .padding(horizontal = 15.dp, vertical = 13.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Manual Mix Deck",
+                                        color = wp.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = when {
+                                            manualGliding -> "Gliding to Deck B…"
+                                            manualDeckBFailed && !manualDeckBReady -> "Deck B load failed"
+                                            manualCuePending -> "Buffering Cue B…"
+                                            manualDeckBReady -> "Deck B ready · ${DjMixStyle.shortLabel(djMixStyle)}"
+                                            else -> "Buffering Deck B…"
+                                        },
+                                        color = when {
+                                            manualDeckBFailed && !manualDeckBReady -> wp.danger
+                                            manualDeckBReady || manualGliding -> accent
+                                            else -> wp.muted
+                                        },
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (manualDeckBFailed && !manualDeckBReady) {
+                                        Box(
+                                            modifier = Modifier
+                                                .iosGlassSurface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    dark = dark,
+                                                    accentBorder = wp.danger.copy(alpha = 0.55f),
+                                                )
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onRetryManualDeckB()
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = "Retry B",
+                                                color = wp.danger,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                    if (manualDeckBReady) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .iosGlassSurface(RoundedCornerShape(9.dp), dark = dark)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onRestartManualDeckB()
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "↺",
+                                                color = wp.ink,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .iosGlassSurface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                dark = dark,
+                                                accentBorder = if (manualDeckBPlaying || manualCuePending) accent else null,
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleManualDeckBCue()
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                manualDeckBPlaying -> "Pause B"
+                                                manualCuePending -> "Cue…"
+                                                else -> "Cue B"
+                                            },
+                                            color = if (manualDeckBPlaying || manualCuePending) accent else wp.ink,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    val glideBg = if (manualGliding) IosGlass.Rose.copy(alpha = 0.20f) else accent
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(glideBg)
+                                            .border(
+                                                width = if (manualGliding) 1.dp else 0.75.dp,
+                                                color = if (manualGliding) IosGlass.Rose else wp.line,
+                                                shape = RoundedCornerShape(10.dp),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (manualGliding) {
+                                                    onCancelManualMixGlide()
+                                                } else {
+                                                    onStartManualMixAutoGlide(glideSec)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (manualGliding) stringResource(R.string.action_cancel) else "Glide",
+                                            color = if (manualGliding) IosGlass.Rose else glideBg.onAccentInk(),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val aBpmTag = if (deckBpms.first > 0) " · ${deckBpms.first} BPM" else ""
+                                    Text(
+                                        text = "DECK A · $deckAPct%$aBpmTag",
+                                        color = accent.copy(alpha = 0.92f),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.5.sp,
+                                    )
+                                    Text(
+                                        text = manualMixCurrentTitle,
+                                        color = wp.ink,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = formatMixClock(deckATime.first, deckATime.second),
+                                        color = wp.muted,
+                                        fontSize = 10.sp,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.End,
+                                ) {
+                                    val bBpmTag = if (deckBpms.second > 0) "${deckBpms.second} BPM · " else ""
+                                    Text(
+                                        text = "$bBpmTag$deckBPct% · DECK B",
+                                        color = IosGlass.BlueIce,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.5.sp,
+                                    )
+                                    Text(
+                                        text = manualMixNextTitle,
+                                        color = wp.ink,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = formatMixClock(deckBTime.first, deckBTime.second),
+                                        color = wp.muted,
+                                        fontSize = 10.sp,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                }
+                            }
+
+                            // Active track (Deck A accent) | Inactive track (Deck B ice blue); disabled while Auto-Glide drives
+                            Slider(
+                                value = manualMixPos.coerceIn(0f, 1f),
+                                onValueChange = { onManualMixPosChange(it) },
+                                onValueChangeFinished = { onManualMixPosFinished() },
+                                enabled = !manualGliding,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = if (manualGliding) accent else if (dark) Color.White else wp.ink,
+                                    disabledThumbColor = accent,
+                                    activeTrackColor = accent,
+                                    disabledActiveTrackColor = accent.copy(alpha = 0.72f),
+                                    inactiveTrackColor = IosGlass.BlueIce.copy(alpha = if (dark) 0.45f else 0.55f),
+                                    disabledInactiveTrackColor = IosGlass.BlueIce.copy(alpha = 0.32f),
+                                ),
+                            )
+
+                            // Quick inline DJ mix style selector
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                DjMixStyle.ALL.forEach { style ->
+                                    val selected = DjMixStyle.coerce(djMixStyle) == style
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) accent.copy(alpha = 0.2f) else wp.field)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) accent.copy(alpha = 0.85f) else wp.line.copy(alpha = 0.65f),
+                                                shape = RoundedCornerShape(8.dp),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectDjMixStyle(style)
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = DjMixStyle.shortLabel(style),
+                                            color = if (selected) accent else wp.muted,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Glide:",
+                                        color = wp.muted,
+                                        fontSize = 10.5.sp,
+                                    )
+                                    listOf(2.0, 4.0, 6.0, 8.0, 12.0).forEach { sec ->
+                                        val selected = kotlin.math.abs(glideSec - sec) < 0.5
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (selected) accent.copy(alpha = 0.2f) else wp.field)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    glideSec = sec
+                                                }
+                                                .padding(horizontal = 6.5.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "${sec.roundToInt()}s",
+                                                color = if (selected) accent else wp.muted,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            )
+                                        }
+                                    }
+                                }
+                                AnimatedContent(
+                                    targetState = manualMixActive || manualMixPos > 0.02f,
+                                    label = "mixFooterAction",
+                                ) { showActions ->
+                                    if (showActions) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (manualDeckBReady && manualMixPos > 0.05f && !manualGliding) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .iosGlassSurface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            dark = dark,
+                                                            accentBorder = IosGlass.BlueIce.copy(alpha = 0.55f),
+                                                        )
+                                                        .clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            onForceDropManualMix()
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (manualMixPos >= 0.85f) "Drop" else "Finish",
+                                                        color = IosGlass.BlueIce,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "Reset",
+                                                color = IosGlass.Rose,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onResetManualMix()
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Release ≥90%",
+                                            color = wp.muted,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Primary Mic Button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (voiceEnabled) {
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
-                                    .iosGlassSurface(RoundedCornerShape(9.dp), dark = true)
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (voiceMuted) wp.danger.copy(alpha = 0.2f) else accent.copy(alpha = 0.18f))
+                                    .border(
+                                        1.dp,
+                                        if (voiceMuted) wp.danger else accent.copy(alpha = 0.55f),
+                                        RoundedCornerShape(16.dp),
+                                    )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onRestartManualDeckB()
+                                        onToggleVoiceMute()
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "↺",
-                                    color = Color.White,
+                                    text = if (voiceMuted) "Unmute Mic" else "Mute Mic",
+                                    color = if (voiceMuted) wp.danger else wp.ink,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .iosGlassSurface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    dark = true,
-                                    accentBorder = if (manualDeckBPlaying || manualCuePending) accent else null,
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleManualDeckBCue()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    manualDeckBPlaying -> "Pause B"
-                                    manualCuePending -> "Cue…"
-                                    else -> "Cue B"
-                                },
-                                color = if (manualDeckBPlaying || manualCuePending) accent else Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        val glideBg = if (manualGliding) IosGlass.Rose.copy(alpha = 0.20f) else accent
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(glideBg)
-                                .border(
-                                    width = if (manualGliding) 1.dp else 0.75.dp,
-                                    color = if (manualGliding) IosGlass.Rose else Color(0x33FFFFFF),
-                                    shape = RoundedCornerShape(10.dp),
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (manualGliding) {
-                                        onCancelManualMixGlide()
-                                    } else {
-                                        onStartManualMixAutoGlide(glideSec)
-                                    }
-                                }
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (manualGliding) "Cancel" else "Glide",
-                                color = if (manualGliding) IosGlass.Rose else accent.onAccentInk(),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            val aBpmTag = if (deckBpms.first > 0) " · ${deckBpms.first} BPM" else ""
-                            Text(
-                                text = "DECK A · $deckAPct%$aBpmTag",
-                                color = accent.copy(alpha = 0.92f),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp,
-                            )
-                            Text(
-                                text = manualMixCurrentTitle,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = formatMixClock(deckATime.first, deckATime.second),
-                                color = Wa.DarkMuted,
-                                fontSize = 10.sp,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.End,
-                        ) {
-                            val bBpmTag = if (deckBpms.second > 0) "${deckBpms.second} BPM · " else ""
-                            Text(
-                                text = "$bBpmTag$deckBPct% · DECK B",
-                                color = IosGlass.BlueIce,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp,
-                            )
-                            Text(
-                                text = manualMixNextTitle,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = formatMixClock(deckBTime.first, deckBTime.second),
-                                color = Wa.DarkMuted,
-                                fontSize = 10.sp,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                            )
-                        }
-                    }
-
-                    // Active track (left side = Deck A accent) | Inactive track (right side = Deck B blue)
-                    Slider(
-                        value = manualMixPos.coerceIn(0f, 1f),
-                        onValueChange = { onManualMixPosChange(it) },
-                        onValueChangeFinished = { onManualMixPosFinished() },
-                        valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = accent,
-                            inactiveTrackColor = IosGlass.BlueIce.copy(alpha = 0.45f),
-                        ),
-                    )
-
-                    // Quick inline DJ mix style selector so user can swap FX mid-mix without leaving sheet
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DjMixStyle.ALL.forEach { style ->
-                            val selected = DjMixStyle.coerce(djMixStyle) == style
+                        } else {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) accent.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.08f),
-                                        shape = RoundedCornerShape(8.dp),
-                                    )
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(accent)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectDjMixStyle(style)
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        onEnableOrRetryVoice()
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = DjMixStyle.shortLabel(style),
-                                    color = if (selected) accent else Color(0xFFB5BCC4),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Glide:",
-                                color = Wa.DarkMuted,
-                                fontSize = 10.5.sp,
-                            )
-                            listOf(2.0, 4.0, 8.0, 12.0).forEach { sec ->
-                                val selected = kotlin.math.abs(glideSec - sec) < 0.5
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (selected) accent.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            glideSec = sec
-                                        }
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = "${sec.roundToInt()}s",
-                                        color = if (selected) accent else Wa.DarkMuted,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    )
-                                }
-                            }
-                        }
-                        if (manualMixActive || manualMixPos > 0.02f) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (manualDeckBReady && manualMixPos > 0.05f && !manualGliding) {
-                                    Box(
-                                        modifier = Modifier
-                                            .iosGlassSurface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                dark = true,
-                                                accentBorder = IosGlass.BlueIce.copy(alpha = 0.55f),
-                                            )
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onForceDropManualMix()
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = if (manualMixPos >= 0.85f) "Drop Now" else "Finish Mix",
-                                            color = IosGlass.BlueIce,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "Reset",
-                                    color = IosGlass.Rose,
-                                    fontSize = 11.sp,
+                                    text = "Start Voice",
+                                    color = accent.onAccentInk(),
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onResetManualMix()
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
-                        } else {
-                            Text(
-                                text = "Release ≥90% to drop",
-                                color = Wa.DarkMuted,
-                                fontSize = 10.5.sp,
-                            )
                         }
                     }
                 }
             }
-
-            // Primary Mic Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (voiceEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (voiceMuted) Wa.Red.copy(alpha = 0.2f) else accent.copy(alpha = 0.18f))
-                            .border(
-                                1.dp,
-                                if (voiceMuted) Wa.Red else accent.copy(alpha = 0.55f),
-                                RoundedCornerShape(16.dp),
-                            )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleVoiceMute()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (voiceMuted) "Unmute Mic" else "Mute Mic",
-                            color = if (voiceMuted) Color(0xFFFF8AA1) else Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(accent)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onEnableOrRetryVoice()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Start Voice",
-                            color = Color(0xFF061A12),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showingCrossfade) {
-        val crossfadeSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showingCrossfade = false },
-            sheetState = crossfadeSheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = IosGlass.DarkSheet,
-            contentColor = Wa.DarkText,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
-        ) {
-            CrossfadeSettingsPanel(
-                crossfadeMode = crossfadeMode,
-                crossfadeSeconds = crossfadeSeconds,
-                djMixStyle = djMixStyle,
-                djBeatmatchEnabled = djBeatmatchEnabled,
-                djSmartSkipEnabled = djSmartSkipEnabled,
-                djBrakeEnabled = djBrakeEnabled,
-                accent = accent,
-                onSelectMode = { mode ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelectCrossfadeMode(mode)
-                },
-                onChangeSeconds = onChangeCrossfadeSeconds,
-                onChangeSecondsFinished = onChangeCrossfadeSecondsFinished,
-                onSelectDjMixStyle = { style ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelectDjMixStyle(style)
-                },
-                onToggleDjBeatmatch = { enabled ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleDjBeatmatch(enabled)
-                },
-                onToggleDjSmartSkip = { enabled ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleDjSmartSkip(enabled)
-                },
-                onToggleDjBrake = { enabled ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleDjBrake(enabled)
-                },
-                onBack = { showingCrossfade = false },
-            )
         }
     }
 }
@@ -1033,6 +1089,7 @@ private fun CrossfadeSettingsPanel(
     djSmartSkipEnabled: Boolean,
     djBrakeEnabled: Boolean,
     accent: Color,
+    dark: Boolean,
     onSelectMode: (Int) -> Unit,
     onChangeSeconds: (Int) -> Unit,
     onChangeSecondsFinished: () -> Unit,
@@ -1042,10 +1099,18 @@ private fun CrossfadeSettingsPanel(
     onToggleDjBrake: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val haptic = LocalHapticFeedback.current
     val controlAccent = accent
     val clampedSec = CrossfadeMode.clampSeconds(crossfadeSeconds)
     val secLabel = if (clampedSec == 1) "1 Second" else "$clampedSec Seconds"
+    val panelSwitchColors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = controlAccent,
+        uncheckedThumbColor = wp.muted,
+        uncheckedTrackColor = wp.line.copy(alpha = 0.72f),
+        uncheckedBorderColor = wp.muted.copy(alpha = 0.45f),
+    )
 
     Column(
         modifier = Modifier
@@ -1064,36 +1129,35 @@ private fun CrossfadeSettingsPanel(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF1A1E24))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .background(wp.field)
+                    .border(1.dp, wp.line, CircleShape)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Mixer",
-                    tint = Color.White,
+                    tint = wp.ink,
                     modifier = Modifier.size(19.dp),
                 )
             }
             Text(
                 text = "Crossfade",
-                color = Color.White,
+                color = wp.ink,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.Center),
             )
         }
 
-        // Grouped dark card matching Apple Music Crossfade layout
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF171A1F))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+                .background(wp.card)
+                .border(1.dp, wp.line, RoundedCornerShape(22.dp)),
         ) {
             // 1. Automatic
             Row(
@@ -1106,14 +1170,14 @@ private fun CrossfadeSettingsPanel(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Automatic",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
                         text = "Set crossfade length automatically based on what's playing",
-                        color = Color(0xFF8E959E),
+                        color = wp.muted,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                     )
@@ -1122,11 +1186,12 @@ private fun CrossfadeSettingsPanel(
                 CrossfadeRadioRing(
                     selected = crossfadeMode == CrossfadeMode.AUTOMATIC,
                     activeColor = controlAccent,
+                    inactiveRingColor = wp.muted.copy(alpha = 0.45f),
                 )
             }
 
             HorizontalDivider(
-                color = Color.White.copy(alpha = 0.07f),
+                color = wp.line.copy(alpha = 0.7f),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
@@ -1144,7 +1209,7 @@ private fun CrossfadeSettingsPanel(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Manual",
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1152,7 +1217,7 @@ private fun CrossfadeSettingsPanel(
                         AnimatedCounterText(
                             count = clampedSec,
                             suffix = if (clampedSec == 1) " Second" else " Seconds",
-                            color = if (crossfadeMode == CrossfadeMode.MANUAL) controlAccent else Color(0xFF8E959E),
+                            color = if (crossfadeMode == CrossfadeMode.MANUAL) controlAccent else wp.muted,
                             fontSize = 13.5.sp,
                             fontWeight = if (crossfadeMode == CrossfadeMode.MANUAL) FontWeight.SemiBold else FontWeight.Normal,
                         )
@@ -1161,6 +1226,7 @@ private fun CrossfadeSettingsPanel(
                     CrossfadeRadioRing(
                         selected = crossfadeMode == CrossfadeMode.MANUAL,
                         activeColor = controlAccent,
+                        inactiveRingColor = wp.muted.copy(alpha = 0.45f),
                     )
                 }
 
@@ -1177,7 +1243,7 @@ private fun CrossfadeSettingsPanel(
                     ) {
                         Text(
                             text = "1s",
-                            color = Color(0xFF8E959E),
+                            color = wp.muted,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1199,7 +1265,7 @@ private fun CrossfadeSettingsPanel(
                             colors = SliderDefaults.colors(
                                 thumbColor = controlAccent,
                                 activeTrackColor = controlAccent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                                inactiveTrackColor = wp.ink.copy(alpha = 0.16f),
                                 activeTickColor = Color.Transparent,
                                 inactiveTickColor = Color.Transparent,
                             ),
@@ -1207,7 +1273,7 @@ private fun CrossfadeSettingsPanel(
                         Spacer(Modifier.width(10.dp))
                         Text(
                             text = "${CrossfadeMode.MAX_MANUAL_SECONDS}s",
-                            color = Color(0xFF8E959E),
+                            color = wp.muted,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1217,7 +1283,7 @@ private fun CrossfadeSettingsPanel(
             }
 
             HorizontalDivider(
-                color = Color.White.copy(alpha = 0.07f),
+                color = wp.line.copy(alpha = 0.7f),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
@@ -1231,7 +1297,7 @@ private fun CrossfadeSettingsPanel(
             ) {
                 Text(
                     text = "Off",
-                    color = Color.White,
+                    color = wp.ink,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
@@ -1239,6 +1305,7 @@ private fun CrossfadeSettingsPanel(
                 CrossfadeRadioRing(
                     selected = crossfadeMode == CrossfadeMode.OFF,
                     activeColor = controlAccent,
+                    inactiveRingColor = wp.muted.copy(alpha = 0.45f),
                 )
             }
         }
@@ -1250,7 +1317,7 @@ private fun CrossfadeSettingsPanel(
                 CrossfadeMode.MANUAL -> "Fades out the ending song while fading in the next song over $secLabel · synced across both phones."
                 else -> "Songs will play back-to-back with no overlap · synced across both phones."
             },
-            color = accent.copy(alpha = 0.85f),
+            color = accent.copy(alpha = 0.90f),
             fontSize = 12.sp,
             lineHeight = 17.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
@@ -1259,7 +1326,7 @@ private fun CrossfadeSettingsPanel(
         Spacer(Modifier.height(18.dp))
         Text(
             text = "DJ Mix Style · Room-Synced",
-            color = Color.White,
+            color = wp.ink,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 6.dp),
@@ -1278,11 +1345,11 @@ private fun CrossfadeSettingsPanel(
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (selected) controlAccent.copy(alpha = 0.2f)
-                            else Color(0xFF171A1F),
+                            else wp.card,
                         )
                         .border(
                             width = if (selected) 1.3.dp else 1.dp,
-                            color = if (selected) controlAccent else Color.White.copy(alpha = 0.10f),
+                            color = if (selected) controlAccent else wp.line,
                             shape = RoundedCornerShape(14.dp),
                         )
                         .clickable { onSelectDjMixStyle(style) }
@@ -1291,7 +1358,7 @@ private fun CrossfadeSettingsPanel(
                 ) {
                     Text(
                         text = DjMixStyle.label(style),
-                        color = if (selected) Color.White else Color(0xFFB5BCC4),
+                        color = if (selected) wp.ink else wp.muted,
                         fontSize = 12.5.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
@@ -1302,7 +1369,7 @@ private fun CrossfadeSettingsPanel(
         Spacer(Modifier.height(8.dp))
         Text(
             text = DjMixStyle.description(djMixStyle),
-            color = Color(0xFF8E959E),
+            color = wp.muted,
             fontSize = 12.sp,
             lineHeight = 17.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
@@ -1313,8 +1380,8 @@ private fun CrossfadeSettingsPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF171A1F))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)),
+                .background(wp.card)
+                .border(1.dp, wp.line, RoundedCornerShape(22.dp)),
         ) {
             Row(
                 modifier = Modifier
@@ -1326,13 +1393,13 @@ private fun CrossfadeSettingsPanel(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Smart Intro / Outro Skip",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
                         text = "Skips dead silence & starts on first energy hit",
-                        color = Color(0xFF8E959E),
+                        color = wp.muted,
                         fontSize = 11.5.sp,
                     )
                 }
@@ -1340,15 +1407,12 @@ private fun CrossfadeSettingsPanel(
                 Switch(
                     checked = djSmartSkipEnabled,
                     onCheckedChange = onToggleDjSmartSkip,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = controlAccent,
-                    ),
+                    colors = panelSwitchColors,
                 )
             }
 
             HorizontalDivider(
-                color = Color.White.copy(alpha = 0.07f),
+                color = wp.line.copy(alpha = 0.7f),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
@@ -1362,13 +1426,13 @@ private fun CrossfadeSettingsPanel(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Auto BPM Beatmatch",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
                         text = "Matches incoming song tempo (±7%) · optional CPU",
-                        color = Color(0xFF8E959E),
+                        color = wp.muted,
                         fontSize = 11.5.sp,
                     )
                 }
@@ -1376,15 +1440,12 @@ private fun CrossfadeSettingsPanel(
                 Switch(
                     checked = djBeatmatchEnabled,
                     onCheckedChange = onToggleDjBeatmatch,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = controlAccent,
-                    ),
+                    colors = panelSwitchColors,
                 )
             }
 
             HorizontalDivider(
-                color = Color.White.copy(alpha = 0.07f),
+                color = wp.line.copy(alpha = 0.7f),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
@@ -1398,13 +1459,13 @@ private fun CrossfadeSettingsPanel(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Tape-Stop Brake Effect",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
                         text = "Turntable spin-down on Echo Cut transitions",
-                        color = Color(0xFF8E959E),
+                        color = wp.muted,
                         fontSize = 11.5.sp,
                     )
                 }
@@ -1412,10 +1473,7 @@ private fun CrossfadeSettingsPanel(
                 Switch(
                     checked = djBrakeEnabled,
                     onCheckedChange = onToggleDjBrake,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = controlAccent,
-                    ),
+                    colors = panelSwitchColors,
                 )
             }
         }
@@ -1426,9 +1484,10 @@ private fun CrossfadeSettingsPanel(
 private fun CrossfadeRadioRing(
     selected: Boolean,
     activeColor: Color,
+    inactiveRingColor: Color = Color.White.copy(alpha = 0.24f),
 ) {
     val ringColor by animateColorAsState(
-        targetValue = if (selected) activeColor else Color.White.copy(alpha = 0.24f),
+        targetValue = if (selected) activeColor else inactiveRingColor,
         animationSpec = tween(180),
         label = "radioRingColor",
     )
@@ -1488,20 +1547,32 @@ internal fun QueueBottomSheet(
     onOpenAddSong: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val accent = Wa.Accent
+    val sheetScope = rememberCoroutineScope()
+    val accent = wp.accent
+
+    fun dismissAnd(then: () -> Unit) {
+        sheetScope.launch {
+            runCatching { sheetState.hide() }
+            onDismiss()
+            then()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = IosGlass.DarkSheet,
-        contentColor = Wa.DarkText,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+        containerColor = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        contentColor = wp.ink,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = wp.muted.copy(alpha = 0.45f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp),
@@ -1512,22 +1583,22 @@ internal fun QueueBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Up Next",
-                        color = Color.White,
+                        text = stringResource(R.string.sheet_queue_title),
+                        color = wp.ink,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     if (videoQueue.isEmpty()) {
                         Text(
                             text = "Queue is empty",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.sp,
                         )
                     } else {
                         AnimatedCounterText(
                             count = videoQueue.size,
                             suffix = if (videoQueue.size == 1) " song in synced queue" else " songs in synced queue",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Normal,
                         )
@@ -1537,14 +1608,14 @@ internal fun QueueBottomSheet(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Wa.DarkCard)
-                            .border(1.dp, Wa.DarkLine, CircleShape)
+                            .background(wp.card)
+                            .border(1.dp, wp.line, CircleShape)
                             .clickable(onClick = onClearQueue)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = "Clear all",
-                            color = Color(0xFFFF8AA1),
+                            text = stringResource(R.string.action_clear),
+                            color = wp.danger,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1555,15 +1626,12 @@ internal fun QueueBottomSheet(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(accent)
-                        .clickable {
-                            onDismiss()
-                            onOpenAddSong()
-                        }
+                        .clickable { dismissAnd(onOpenAddSong) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = "+ Add",
-                        color = Color(0xFF061A12),
+                        color = accent.onAccentInk(),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1577,7 +1645,7 @@ internal fun QueueBottomSheet(
                         .fillMaxWidth()
                         .iosGlassSurface(
                             RoundedCornerShape(18.dp),
-                            dark = true,
+                            dark = dark,
                             accentBorder = accent.copy(alpha = 0.45f),
                         )
                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1617,7 +1685,7 @@ internal fun QueueBottomSheet(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = currentSongTitle.ifBlank { currentVideoId },
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1632,43 +1700,52 @@ internal fun QueueBottomSheet(
             val listState = rememberLazyListState()
             val haptic = LocalHapticFeedback.current
             val density = LocalDensity.current
-            val localQueue = remember { mutableStateListOf<String>() }
-            var draggingVid by remember { mutableStateOf<String?>(null) }
-            var dragDeltaY by remember { mutableFloatStateOf(0f) }
+            // Unique entry id per queue position so duplicate videoIds in queue never crash LazyColumn keys
+            data class QueueRowEntry(val uid: String, val vid: String)
+            val localEntries = remember { mutableStateListOf<QueueRowEntry>() }
+            var draggingUid by remember { mutableStateOf<String?>(null) }
+            val dragDeltaAnim = remember { Animatable(0f) }
             var didReorderInDrag by remember { mutableStateOf(false) }
 
-            // Keep local visual queue synced with Firestore queue whenever no drag is active
-            LaunchedEffect(videoQueue, draggingVid) {
-                if (draggingVid == null) {
-                    if (localQueue.toList() != videoQueue) {
-                        localQueue.clear()
-                        localQueue.addAll(videoQueue)
+            // Keep local entries synced with Firestore queue whenever no drag/release animation is active
+            LaunchedEffect(videoQueue, draggingUid) {
+                if (draggingUid == null) {
+                    if (localEntries.map { it.vid } != videoQueue) {
+                        val counts = HashMap<String, Int>()
+                        localEntries.clear()
+                        videoQueue.forEach { vid ->
+                            val occ = counts[vid] ?: 0
+                            counts[vid] = occ + 1
+                            localEntries.add(QueueRowEntry("${vid}#$occ", vid))
+                        }
                     }
                 }
             }
 
-            fun trySwapDraggedItem(activeVid: String) {
+            fun trySwapDraggedItem(activeUid: String) {
                 val visibleQueueItems = listState.layoutInfo.visibleItemsInfo.filter {
                     (it.key as? String)?.startsWith("q_") == true
                 }
-                val draggedInfo = visibleQueueItems.firstOrNull { it.key == "q_$activeVid" } ?: return
-                val currentIdx = localQueue.indexOf(activeVid)
+                val draggedInfo = visibleQueueItems.firstOrNull { it.key == "q_$activeUid" } ?: return
+                val currentIdx = localEntries.indexOfFirst { it.uid == activeUid }
                 if (currentIdx < 0) return
-                val draggedCenter = draggedInfo.offset + draggedInfo.size / 2f + dragDeltaY
+                val draggedCenter = draggedInfo.offset + draggedInfo.size / 2f + dragDeltaAnim.value
                 val targetInfo = visibleQueueItems.firstOrNull { other ->
                     other.key != draggedInfo.key &&
                         draggedCenter in other.offset.toFloat()..(other.offset + other.size).toFloat()
                 } ?: return
-                val targetVid = (targetInfo.key as? String)?.removePrefix("q_") ?: return
-                val targetIdx = localQueue.indexOf(targetVid)
+                val targetUid = (targetInfo.key as? String)?.removePrefix("q_") ?: return
+                val targetIdx = localEntries.indexOfFirst { it.uid == targetUid }
                 if (targetIdx < 0 || targetIdx == currentIdx) return
 
                 val firstIdx = listState.firstVisibleItemIndex
                 val firstOffset = listState.firstVisibleItemScrollOffset
                 val itemStep = (targetInfo.offset - draggedInfo.offset).toFloat()
-                val moved = localQueue.removeAt(currentIdx)
-                localQueue.add(targetIdx, moved)
-                dragDeltaY -= itemStep
+                val moved = localEntries.removeAt(currentIdx)
+                localEntries.add(targetIdx, moved)
+                sheetScope.launch {
+                    dragDeltaAnim.snapTo(dragDeltaAnim.value - itemStep)
+                }
                 didReorderInDrag = true
                 if (currentIdx == 0 || targetIdx == 0) {
                     listState.requestScrollToItem(firstIdx, firstOffset)
@@ -1677,14 +1754,14 @@ internal fun QueueBottomSheet(
             }
 
             // Smooth auto-scroll while dragging near the top or bottom edge of the queue list
-            LaunchedEffect(draggingVid) {
-                val activeVid = draggingVid ?: return@LaunchedEffect
+            LaunchedEffect(draggingUid) {
+                val activeUid = draggingUid ?: return@LaunchedEffect
                 val edgeThresholdPx = with(density) { 52.dp.toPx() }
-                while (draggingVid == activeVid) {
+                while (draggingUid == activeUid) {
                     val info = listState.layoutInfo
-                    val draggedInfo = info.visibleItemsInfo.firstOrNull { it.key == "q_$activeVid" }
+                    val draggedInfo = info.visibleItemsInfo.firstOrNull { it.key == "q_$activeUid" }
                     if (draggedInfo != null) {
-                        val visualTop = draggedInfo.offset + dragDeltaY
+                        val visualTop = draggedInfo.offset + dragDeltaAnim.value
                         val visualBottom = visualTop + draggedInfo.size
                         val scrollStep = when {
                             visualTop < info.viewportStartOffset + edgeThresholdPx -> {
@@ -1702,8 +1779,8 @@ internal fun QueueBottomSheet(
                         if (abs(scrollStep) > 0.5f) {
                             val consumed = listState.scrollBy(scrollStep)
                             if (abs(consumed) > 0.25f) {
-                                dragDeltaY += consumed
-                                trySwapDraggedItem(activeVid)
+                                dragDeltaAnim.snapTo(dragDeltaAnim.value + consumed)
+                                trySwapDraggedItem(activeUid)
                             }
                         }
                     }
@@ -1717,9 +1794,10 @@ internal fun QueueBottomSheet(
 
             LazyColumn(
                 state = listState,
-                userScrollEnabled = draggingVid == null,
+                userScrollEnabled = draggingUid == null,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1727,37 +1805,39 @@ internal fun QueueBottomSheet(
                 item(key = "queue_top_anchor") {
                     Spacer(Modifier.height(0.dp))
                 }
-                if (localQueue.isEmpty()) {
+                if (localEntries.isEmpty()) {
                     item(key = "empty_queue_card") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF141D24))
-                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
+                                .background(wp.card)
+                                .border(1.dp, wp.line, RoundedCornerShape(18.dp))
                                 .padding(vertical = 18.dp, horizontal = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
                                 text = "No songs queued yet",
-                                color = Wa.DarkText,
+                                color = wp.ink,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
                                 text = "Add songs or pick from Recommended below.",
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 11.5.sp,
                             )
                         }
                     }
                 } else {
                     itemsIndexed(
-                        items = localQueue,
-                        key = { _, vid -> "q_$vid" },
-                    ) { index, vid ->
-                        val isDragging = draggingVid == vid
+                        items = localEntries,
+                        key = { _, entry -> "q_${entry.uid}" },
+                    ) { index, entry ->
+                        val vid = entry.vid
+                        val uid = entry.uid
+                        val isDragging = draggingUid == uid
                         val title = videoTitles[vid]?.takeIf { it.isNotBlank() }
                             ?: GoogleDriveManager.getCachedTitle(vid)
                             ?: vid
@@ -1772,7 +1852,7 @@ internal fun QueueBottomSheet(
                             Modifier
                                 .zIndex(10f)
                                 .graphicsLayer {
-                                    translationY = dragDeltaY
+                                    translationY = dragDeltaAnim.value
                                     scaleX = rowScale
                                     scaleY = rowScale
                                     shadowElevation = 14f
@@ -1790,8 +1870,8 @@ internal fun QueueBottomSheet(
                                 )
                         }
                         SwipeToRemoveQueueRow(
-                            key = vid,
-                            enabled = draggingVid == null,
+                            key = uid,
+                            enabled = draggingUid == null,
                             onRemove = { onRemoveFromQueue(vid) },
                             modifier = rowModifier,
                         ) {
@@ -1800,64 +1880,66 @@ internal fun QueueBottomSheet(
                                     .fillMaxWidth()
                                     .iosGlassSurface(
                                         RoundedCornerShape(16.dp),
-                                        dark = true,
+                                        dark = dark,
                                         accentBorder = if (isDragging) accent.copy(alpha = 0.78f) else null,
                                         strong = isDragging,
                                     )
-                                    .clickable(enabled = draggingVid == null) {
-                                        onPlayFromQueue(vid)
-                                        onDismiss()
+                                    .clickable(enabled = draggingUid == null) {
+                                        dismissAnd { onPlayFromQueue(vid) }
                                     }
                                     .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                // YouTube-style two-bar "=" drag handle for reordering
+                                // Dedicated vertical-only "=" handle that blocks horizontal swipe conflicts & springs cleanly on drop
                                 Box(
                                     modifier = Modifier
-                                        .size(width = 34.dp, height = 44.dp)
-                                        .pointerInput(vid) {
-                                            detectVerticalDragGestures(
-                                                onDragStart = {
-                                                    draggingVid = vid
-                                                    dragDeltaY = 0f
-                                                    didReorderInDrag = false
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                },
-                                                onVerticalDrag = { change, dragAmount ->
-                                                    if (draggingVid != vid) return@detectVerticalDragGestures
+                                        .size(width = 36.dp, height = 44.dp)
+                                        .pointerInput(uid) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val dragStart = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
                                                     change.consume()
-                                                    dragDeltaY += dragAmount
-                                                    trySwapDraggedItem(vid)
-                                                },
-                                                onDragEnd = {
-                                                    if (draggingVid == vid) {
+                                                }
+                                                if (dragStart != null) {
+                                                    draggingUid = uid
+                                                    didReorderInDrag = false
+                                                    sheetScope.launch { dragDeltaAnim.snapTo(0f) }
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val finished = try {
+                                                        verticalDrag(dragStart.id) { change ->
+                                                            if (draggingUid != uid) return@verticalDrag
+                                                            val dy = change.position.y - change.previousPosition.y
+                                                            change.consume()
+                                                            sheetScope.launch {
+                                                                dragDeltaAnim.snapTo(dragDeltaAnim.value + dy)
+                                                                trySwapDraggedItem(uid)
+                                                            }
+                                                        }
+                                                    } catch (_: Throwable) {
+                                                        false
+                                                    }
+                                                    val _keepUsed = finished
+                                                    if (draggingUid == uid) {
                                                         val shouldCommit = didReorderInDrag
-                                                        val finalOrder = localQueue.toList()
+                                                        val finalOrder = localEntries.map { it.vid }
                                                         if (shouldCommit) {
                                                             onReorderQueue(finalOrder)
                                                         }
-                                                        draggingVid = null
-                                                        dragDeltaY = 0f
                                                         didReorderInDrag = false
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    if (draggingVid == vid) {
-                                                        val shouldCommit = didReorderInDrag
-                                                        val finalOrder = localQueue.toList()
-                                                        if (shouldCommit) {
-                                                            onReorderQueue(finalOrder)
+                                                        sheetScope.launch {
+                                                            dragDeltaAnim.animateTo(
+                                                                0f,
+                                                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                                                            )
+                                                            if (draggingUid == uid) draggingUid = null
                                                         }
-                                                        draggingVid = null
-                                                        dragDeltaY = 0f
-                                                        didReorderInDrag = false
                                                     }
-                                                },
-                                            )
+                                                }
+                                            }
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    val handleTint = if (isDragging) accent else Wa.DarkMuted.copy(alpha = 0.78f)
+                                    val handleTint = if (isDragging) accent else wp.muted.copy(alpha = 0.78f)
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1876,21 +1958,26 @@ internal fun QueueBottomSheet(
                                         )
                                     }
                                 }
-                                val badgeColor = when {
-                                    fromDrive -> Color(0xFF4285F4)
+                                val badgeBg = when {
+                                    fromDrive -> if (dark) Color(0xFF4285F4) else Color(0xFF1A5FD6)
                                     fromSp -> Color(0xFF1DB954)
+                                    else -> accent
+                                }
+                                val badgeTextColor = when {
+                                    fromDrive -> if (dark) Color(0xFF84B8FF) else Color(0xFF1557C0)
+                                    fromSp -> if (dark) Color(0xFF39D974) else Color(0xFF0E7A36)
                                     else -> accent
                                 }
                                 Box(
                                     modifier = Modifier
                                         .size(28.dp)
                                         .clip(RoundedCornerShape(9.dp))
-                                        .background(badgeColor.copy(alpha = 0.16f)),
+                                        .background(badgeBg.copy(alpha = 0.18f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "${index + 1}",
-                                        color = badgeColor,
+                                        color = badgeTextColor,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1900,7 +1987,7 @@ internal fun QueueBottomSheet(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = title,
-                                        color = Wa.DarkText,
+                                        color = wp.ink,
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -1912,7 +1999,7 @@ internal fun QueueBottomSheet(
                                             fromSp -> "Spotify · Drag = to reorder"
                                             else -> "YouTube · Drag = to reorder"
                                         },
-                                        color = Wa.DarkMuted,
+                                        color = wp.muted,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1920,15 +2007,15 @@ internal fun QueueBottomSheet(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(40.dp)
                                         .clip(CircleShape)
-                                        .clickable(enabled = draggingVid == null) { onRemoveFromQueue(vid) },
+                                        .clickable(enabled = draggingUid == null) { onRemoveFromQueue(vid) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
                                         contentDescription = "Remove from queue",
-                                        tint = Wa.DarkMuted,
+                                        tint = wp.muted,
                                         modifier = Modifier.size(17.dp),
                                     )
                                 }
@@ -1941,7 +2028,7 @@ internal fun QueueBottomSheet(
                     item(key = "recommended_header") {
                         Text(
                             text = "RECOMMENDED",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.9.sp,
@@ -1956,12 +2043,9 @@ internal fun QueueBottomSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF131C23))
-                                .border(1.dp, Wa.DarkLine.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                                .clickable {
-                                    onPlayRecommended(rec)
-                                    onDismiss()
-                                }
+                                .background(wp.card)
+                                .border(1.dp, wp.line.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                                .clickable { dismissAnd { onPlayRecommended(rec) } }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1999,7 +2083,7 @@ internal fun QueueBottomSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = rec.title,
-                                    color = Wa.DarkText,
+                                    color = wp.ink,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 2,
@@ -2010,7 +2094,7 @@ internal fun QueueBottomSheet(
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = rec.author,
-                                        color = Wa.DarkMuted,
+                                        color = wp.muted,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -2020,9 +2104,9 @@ internal fun QueueBottomSheet(
                             Spacer(Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Wa.DarkCard)
+                                    .background(wp.field)
                                     .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
                                     .clickable { onQueueRecommended(rec) },
                                 contentAlignment = Alignment.Center,
@@ -2059,12 +2143,15 @@ internal fun UnifiedAddSongSheet(
     onOpenGoogleDrive: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val accent = Wa.Accent
+    val accent = wp.accent
 
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var searchGen by remember { mutableIntStateOf(0) }
     var results by remember { mutableStateOf<List<MusicSearchResult>>(emptyList()) }
     var hasSearched by remember { mutableStateOf(false) }
 
@@ -2075,6 +2162,14 @@ internal fun UnifiedAddSongSheet(
     }
     val hasDetectedLink = detectedYt != null || detectedSp != null || detectedDrive != null
 
+    fun dismissAnd(then: () -> Unit) {
+        scope.launch {
+            runCatching { sheetState.hide() }
+            onDismiss()
+            then()
+        }
+    }
+
     fun runSearch(raw: String) {
         val q = raw.trim()
         if (q.length < 2 ||
@@ -2084,48 +2179,59 @@ internal fun UnifiedAddSongSheet(
         ) {
             return
         }
+        val myGen = ++searchGen
         scope.launch {
             searching = true
             hasSearched = true
             val found = withContext(Dispatchers.IO) {
                 SpotifyResolver.searchMusicSongs(q, limit = 14)
             }
-            if (query.trim() == q) {
-                results = found
+            if (myGen == searchGen) {
+                if (query.trim() == q) {
+                    results = found
+                }
+                searching = false
             }
-            searching = false
         }
     }
 
     LaunchedEffect(query) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
+            searchGen++
             results = emptyList()
             hasSearched = false
             searching = false
             return@LaunchedEffect
         }
         if (hasDetectedLink) {
+            searchGen++
             searching = false
             return@LaunchedEffect
         }
-        if (trimmed.length >= 3) {
-            delay(420L)
-            runSearch(trimmed)
+        if (trimmed.length < 3) {
+            searchGen++
+            results = emptyList()
+            hasSearched = false
+            searching = false
+            return@LaunchedEffect
         }
+        delay(420L)
+        runSearch(trimmed)
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = IosGlass.DarkSheet,
-        contentColor = Wa.DarkText,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+        containerColor = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        contentColor = wp.ink,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = wp.muted.copy(alpha = 0.45f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp),
@@ -2137,26 +2243,23 @@ internal fun UnifiedAddSongSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Add Song or Video",
-                        color = Color.White,
+                        text = stringResource(R.string.sheet_add_song_title),
+                        color = wp.ink,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = "YouTube, Spotify, or Google Drive media",
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 12.sp,
                     )
                 }
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Wa.DarkCard)
-                        .border(1.dp, Wa.DarkLine, CircleShape)
-                        .clickable {
-                            onDismiss()
-                            onOpenGoogleDrive()
-                        }
+                        .background(wp.card)
+                        .border(1.dp, wp.line, CircleShape)
+                        .clickable { dismissAnd(onOpenGoogleDrive) }
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2164,7 +2267,7 @@ internal fun UnifiedAddSongSheet(
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = "Drive",
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -2174,12 +2277,9 @@ internal fun UnifiedAddSongSheet(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Wa.DarkCard)
-                        .border(1.dp, Wa.DarkLine, CircleShape)
-                        .clickable {
-                            onDismiss()
-                            onOpenFullBrowse()
-                        }
+                        .background(wp.card)
+                        .border(1.dp, wp.line, CircleShape)
+                        .clickable { dismissAnd(onOpenFullBrowse) }
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Text(
@@ -2195,7 +2295,7 @@ internal fun UnifiedAddSongSheet(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = "Search song or paste YouTube / Spotify / Drive link…",
-                dark = true,
+                dark = dark,
                 height = 50.dp,
                 cornerRadius = 25.dp,
                 leading = {
@@ -2216,7 +2316,7 @@ internal fun UnifiedAddSongSheet(
                     } else if (query.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
                                 .clickable { query = "" },
                             contentAlignment = Alignment.Center,
@@ -2224,7 +2324,7 @@ internal fun UnifiedAddSongSheet(
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "Clear",
-                                tint = Wa.DarkMuted,
+                                tint = wp.muted,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -2234,8 +2334,7 @@ internal fun UnifiedAddSongSheet(
                 keyboardActions = KeyboardActions(
                     onSearch = {
                         if (hasDetectedLink) {
-                            onPlayLink(query.trim())
-                            onDismiss()
+                            dismissAnd { onPlayLink(query.trim()) }
                         } else {
                             runSearch(query)
                         }
@@ -2275,7 +2374,7 @@ internal fun UnifiedAddSongSheet(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = linkBadge,
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -2287,15 +2386,12 @@ internal fun UnifiedAddSongSheet(
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(linkColor)
-                                .clickable {
-                                    onPlayLink(query.trim())
-                                    onDismiss()
-                                },
+                                .clickable { dismissAnd { onPlayLink(query.trim()) } },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = "Play Now",
-                                color = if (isSp) Color(0xFF041D0D) else Color.White,
+                                color = linkColor.onAccentInk(),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -2305,17 +2401,14 @@ internal fun UnifiedAddSongSheet(
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Wa.DarkCard)
-                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(14.dp))
-                                .clickable {
-                                    onQueueLink(query.trim())
-                                    onDismiss()
-                                },
+                                .background(wp.card)
+                                .border(1.dp, wp.line, RoundedCornerShape(14.dp))
+                                .clickable { dismissAnd { onQueueLink(query.trim()) } },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = "+ Add to Queue",
-                                color = Color.White,
+                                color = wp.ink,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -2328,6 +2421,7 @@ internal fun UnifiedAddSongSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -2335,11 +2429,9 @@ internal fun UnifiedAddSongSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .iosGlassSurface(RoundedCornerShape(16.dp), dark = true)
-                                .clickable {
-                                    onPlaySearchResult(song)
-                                    onDismiss()
-                                }
+                                .animateItem()
+                                .iosGlassSurface(RoundedCornerShape(16.dp), dark = dark)
+                                .clickable { dismissAnd { onPlaySearchResult(song) } }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2361,7 +2453,7 @@ internal fun UnifiedAddSongSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = song.title,
-                                    color = Color.White,
+                                    color = wp.ink,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -2370,7 +2462,7 @@ internal fun UnifiedAddSongSheet(
                                 if (song.subtitle.isNotBlank()) {
                                     Text(
                                         text = song.subtitle,
-                                        color = Wa.DarkMuted,
+                                        color = wp.muted,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -2380,9 +2472,9 @@ internal fun UnifiedAddSongSheet(
                             Spacer(Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Wa.DarkCard)
+                                    .background(wp.card)
                                     .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
                                     .clickable {
                                         onQueueSearchResult(song)
@@ -2405,20 +2497,20 @@ internal fun UnifiedAddSongSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     repeat(3) {
-                        ShimmerLoadingRow(accent = accent)
+                        ShimmerLoadingRow(accent = accent, dark = dark)
                     }
                 }
             } else if (hasSearched && !searching && !hasDetectedLink) {
                 Text(
                     text = "No results found — try the Browse tab",
-                    color = Wa.DarkMuted,
+                    color = wp.muted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
             } else if (!hasDetectedLink) {
                 Text(
                     text = "TRENDING SPOTIFY CHARTS",
-                    color = Wa.DarkMuted,
+                    color = wp.muted,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.9.sp,
@@ -2434,14 +2526,12 @@ internal fun UnifiedAddSongSheet(
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(Color(0xFF152920), Color(0xFF121C24)),
+                                        if (dark) listOf(Color(0xFF152920), Color(0xFF121C24))
+                                        else listOf(Color(0xFFE4F6EC), Color(0xFFE9F0FA)),
                                     ),
                                 )
                                 .border(1.dp, Color(0xFF1DB954).copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                                .clickable {
-                                    onPlayFeaturedPlaylist(chart)
-                                    onDismiss()
-                                }
+                                .clickable { dismissAnd { onPlayFeaturedPlaylist(chart) } }
                                 .padding(12.dp),
                         ) {
                             Box(
@@ -2461,7 +2551,7 @@ internal fun UnifiedAddSongSheet(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = chart.title,
-                                color = Color.White,
+                                color = wp.ink,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -2469,7 +2559,7 @@ internal fun UnifiedAddSongSheet(
                             )
                             Text(
                                 text = chart.subtitle,
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 10.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

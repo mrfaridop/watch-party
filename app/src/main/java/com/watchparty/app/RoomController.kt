@@ -393,6 +393,7 @@ class RoomPlaybackController(
         refAt = nowMs()
         showReplay = false
         endedAtEndWaitingLeader = false
+        progress.beginPendingSeek(t)
         player.seek(t)
     }
 
@@ -1060,7 +1061,23 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             val isBuf = player.isBuffering()
             controller.buffering = isBuf
             player.readState { t, d, buf, p ->
-                controller.progress.position = t
+                val pendingTarget = controller.progress.pendingSeekTarget
+                val pendingUntil = controller.progress.pendingSeekUntilMs
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                val effectiveT = if (
+                    pendingTarget >= 0.0 &&
+                    nowElapsed < pendingUntil &&
+                    kotlin.math.abs(t - pendingTarget) > 1.2
+                ) {
+                    pendingTarget
+                } else {
+                    if (pendingTarget >= 0.0) {
+                        controller.progress.pendingSeekTarget = -1.0
+                        controller.progress.pendingSeekUntilMs = 0L
+                    }
+                    t
+                }
+                controller.progress.position = effectiveT
                 if (d.isFinite() && d > 0.0) controller.progress.duration = d
                 controller.progress.bufferedPosition = buf
                 controller.paused = p

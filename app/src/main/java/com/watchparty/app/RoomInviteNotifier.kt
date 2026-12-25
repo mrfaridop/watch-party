@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -435,7 +436,7 @@ fun IncomingInviteBanner(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Decline",
+                        text = stringResource(R.string.action_decline),
                         color = Wa.Red,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
@@ -451,7 +452,7 @@ fun IncomingInviteBanner(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Join Chat",
+                        text = stringResource(R.string.action_join),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,

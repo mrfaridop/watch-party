@@ -58,7 +58,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import android.graphics.Matrix
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.CornerRadius
@@ -249,25 +250,30 @@ fun InitialsAvatar(
     }
 }
 
-/** Smooth pulsing status indicator dot. */
+/** Smooth pulsing status indicator dot (pulses only when [online] is true; zero allocation per frame). */
 @Composable
 fun StatusDot(online: Boolean, size: Dp = 8.dp, color: Color? = null) {
     val dotColor = color ?: if (online) Wa.Green else Wa.Amber
-    val transition = rememberInfiniteTransition(label = "status-dot")
-    val alpha by transition.animateFloat(
-        initialValue = if (online) 0.48f else 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (online) 950 else 1500),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "status-dot-alpha",
-    )
+    val alphaState = if (online) {
+        val transition = rememberInfiniteTransition(label = "status-dot")
+        transition.animateFloat(
+            initialValue = 0.48f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(950),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "status-dot-alpha",
+        )
+    } else {
+        null
+    }
     Box(
         Modifier
             .size(size)
+            .graphicsLayer { alpha = alphaState?.value ?: 0.85f }
             .clip(CircleShape)
-            .background(dotColor.copy(alpha = alpha)),
+            .background(dotColor),
     )
 }
 
@@ -321,18 +327,15 @@ fun WaTextField(
     val ink = if (dark) Wa.DarkText else Wa.Ink
     val hint = if (dark) Wa.DarkMuted else Wa.Hint
     val isMultiline = !singleLine || minHeight != null
-    val sizeModifier = if (isMultiline) {
-        modifier.heightIn(min = minHeight ?: height)
-    } else {
-        modifier.height(height)
-    }
+    val sizeModifier = modifier.heightIn(min = minHeight ?: height)
+    val resolvedFontSize = textStyle?.fontSize?.takeIf { it != TextUnit.Unspecified } ?: 14.sp
 
     Row(
         modifier = sizeModifier
             .clip(shape)
             .background(background)
             .border(BorderStroke(1.dp, line), shape)
-            .padding(horizontal = 14.dp, vertical = if (isMultiline) 10.dp else 0.dp),
+            .padding(horizontal = 14.dp, vertical = if (isMultiline) 10.dp else 6.dp),
         verticalAlignment = if (isMultiline) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -345,10 +348,11 @@ fun WaTextField(
         ) {
             if (value.isEmpty()) {
                 Text(
-                    placeholder,
+                    text = placeholder,
                     color = hint,
-                    fontSize = 14.sp,
+                    fontSize = resolvedFontSize,
                     maxLines = if (isMultiline) maxLines else 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             BasicTextField(
@@ -359,7 +363,7 @@ fun WaTextField(
                     color = ink,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    lineHeight = if (isMultiline) 20.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                    lineHeight = if (isMultiline) 20.sp else TextUnit.Unspecified,
                 ),
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else maxLines,
@@ -385,18 +389,23 @@ fun GradientButton(
     height: Dp = 52.dp,
     leadingIcon: ImageVector? = null,
     colors: List<Color> = listOf(Wa.Accent, Wa.AccentDeep),
+    dark: Boolean = LocalWpColors.current.isDark,
 ) {
     val shape = RoundedCornerShape(16.dp)
-    val brush = if (enabled) {
-        Brush.linearGradient(colors)
-    } else {
-        Brush.linearGradient(listOf(Color(0xFF1D222B), Color(0xFF161A22)))
+    val brush = when {
+        enabled -> Brush.linearGradient(colors)
+        dark -> Brush.linearGradient(listOf(Color(0xFF1D222B), Color(0xFF161A22)))
+        else -> Brush.linearGradient(listOf(Color(0xFFDCE3EE), Color(0xFFCFD8E6)))
     }
-    val contentTint = if (enabled) Color.White else Wa.DarkMuted
+    val contentTint = when {
+        enabled -> Color.White
+        dark -> Wa.DarkMuted
+        else -> Wa.Muted
+    }
     Box(
         modifier = modifier
             .widthIn(min = 64.dp)
-            .height(height)
+            .heightIn(min = height)
             .hyperClickable(enabled = enabled, pressedScale = 0.96f, onClick = onClick)
             .shadow(
                 elevation = if (enabled) 4.dp else 0.dp,
@@ -407,7 +416,7 @@ fun GradientButton(
             )
             .clip(shape)
             .background(brush)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -422,6 +431,9 @@ fun GradientButton(
                 color = contentTint,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
             )
         }
     }
@@ -482,6 +494,9 @@ fun FeaturePill(text: String, icon: ImageVector?, dark: Boolean = true) {
             color = if (dark) Color(0xFFD8E9FF) else Wa.AccentDeep,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
         )
     }
 }

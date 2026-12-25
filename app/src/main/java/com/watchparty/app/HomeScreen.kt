@@ -12,6 +12,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +21,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,9 +35,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -92,6 +98,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -258,6 +265,8 @@ fun HomeScreen(
     }
 
     SystemBars(light = !wp.isDark, color = wp.bg)
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     Box(modifier = Modifier.fillMaxSize()) {
         IosGlassBackdrop(dark = wp.isDark)
@@ -403,6 +412,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
+                                .navigationBarsPadding()
                                 .padding(bottom = 112.dp),
                         ) {
                             HomeHeroCard()
@@ -443,7 +453,7 @@ fun HomeScreen(
                                     Spacer(Modifier.height(8.dp))
                                     Text(
                                         text = googleAccount.error ?: "Unable to load Google Sync. Please reopen the app.",
-                                        color = Color(0xFFFF7A8A),
+                                        color = if (wp.isDark) Color(0xFFFF7A8A) else Wa.Red,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
                                     )
@@ -614,20 +624,25 @@ fun HomeScreen(
         }
         }
 
-        WpBottomNavBar(
-            selectedTab = selectedTab,
-            totalUnread = totalUnread,
-            missedCallsCount = missedCallsCount,
-            onSelect = { tab ->
-                val target = pagerTabs.indexOf(tab)
-                if (target >= 0 && target != pagerState.currentPage) {
-                    pagerScope.launch { pagerState.animateScrollToPage(target) }
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding(),
-        )
+        AnimatedVisibility(
+            visible = !imeVisible,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            WpBottomNavBar(
+                selectedTab = selectedTab,
+                totalUnread = totalUnread,
+                missedCallsCount = missedCallsCount,
+                onSelect = { tab ->
+                    val target = pagerTabs.indexOf(tab)
+                    if (target >= 0 && target != pagerState.currentPage) {
+                        pagerScope.launch { pagerState.animateScrollToPage(target) }
+                    }
+                },
+                modifier = Modifier.navigationBarsPadding(),
+            )
+        }
     }
 
     if (showStarredSheet) {
@@ -883,41 +898,55 @@ private fun HomeMiniPlayerBar(
                 }
             }
             if (currentVideoId.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .sizeIn(minWidth = 42.dp, minHeight = 42.dp)
                         .clip(CircleShape)
-                        .background(actionFill)
-                        .border(1.dp, actionBorder, CircleShape)
                         .clickable { controller.togglePlay() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AnimatedPlayPauseIcon(
-                        paused = paused,
-                        tint = actionInk,
-                        playIconSize = 18.dp,
-                        pauseBarWidth = 2.8.dp,
-                        pauseBarHeight = 11.dp,
-                        pauseBarGap = 2.8.dp,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(actionFill)
+                            .border(1.dp, actionBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedPlayPauseIcon(
+                            paused = paused,
+                            tint = actionInk,
+                            playIconSize = 18.dp,
+                            pauseBarWidth = 2.8.dp,
+                            pauseBarHeight = 11.dp,
+                            pauseBarGap = 2.8.dp,
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(2.dp))
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                     .clip(CircleShape)
-                    .background(closeFill)
                     .clickable(onClick = onCloseRoom),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = "Leave room",
-                    tint = wp.muted,
-                    modifier = Modifier.size(14.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(closeFill),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Leave room",
+                        tint = wp.muted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
         if (dur > 0.0) {
@@ -1008,7 +1037,7 @@ private fun HomeHeader(
             }
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
                     .hyperClickable(pressedScale = 0.92f, onClick = onUpdateIconClick),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1252,17 +1281,21 @@ private fun HomeBroadcastBanner(
                 lineHeight = 17.sp,
             )
         }
-        Spacer(Modifier.width(6.dp))
-        Icon(
-            imageVector = Icons.Filled.Close,
-            contentDescription = "Dismiss announcement",
-            tint = wp.muted,
+        Spacer(Modifier.width(2.dp))
+        Box(
             modifier = Modifier
-                .size(22.dp)
+                .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onDismiss)
-                .padding(3.dp),
-        )
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Dismiss announcement",
+                tint = wp.muted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -1306,25 +1339,29 @@ private fun AppUpdateDialog(
         mutableStateOf(release?.releaseNotes?.ifBlank { state.defaultReleaseNotes } ?: state.defaultReleaseNotes)
     }
 
+    val wp = LocalWpColors.current
+    val greenInk = if (wp.isDark) Wa.Green else Wa.GreenDark
+    val errorInk = if (wp.isDark) Color(0xFFFF7A8A) else Wa.Red
+
     AlertDialog(
         onDismissRequest = { if (!state.downloading) onDismiss() },
         shape = RoundedCornerShape(28.dp),
-        containerColor = IosGlass.DarkSheet,
-        titleContentColor = Color.White,
-        textContentColor = Wa.DarkText,
+        containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        titleContentColor = wp.ink,
+        textContentColor = wp.ink,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(Wa.Accent.copy(alpha = 0.2f)),
+                        .background(wp.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = null,
-                        tint = Wa.Accent,
+                        tint = wp.accent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1333,7 +1370,7 @@ private fun AppUpdateDialog(
                     text = if (state.updateAvailable) "Watch Party update" else "App version",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = wp.ink,
                 )
             }
         },
@@ -1348,28 +1385,28 @@ private fun AppUpdateDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Wa.DarkCard)
-                        .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                        .background(wp.cardElevated)
+                        .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = "Installed: v${state.currentVersionName} (Build ${state.currentVersionCode})",
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 12.sp,
                     )
                     if (release != null) {
                         val sizePart = if (release.apkSizeBytes > 0L) " · ${formatMb(release.apkSizeBytes)}" else ""
                         Text(
                             text = "Latest: v${release.versionName} (Build ${release.versionCode})$sizePart",
-                            color = if (state.updateAvailable) Wa.Accent else Color.White,
+                            color = if (state.updateAvailable) wp.accent else wp.ink,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     } else {
                         Text(
                             text = "You're on the latest version",
-                            color = Wa.Green,
+                            color = greenInk,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1381,20 +1418,20 @@ private fun AppUpdateDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Wa.DarkBg)
-                            .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                            .background(wp.field)
+                            .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                             .padding(12.dp),
                     ) {
                         Text(
                             text = "What's new",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = release.releaseNotes,
-                            color = Wa.DarkText,
+                            color = wp.ink,
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp,
                         )
@@ -1410,13 +1447,13 @@ private fun AppUpdateDialog(
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(CircleShape),
-                                color = Wa.Accent,
-                                trackColor = Wa.DarkCard,
+                                color = wp.accent,
+                                trackColor = wp.cardElevated,
                             )
                             val pct = (state.downloadProgress * 100f).toInt().coerceIn(0, 100)
                             Text(
                                 text = "${formatMb(state.downloadedBytes)} / ${formatMb(state.totalBytes)} ($pct%)",
-                                color = Wa.Accent,
+                                color = wp.accent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1426,8 +1463,8 @@ private fun AppUpdateDialog(
                                     .fillMaxWidth()
                                     .height(6.dp)
                                     .clip(CircleShape),
-                                color = Wa.Accent,
-                                trackColor = Wa.DarkCard,
+                                color = wp.accent,
+                                trackColor = wp.cardElevated,
                             )
                             Text(
                                 text = if (state.downloadedBytes > 0L) {
@@ -1435,7 +1472,7 @@ private fun AppUpdateDialog(
                                 } else {
                                     "Downloading APK…"
                                 },
-                                color = Wa.Accent,
+                                color = wp.accent,
                                 fontSize = 12.sp,
                             )
                         }
@@ -1446,7 +1483,7 @@ private fun AppUpdateDialog(
                 if (!statusMsg.isNullOrBlank()) {
                     Text(
                         text = statusMsg,
-                        color = Wa.Green,
+                        color = greenInk,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     )
@@ -1456,7 +1493,7 @@ private fun AppUpdateDialog(
                 if (!errMsg.isNullOrBlank()) {
                     Text(
                         text = errMsg,
-                        color = Color(0xFFFF7A8A),
+                        color = errorInk,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                     )
@@ -1469,7 +1506,7 @@ private fun AppUpdateDialog(
                                 onClick = onCancelDownload,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Cancel download", color = Color(0xFFFF7A8A), fontWeight = FontWeight.SemiBold)
+                                Text("Cancel download", color = errorInk, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         state.downloadedApkPath != null -> {
@@ -1499,7 +1536,7 @@ private fun AppUpdateDialog(
                         ) {
                             Text(
                                 text = "Open download in Browser",
-                                color = Wa.Sky,
+                                color = wp.accent,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1516,7 +1553,7 @@ private fun AppUpdateDialog(
                 }
 
                 if (state.isAdmin) {
-                    HorizontalDivider(color = Wa.DarkLine)
+                    HorizontalDivider(color = wp.line)
                     GradientButton(
                         text = "Open Full Admin Dashboard",
                         enabled = true,
@@ -1524,7 +1561,7 @@ private fun AppUpdateDialog(
                         modifier = Modifier.fillMaxWidth(),
                         height = 40.dp,
                     )
-                    HorizontalDivider(color = Wa.DarkLine)
+                    HorizontalDivider(color = wp.line)
 
                     // ---- Admin Installed Devices Tracker ----
                     val nowTs = remember(devicesState.lastLoadedAtMs, devicesState.devices) {
@@ -1547,14 +1584,14 @@ private fun AppUpdateDialog(
                                     onRefreshDevices()
                                 }
                             }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Installed Devices (Admin)",
-                                color = Color.White,
+                                color = wp.ink,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -1569,26 +1606,30 @@ private fun AppUpdateDialog(
                                 } else {
                                     "Online: $onlineCount · Active 24h: $active24h · Total: $totalDevices$capTag"
                                 },
-                                color = Wa.Accent,
+                                color = wp.accent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
                         Text(
                             text = if (showDevicesPanel) "Hide" else "View",
-                            color = Wa.Accent,
+                            color = wp.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
 
-                    if (showDevicesPanel) {
+                    AnimatedVisibility(
+                        visible = showDevicesPanel,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Wa.DarkCard)
-                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                                .background(wp.cardElevated)
+                                .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -1599,19 +1640,19 @@ private fun AppUpdateDialog(
                             ) {
                                 Text(
                                     text = "$totalDevices device(s) registered",
-                                    color = Wa.DarkMuted,
+                                    color = wp.muted,
                                     fontSize = 11.sp,
                                 )
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable(enabled = !devicesState.loading) { onRefreshDevices() }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (devicesState.loading) {
                                         CircularProgressIndicator(
-                                            color = Wa.Green,
+                                            color = greenInk,
                                             strokeWidth = 1.8.dp,
                                             modifier = Modifier.size(12.dp),
                                         )
@@ -1619,7 +1660,7 @@ private fun AppUpdateDialog(
                                     }
                                     Text(
                                         text = if (devicesState.loading) "Refreshing…" else "Refresh",
-                                        color = Wa.Green,
+                                        color = greenInk,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -1629,7 +1670,7 @@ private fun AppUpdateDialog(
                             devicesState.error?.let { err ->
                                 Text(
                                     text = err,
-                                    color = Color(0xFFFFB4B4),
+                                    color = errorInk,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp,
                                 )
@@ -1638,7 +1679,7 @@ private fun AppUpdateDialog(
                             if (!devicesState.loading && devicesState.devices.isEmpty() && devicesState.error == null) {
                                 Text(
                                     text = "No devices registered yet. Devices appear here once users open the app.",
-                                    color = Wa.DarkMuted,
+                                    color = wp.muted,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp,
                                 )
@@ -1650,7 +1691,7 @@ private fun AppUpdateDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Wa.DarkHeader)
+                                            .background(wp.field)
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -1660,9 +1701,9 @@ private fun AppUpdateDialog(
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
-                                                        isOnline -> Color(0xFF25D366)
-                                                        isRecent -> Color(0xFFFFB74D)
-                                                        else -> Wa.DarkMuted.copy(alpha = 0.5f)
+                                                        isOnline -> greenInk
+                                                        isRecent -> wp.amber
+                                                        else -> wp.muted.copy(alpha = 0.5f)
                                                     },
                                                 ),
                                         )
@@ -1674,7 +1715,7 @@ private fun AppUpdateDialog(
                                             ) {
                                                 Text(
                                                     text = dev.displayName,
-                                                    color = Color.White,
+                                                    color = wp.ink,
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
@@ -1683,135 +1724,145 @@ private fun AppUpdateDialog(
                                                 )
                                                 Text(
                                                     text = "v${dev.appVersionName}",
-                                                    color = Wa.Green,
+                                                    color = greenInk,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                 )
                                             }
                                             Text(
                                                 text = "${dev.deviceModel} · ${dev.androidVersion}",
-                                                color = Wa.DarkText.copy(alpha = 0.85f),
+                                                color = wp.ink.copy(alpha = 0.85f),
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
                                                 text = "${dev.email} · ${formatRelativeSeen(dev.lastSeenMs, nowTs)}",
-                                                color = Wa.DarkMuted,
+                                                color = wp.muted,
                                                 fontSize = 10.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = "Remove device record",
-                                            tint = Wa.DarkMuted,
+                                        Box(
                                             modifier = Modifier
-                                                .size(22.dp)
+                                                .sizeIn(minWidth = 38.dp, minHeight = 38.dp)
                                                 .clip(CircleShape)
-                                                .clickable { onRemoveDevice(dev.installId) }
-                                                .padding(3.dp),
-                                        )
+                                                .clickable { onRemoveDevice(dev.installId) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Remove device record",
+                                                tint = wp.muted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    HorizontalDivider(color = Wa.DarkLine)
+                    HorizontalDivider(color = wp.line)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { showAdminForm = !showAdminForm }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
                             text = "Publish update to all users (Admin)",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             text = if (showAdminForm) "Hide" else "Edit",
-                            color = Wa.Accent,
+                            color = wp.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
 
-                    if (showAdminForm) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnimatedVisibility(
+                        visible = showAdminForm,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WaTextField(
+                                    value = draftVer,
+                                    onValueChange = { draftVer = it.take(32) },
+                                    placeholder = "1.0.0",
+                                    dark = wp.isDark,
+                                    modifier = Modifier.weight(1f),
+                                    height = 44.dp,
+                                )
+                                WaTextField(
+                                    value = draftBuild,
+                                    onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
+                                    placeholder = "Build #",
+                                    dark = wp.isDark,
+                                    modifier = Modifier.width(96.dp),
+                                    height = 44.dp,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                            }
                             WaTextField(
-                                value = draftVer,
-                                onValueChange = { draftVer = it.take(32) },
-                                placeholder = "1.0.0",
-                                dark = true,
-                                modifier = Modifier.weight(1f),
+                                value = draftApkUrl,
+                                onValueChange = { draftApkUrl = it.take(512) },
+                                placeholder = "https://.../WatchParty.apk",
+                                dark = wp.isDark,
+                                modifier = Modifier.fillMaxWidth(),
                                 height = 44.dp,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                             )
                             WaTextField(
-                                value = draftBuild,
-                                onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7) },
-                                placeholder = "Build #",
-                                dark = true,
-                                modifier = Modifier.width(96.dp),
+                                value = draftPageUrl,
+                                onValueChange = { draftPageUrl = it.take(512) },
+                                placeholder = "Download page URL (optional)",
+                                dark = wp.isDark,
+                                modifier = Modifier.fillMaxWidth(),
                                 height = 44.dp,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            )
+                            WaTextField(
+                                value = draftNotes,
+                                onValueChange = { draftNotes = it.take(600) },
+                                placeholder = "Release notes…",
+                                dark = wp.isDark,
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 44.dp,
+                            )
+                            GradientButton(
+                                text = if (state.publishing) "Publishing…" else "Publish Update",
+                                enabled = !state.publishing,
+                                onClick = {
+                                    val parsedCode = draftBuild.toIntOrNull() ?: 0
+                                    onPublishUpdate(
+                                        parsedCode,
+                                        draftVer,
+                                        draftApkUrl,
+                                        draftPageUrl,
+                                        draftNotes,
+                                    ) { err ->
+                                        if (err == null) {
+                                            Toast.makeText(context, "Update published", Toast.LENGTH_SHORT).show()
+                                            showAdminForm = false
+                                        } else {
+                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 42.dp,
                             )
                         }
-                        WaTextField(
-                            value = draftApkUrl,
-                            onValueChange = { draftApkUrl = it.take(512) },
-                            placeholder = "https://.../WatchParty.apk",
-                            dark = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            height = 44.dp,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        )
-                        WaTextField(
-                            value = draftPageUrl,
-                            onValueChange = { draftPageUrl = it.take(512) },
-                            placeholder = "Download page URL (optional)",
-                            dark = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            height = 44.dp,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        )
-                        WaTextField(
-                            value = draftNotes,
-                            onValueChange = { draftNotes = it.take(600) },
-                            placeholder = "Release notes…",
-                            dark = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            height = 44.dp,
-                        )
-                        GradientButton(
-                            text = if (state.publishing) "Publishing…" else "Publish Update",
-                            enabled = !state.publishing,
-                            onClick = {
-                                val parsedCode = draftBuild.toIntOrNull() ?: 0
-                                onPublishUpdate(
-                                    parsedCode,
-                                    draftVer,
-                                    draftApkUrl,
-                                    draftPageUrl,
-                                    draftNotes,
-                                ) { err ->
-                                    if (err == null) {
-                                        Toast.makeText(context, "Update published", Toast.LENGTH_SHORT).show()
-                                        showAdminForm = false
-                                    } else {
-                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            height = 42.dp,
-                        )
                     }
                 }
             }
@@ -1821,12 +1872,13 @@ private fun AppUpdateDialog(
                 onClick = onDismiss,
                 enabled = !state.downloading,
             ) {
-                Text("Close", color = Wa.DarkMuted)
+                Text(stringResource(R.string.action_close), color = wp.muted)
             }
         },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeHeroCard() {
     val wp = LocalWpColors.current
@@ -1883,10 +1935,10 @@ private fun HomeHeroCard() {
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FeaturePill(text = "YouTube & Spotify", icon = null, dark = wp.isDark)
                 FeaturePill(text = "Live Voice", icon = null, dark = wp.isDark)
@@ -1975,7 +2027,7 @@ private fun GoogleSyncCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = err,
-                color = Color(0xFFFF7A8A),
+                color = if (wp.isDark) Color(0xFFFF7A8A) else Wa.Red,
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,
             )
@@ -2021,6 +2073,7 @@ private fun GoogleSignedInContent(
     val effectiveDisplayName = displayName.ifBlank { account.displayName.ifBlank { "Signed in" } }
 
     val wp = LocalWpColors.current
+    val errorInk = if (wp.isDark) Color(0xFFFF7A8A) else Wa.Red
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2034,7 +2087,7 @@ private fun GoogleSignedInContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = effectiveDisplayName,
-                    color = Wa.DarkText,
+                    color = wp.ink,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -2044,7 +2097,7 @@ private fun GoogleSignedInContent(
                 Spacer(Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                         .clip(CircleShape)
                         .clickable {
                             draftName = effectiveDisplayName
@@ -2055,14 +2108,14 @@ private fun GoogleSignedInContent(
                     Icon(
                         imageVector = Icons.Filled.Edit,
                         contentDescription = "Edit name",
-                        tint = Wa.DarkMuted,
-                        modifier = Modifier.size(15.dp),
+                        tint = wp.muted,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
             Text(
                 text = account.email,
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2071,13 +2124,13 @@ private fun GoogleSignedInContent(
         Spacer(Modifier.width(8.dp))
         Text(
             text = "Sign out",
-            color = Color(0xFFFF7A8A),
+            color = errorInk,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onSignOut)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
         )
     }
 
@@ -2180,13 +2233,13 @@ private fun GoogleSignedInContent(
     Spacer(Modifier.height(8.dp))
     Text(
         text = "Add a friend's Gmail once — they'll appear automatically on both phones. Tap Join to start.",
-        color = Wa.DarkMuted,
+        color = wp.muted,
         fontSize = 11.sp,
         lineHeight = 15.sp,
     )
 
     Spacer(Modifier.height(12.dp))
-    HorizontalDivider(color = Wa.DarkLine)
+    HorizontalDivider(color = wp.line)
     Spacer(Modifier.height(10.dp))
 
     Row(
@@ -2215,20 +2268,20 @@ private fun GoogleSignedInContent(
         Column(Modifier.weight(1f)) {
             Text(
                 text = "Personal Sync Room",
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = "Use when both devices share the same Google account",
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 10.5.sp,
             )
         }
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = Wa.DarkMuted,
+            tint = wp.muted,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -2242,6 +2295,7 @@ private fun FriendPairRow(
     onRemove: () -> Unit,
 ) {
     val wp = LocalWpColors.current
+    val greenInk = if (wp.isDark) Wa.Green else Wa.GreenDark
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2290,7 +2344,7 @@ private fun FriendPairRow(
                         StatusDot(online = true, size = 6.dp)
                         Text(
                             text = "In room",
-                            color = Wa.Green,
+                            color = greenInk,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -2307,16 +2361,16 @@ private fun FriendPairRow(
         }
         Spacer(Modifier.width(8.dp))
         GradientButton(
-            text = "Join",
+            text = stringResource(R.string.action_join),
             enabled = true,
             onClick = onJoin,
-            modifier = Modifier.width(68.dp),
+            modifier = Modifier.widthIn(min = 68.dp),
             height = 36.dp,
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(2.dp))
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .sizeIn(minWidth = 42.dp, minHeight = 42.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center,
@@ -2324,7 +2378,7 @@ private fun FriendPairRow(
             Icon(
                 Icons.Filled.Close,
                 contentDescription = "Remove friend",
-                tint = Wa.DarkMuted,
+                tint = wp.muted,
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -2404,7 +2458,7 @@ private fun BackgroundKeepAliveCard(
             SectionLabel("Background reliability", dark = wp.isDark)
             Text(
                 text = "Recommended",
-                color = Wa.Green,
+                color = if (wp.isDark) Wa.Green else Wa.GreenDark,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -2493,6 +2547,7 @@ private fun KeepAliveActionRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        val greenInk = if (wp.isDark) Wa.Green else Wa.GreenDark
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
@@ -2501,7 +2556,7 @@ private fun KeepAliveActionRow(
         ) {
             Text(
                 text = actionLabel,
-                color = if (enabled) Wa.Green else Color.White,
+                color = if (enabled) greenInk else Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
             )

@@ -14,9 +14,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -65,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -288,6 +293,10 @@ class BrowseWebHolder(private val context: Context) {
     // Active OAuth popup WebView (e.g. "Continue with Google / Facebook / Apple" inside Spotify login)
     var popupWebView by mutableStateOf<WebView?>(null)
         private set
+    var popupLoading by mutableStateOf(false)
+        private set
+    var popupLoadError by mutableStateOf<String?>(null)
+        private set
 
     val canGoBack: Boolean
         get() = when {
@@ -391,6 +400,7 @@ class BrowseWebHolder(private val context: Context) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     ytFirstVisualReady = true
+                    ytLoadProgress = 0
                     ytLoadError = "Couldn't load YouTube. Check your connection and tap Retry."
                 }
             }
@@ -403,6 +413,7 @@ class BrowseWebHolder(private val context: Context) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
                     ytFirstVisualReady = true
+                    ytLoadProgress = 0
                     ytLoadError = "YouTube page error (${errorResponse?.statusCode}). Tap Retry."
                 }
             }
@@ -556,7 +567,21 @@ class BrowseWebHolder(private val context: Context) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     spFirstVisualReady = true
+                    spLoadProgress = 0
                     spLoadError = "Couldn't load Spotify. Check your connection and tap Retry."
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                    spFirstVisualReady = true
+                    spLoadProgress = 0
+                    spLoadError = "Spotify page error (${errorResponse?.statusCode}). Tap Retry."
                 }
             }
 
@@ -636,8 +661,15 @@ class BrowseWebHolder(private val context: Context) {
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    popupLoading = true
+                    popupLoadError = null
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    popupLoading = false
                     try {
                         cm.flush()
                     } catch (_: Throwable) {
@@ -645,6 +677,30 @@ class BrowseWebHolder(private val context: Context) {
                     if (url != null && url.startsWith("https://open.spotify.com", ignoreCase = true)) {
                         spotifyWebView.loadUrl(url)
                         closePopup()
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        popupLoading = false
+                        popupLoadError = "Sign-in page couldn't load. Check your connection and retry."
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?,
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                        popupLoading = false
+                        popupLoadError = "Sign-in error (${errorResponse?.statusCode}). Tap Retry."
                     }
                 }
 
@@ -669,6 +725,8 @@ class BrowseWebHolder(private val context: Context) {
     fun closePopup() {
         val pop = popupWebView ?: return
         popupWebView = null
+        popupLoading = false
+        popupLoadError = null
         try {
             pop.stopLoading()
             pop.onPause()
@@ -968,6 +1026,7 @@ fun BrowseScreen(
     onLoadSearchSong: (MusicSearchResult) -> Unit,
     onAddSearchSongToQueue: (MusicSearchResult) -> Unit,
 ) {
+    val wp = LocalWpColors.current
     LaunchedEffect(holder) {
         holder.onEnterBrowse()
     }
@@ -981,7 +1040,7 @@ fun BrowseScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg)
+            .background(wp.bg)
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         BrowseProviderBar(
@@ -1029,7 +1088,7 @@ fun BrowseScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Wa.DarkBg),
+                    .background(wp.bg),
             ) {
                 AndroidView(
                     factory = {
@@ -1047,7 +1106,7 @@ fun BrowseScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Wa.DarkBg)
+                            .background(wp.bg)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -1057,14 +1116,14 @@ fun BrowseScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(
-                                color = Wa.Green,
+                                color = wp.accent,
                                 strokeWidth = 3.dp,
                                 modifier = Modifier.size(34.dp),
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "Opening YouTube…",
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 13.sp,
                                 fontFamily = FontFamily.SansSerif,
                             )
@@ -1077,7 +1136,7 @@ fun BrowseScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Wa.DarkBg)
+                            .background(wp.bg)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -1091,7 +1150,7 @@ fun BrowseScreen(
                         ) {
                             Text(
                                 text = errMsg,
-                                color = Wa.DarkText,
+                                color = wp.ink,
                                 fontSize = 13.sp,
                                 fontFamily = FontFamily.SansSerif,
                             )
@@ -1100,6 +1159,7 @@ fun BrowseScreen(
                                 text = "Retry",
                                 enabled = true,
                                 onClick = { holder.reloadYoutube() },
+                                dark = wp.isDark,
                                 modifier = Modifier.width(120.dp),
                                 height = 40.dp,
                             )
@@ -1107,10 +1167,15 @@ fun BrowseScreen(
                     }
                 }
 
-                if (holder.ytLoadProgress in 1..99) {
+                if (holder.ytLoadProgress in 1..99 && errMsg == null) {
+                    val animYtProg by animateFloatAsState(
+                        targetValue = holder.ytLoadProgress / 100f,
+                        animationSpec = tween(180),
+                        label = "ytLoadProgress",
+                    )
                     LinearProgressIndicator(
-                        progress = { holder.ytLoadProgress / 100f },
-                        color = Wa.Green,
+                        progress = { animYtProg },
+                        color = wp.accent,
                         trackColor = Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1123,7 +1188,7 @@ fun BrowseScreen(
                 val playlistId = holder.detectedPlaylistId
                 if ((id != null || playlistId != null) && errMsg == null) {
                     BrowseActionBanner(
-                        accentColor = Wa.Green,
+                        accentColor = wp.accent,
                         title = if (playlistId != null) "Play playlist in Party" else "Play this in Party",
                         subtitle = if (playlistId != null) {
                             "Loads full playlist to shared queue"
@@ -1161,11 +1226,15 @@ private fun SpotifyWebToolbar(
     onTapLogin: () -> Unit,
     onToggleDesktop: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val modeDesktopLabel = stringResource(R.string.browse_toolbar_desktop)
+    val modeMobileLabel = stringResource(R.string.browse_toolbar_mobile)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Wa.DarkHeader)
-            .padding(start = 12.dp, end = 12.dp, bottom = 7.dp),
+            .background(wp.header)
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1181,12 +1250,12 @@ private fun SpotifyWebToolbar(
             accent = SPOTIFY_GREEN,
             onClick = { onSelectMode(SpotifyBrowseMode.QUICK_SYNC) },
         )
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
         if (mode == SpotifyBrowseMode.WEB) {
             if (!isOnAuthPage) {
                 Box(
                     modifier = Modifier
-                        .height(27.dp)
+                        .height(28.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(SPOTIFY_GREEN.copy(alpha = 0.16f))
                         .border(1.dp, SPOTIFY_GREEN.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
@@ -1196,21 +1265,23 @@ private fun SpotifyWebToolbar(
                 ) {
                     Text(
                         text = "Log in",
-                        color = SPOTIFY_GREEN,
+                        color = if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
             Box(
                 modifier = Modifier
-                    .height(27.dp)
+                    .height(28.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (desktopMode) Wa.Green.copy(alpha = 0.18f) else Wa.DarkCard)
+                    .background(if (desktopMode) SPOTIFY_GREEN.copy(alpha = 0.18f) else wp.card)
                     .border(
                         1.dp,
-                        if (desktopMode) Wa.Green else Wa.DarkLine,
+                        if (desktopMode) SPOTIFY_GREEN else wp.line,
                         RoundedCornerShape(8.dp),
                     )
                     .clickable(onClick = onToggleDesktop)
@@ -1218,11 +1289,13 @@ private fun SpotifyWebToolbar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (desktopMode) "Desktop" else "Mobile",
-                    color = if (desktopMode) Wa.Green else Wa.DarkMuted,
+                    text = if (desktopMode) modeDesktopLabel else modeMobileLabel,
+                    color = if (desktopMode) (if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36)) else wp.muted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.SansSerif,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -1236,22 +1309,25 @@ private fun CompactModePill(
     accent: Color,
     onClick: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Box(
         modifier = Modifier
-            .height(27.dp)
+            .height(28.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) accent else Wa.DarkCard)
-            .border(1.dp, if (selected) accent else Wa.DarkLine, RoundedCornerShape(8.dp))
+            .background(if (selected) accent else wp.card)
+            .border(1.dp, if (selected) accent else wp.line, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) Wa.DarkBg else Wa.DarkMuted,
+            color = if (selected) accent.onAccentInk() else wp.muted,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             fontFamily = FontFamily.SansSerif,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -1280,6 +1356,7 @@ private fun SpotifyWebPanel(
             modifier = Modifier.fillMaxSize(),
         )
 
+        val wp = LocalWpColors.current
         if (!holder.spFirstVisualReady) {
             Box(
                 modifier = Modifier
@@ -1337,6 +1414,7 @@ private fun SpotifyWebPanel(
                         text = "Retry",
                         enabled = true,
                         onClick = { holder.reloadSpotify() },
+                        dark = true,
                         modifier = Modifier.width(120.dp),
                         height = 40.dp,
                     )
@@ -1344,9 +1422,14 @@ private fun SpotifyWebPanel(
             }
         }
 
-        if (holder.spLoadProgress in 1..99) {
+        if (holder.spLoadProgress in 1..99 && errMsg == null) {
+            val animSpProg by animateFloatAsState(
+                targetValue = holder.spLoadProgress / 100f,
+                animationSpec = tween(180),
+                label = "spLoadProgress",
+            )
             LinearProgressIndicator(
-                progress = { holder.spLoadProgress / 100f },
+                progress = { animSpProg },
                 color = SPOTIFY_GREEN,
                 trackColor = Color.Transparent,
                 modifier = Modifier
@@ -1417,18 +1500,18 @@ private fun SpotifyWebPanel(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF121212)),
+                    .background(wp.bg),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Wa.DarkHeader)
+                        .background(wp.header)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "Spotify Sign In",
-                        color = Wa.DarkText,
+                        color = wp.ink,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.SansSerif,
@@ -1436,32 +1519,75 @@ private fun SpotifyWebPanel(
                     )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(Wa.DarkCard)
+                            .background(wp.card)
+                            .border(1.dp, wp.line, CircleShape)
                             .clickable { holder.closePopup() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Close sign in",
-                            tint = Wa.DarkText,
+                            tint = wp.ink,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
-                AndroidView(
-                    factory = {
-                        (pop.parent as? ViewGroup)?.removeView(pop)
-                        pop
-                    },
-                    onRelease = { v ->
-                        (v.parent as? ViewGroup)?.removeView(v)
-                    },
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                )
+                ) {
+                    AndroidView(
+                        factory = {
+                            (pop.parent as? ViewGroup)?.removeView(pop)
+                            pop
+                        },
+                        onRelease = { v ->
+                            (v.parent as? ViewGroup)?.removeView(v)
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (holder.popupLoading) {
+                        LinearProgressIndicator(
+                            color = SPOTIFY_GREEN,
+                            trackColor = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .align(Alignment.TopCenter),
+                        )
+                    }
+                    val popErr = holder.popupLoadError
+                    if (popErr != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF121212))
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = popErr,
+                                    color = Wa.DarkText,
+                                    fontSize = 13.sp,
+                                    fontFamily = FontFamily.SansSerif,
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                GradientButton(
+                                    text = "Retry",
+                                    enabled = true,
+                                    onClick = { pop.reload() },
+                                    dark = true,
+                                    modifier = Modifier.width(120.dp),
+                                    height = 40.dp,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1477,11 +1603,13 @@ private fun SpotifyBrowsePanel(
     onAddSearchSongToQueue: (MusicSearchResult) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val wp = LocalWpColors.current
     val clipboard = LocalClipboardManager.current
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MusicSearchResult>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchAttempted by remember { mutableStateOf(false) }
+    var searchGen by remember { mutableIntStateOf(0) }
 
     var selectedPlaylist by remember { mutableStateOf(SpotifyResolver.featuredPlaylists.first()) }
     var playlistTracks by remember { mutableStateOf<List<SpotifyTrackMeta>>(emptyList()) }
@@ -1491,23 +1619,27 @@ private fun SpotifyBrowsePanel(
 
     val parsedLink = remember(query) { SpotifyResolver.parseSpotifyLink(query.trim()) }
 
-    // Live debounced song search when query is a song/artist name (not a Spotify URL)
+    // Live debounced song search when query is a song/artist name (with latest-generation guard)
     LaunchedEffect(query, parsedLink) {
         val trimmed = query.trim()
         if (trimmed.isBlank() || parsedLink != null) {
+            searchGen++
             searchResults = emptyList()
             searching = false
             searchAttempted = false
             return@LaunchedEffect
         }
+        val myGen = ++searchGen
         searching = true
         delay(360L)
         val found = withContext(Dispatchers.IO) {
             SpotifyResolver.searchMusicSongs(trimmed, limit = 18)
         }
-        searchResults = found
-        searching = false
-        searchAttempted = true
+        if (myGen == searchGen && query.trim() == trimmed) {
+            searchResults = found
+            searching = false
+            searchAttempted = true
+        }
     }
 
     // Load live tracks for the selected Spotify editorial playlist
@@ -1526,7 +1658,7 @@ private fun SpotifyBrowsePanel(
 
     Column(
         modifier = modifier
-            .background(Wa.DarkBg)
+            .background(wp.bg)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(
@@ -1539,7 +1671,7 @@ private fun SpotifyBrowsePanel(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = "Search song or paste Spotify link",
-                    dark = true,
+                    dark = wp.isDark,
                     height = 44.dp,
                     cornerRadius = 14.dp,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -1555,15 +1687,15 @@ private fun SpotifyBrowsePanel(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Wa.DarkCard)
-                        .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                        .background(wp.card)
+                        .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                         .clickable { query = "" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = "Clear",
-                        tint = Wa.DarkMuted,
+                        tint = wp.muted,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1583,7 +1715,7 @@ private fun SpotifyBrowsePanel(
                 ) {
                     Text(
                         text = "Paste",
-                        color = SPOTIFY_GREEN,
+                        color = if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -1642,7 +1774,7 @@ private fun SpotifyBrowsePanel(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = "Searching songs…",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.SansSerif,
                         )
@@ -1657,7 +1789,7 @@ private fun SpotifyBrowsePanel(
                 ) {
                     Text(
                         text = "No songs found. Try another search.",
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.SansSerif,
                     )
@@ -1688,7 +1820,7 @@ private fun SpotifyBrowsePanel(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = "Live Spotify Charts",
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.SansSerif,
@@ -1706,10 +1838,10 @@ private fun SpotifyBrowsePanel(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSel) SPOTIFY_GREEN else Wa.DarkCard)
+                            .background(if (isSel) SPOTIFY_GREEN else wp.card)
                             .border(
                                 width = 1.dp,
-                                color = if (isSel) SPOTIFY_GREEN else Wa.DarkLine,
+                                color = if (isSel) SPOTIFY_GREEN else wp.line,
                                 shape = RoundedCornerShape(10.dp),
                             )
                             .clickable { selectedPlaylist = pl }
@@ -1717,7 +1849,7 @@ private fun SpotifyBrowsePanel(
                     ) {
                         Text(
                             text = pl.title,
-                            color = if (isSel) Wa.DarkBg else Wa.DarkText,
+                            color = if (isSel) SPOTIFY_GREEN.onAccentInk() else wp.ink,
                             fontSize = 12.sp,
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                             fontFamily = FontFamily.SansSerif,
@@ -1732,15 +1864,15 @@ private fun SpotifyBrowsePanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Wa.DarkCard)
-                    .border(1.dp, Wa.DarkLine, RoundedCornerShape(12.dp))
+                    .background(wp.card)
+                    .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = selectedPlaylist.title,
-                        color = Wa.DarkText,
+                        color = wp.ink,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -1753,7 +1885,7 @@ private fun SpotifyBrowsePanel(
                         } else {
                             selectedPlaylist.subtitle
                         },
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.SansSerif,
                     )
@@ -1769,7 +1901,7 @@ private fun SpotifyBrowsePanel(
                 ) {
                     Text(
                         text = "Play All",
-                        color = Wa.DarkBg,
+                        color = SPOTIFY_GREEN.onAccentInk(),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -1778,19 +1910,19 @@ private fun SpotifyBrowsePanel(
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(34.dp)
                         .hyperClickable(pressedScale = 0.92f) {
                             onAddSpotifyLinkToQueue(selectedPlaylist.toParsedLink())
                         }
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Wa.DarkBg)
+                        .background(wp.field)
                         .border(1.dp, SPOTIFY_GREEN.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
                         contentDescription = "Add playlist to queue",
-                        tint = SPOTIFY_GREEN,
+                        tint = if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36),
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -1814,7 +1946,7 @@ private fun SpotifyBrowsePanel(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = "Loading Spotify playlist…",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.SansSerif,
                         )
@@ -1830,7 +1962,7 @@ private fun SpotifyBrowsePanel(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = playlistError.orEmpty(),
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.5.sp,
                             fontFamily = FontFamily.SansSerif,
                         )
@@ -1839,6 +1971,7 @@ private fun SpotifyBrowsePanel(
                             text = "Retry",
                             enabled = true,
                             onClick = { playlistReloadTick++ },
+                            dark = wp.isDark,
                             modifier = Modifier.width(110.dp),
                             height = 36.dp,
                         )
@@ -1891,11 +2024,14 @@ private fun MusicTrackRow(
     onPlay: () -> Unit,
     onAddToQueue: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val spTint = if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Wa.DarkCard.copy(alpha = 0.85f))
+            .background(wp.card)
+            .border(0.75.dp, wp.line.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
             .clickable(onClick = onPlay)
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1909,7 +2045,7 @@ private fun MusicTrackRow(
         ) {
             Text(
                 text = badge,
-                color = SPOTIFY_GREEN,
+                color = spTint,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,
@@ -1919,7 +2055,7 @@ private fun MusicTrackRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.SansSerif,
@@ -1928,7 +2064,7 @@ private fun MusicTrackRow(
             )
             Text(
                 text = subtitle,
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.SansSerif,
                 maxLines = 1,
@@ -1938,7 +2074,7 @@ private fun MusicTrackRow(
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(SPOTIFY_GREEN)
                 .clickable(onClick = onPlay),
@@ -1947,24 +2083,24 @@ private fun MusicTrackRow(
             Icon(
                 imageVector = Icons.Filled.PlayArrow,
                 contentDescription = "Play in Party",
-                tint = Wa.DarkBg,
+                tint = SPOTIFY_GREEN.onAccentInk(),
                 modifier = Modifier.size(18.dp),
             )
         }
         Spacer(Modifier.width(6.dp))
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(Wa.DarkBg)
-                .border(1.dp, Wa.DarkLine, CircleShape)
+                .background(wp.field)
+                .border(1.dp, wp.line, CircleShape)
                 .clickable(onClick = onAddToQueue),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Filled.Add,
                 contentDescription = "Add to queue",
-                tint = SPOTIFY_GREEN,
+                tint = spTint,
                 modifier = Modifier.size(17.dp),
             )
         }
@@ -1976,10 +2112,11 @@ private fun BrowseProviderBar(
     selected: BrowseProvider,
     onSelect: (BrowseProvider) -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Wa.DarkHeader)
+            .background(wp.header)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1987,14 +2124,14 @@ private fun BrowseProviderBar(
         ProviderOptionChip(
             label = "YouTube",
             selected = selected == BrowseProvider.YOUTUBE,
-            accent = Wa.Green,
+            accent = wp.accent,
             onClick = { onSelect(BrowseProvider.YOUTUBE) },
             modifier = Modifier.weight(1f),
         )
         ProviderOptionChip(
             label = "Spotify · Free Sync",
             selected = selected == BrowseProvider.SPOTIFY,
-            accent = SPOTIFY_GREEN,
+            accent = if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36),
             onClick = { onSelect(BrowseProvider.SPOTIFY) },
             modifier = Modifier.weight(1f),
         )
@@ -2009,12 +2146,13 @@ private fun ProviderOptionChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (selected) accent.copy(alpha = 0.18f) else Wa.DarkCard
-    val border = if (selected) accent else Wa.DarkLine
-    val textColor = if (selected) accent else Wa.DarkMuted
+    val wp = LocalWpColors.current
+    val bg = if (selected) accent.copy(alpha = 0.18f) else wp.card
+    val border = if (selected) accent else wp.line
+    val textColor = if (selected) accent else wp.muted
     Box(
         modifier = modifier
-            .height(32.dp)
+            .height(34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(10.dp))
@@ -2027,6 +2165,9 @@ private fun ProviderOptionChip(
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             fontFamily = FontFamily.SansSerif,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -2041,6 +2182,7 @@ private fun BrowseActionBanner(
     modifier: Modifier = Modifier,
     edgePadding: androidx.compose.ui.unit.Dp = 14.dp,
 ) {
+    val ink = accentColor.onAccentInk()
     Row(
         modifier = modifier
             .padding(horizontal = edgePadding, vertical = if (edgePadding > 0.dp) 18.dp else 4.dp)
@@ -2057,29 +2199,35 @@ private fun BrowseActionBanner(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Start,
     ) {
-        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Wa.DarkBg)
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = ink)
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Wa.DarkBg,
+                color = ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
-                color = Wa.DarkBg.copy(alpha = 0.78f),
+                color = ink.copy(alpha = 0.80f),
                 fontSize = 11.sp,
                 fontFamily = FontFamily.SansSerif,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Box(
             modifier = Modifier
+                .height(36.dp)
                 .hyperClickable(pressedScale = 0.93f, onClick = onLoad)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Wa.DarkBg)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 "Load",
@@ -2092,16 +2240,17 @@ private fun BrowseActionBanner(
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
+                .size(width = 40.dp, height = 36.dp)
                 .hyperClickable(pressedScale = 0.93f, onClick = onAdd)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Wa.DarkBg)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .background(Wa.DarkBg),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Filled.Add,
                 contentDescription = "Add to queue",
                 tint = accentColor,
-                modifier = Modifier.width(18.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }

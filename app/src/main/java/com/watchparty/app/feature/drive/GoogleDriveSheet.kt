@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,15 +13,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +49,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.watchparty.app.IosGlass
+import com.watchparty.app.LocalWpColors
 import com.watchparty.app.onAccentInk
 import com.watchparty.app.Wa
 import com.watchparty.app.WaTextField
@@ -95,7 +102,7 @@ private sealed interface DriveConfirmDialogState {
     data class DeletePermanentConfirm(val file: DriveFileItem) : DriveConfirmDialogState
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GoogleDriveSheet(
     state: DriveUiState,
@@ -122,6 +129,10 @@ fun GoogleDriveSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
+    val effectiveAccent = wp.accent
+    val sheetContainerColor = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var confirmDialog by remember { mutableStateOf<DriveConfirmDialogState?>(null) }
     var draftName by remember { mutableStateOf("") }
@@ -136,13 +147,14 @@ fun GoogleDriveSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = IosGlass.DarkSheet,
-        contentColor = Wa.DarkText,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Wa.DarkMuted.copy(alpha = 0.45f)) },
+        containerColor = sheetContainerColor,
+        contentColor = wp.ink,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = wp.muted.copy(alpha = 0.45f)) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp),
@@ -157,7 +169,7 @@ fun GoogleDriveSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Google Drive",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 18.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.SansSerif,
@@ -168,7 +180,7 @@ fun GoogleDriveSheet(
                             state.connected -> "Connected · Live Drive access"
                             else -> "Stream Drive videos, share links & back up chat"
                         },
-                        color = if (state.connected) accentColor else Wa.DarkMuted,
+                        color = if (state.connected) effectiveAccent else wp.muted,
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -183,21 +195,21 @@ fun GoogleDriveSheet(
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "Refresh Drive",
-                            tint = Wa.DarkText,
+                            tint = wp.ink,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Wa.DarkCard)
-                            .border(1.dp, Wa.DarkLine, RoundedCornerShape(10.dp))
+                            .background(wp.card)
+                            .border(1.dp, wp.line, RoundedCornerShape(10.dp))
                             .clickable { confirmDialog = DriveConfirmDialogState.DisconnectConfirm }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
                             text = "Disconnect",
-                            color = Color(0xFFFF8AA1),
+                            color = wp.danger,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.SansSerif,
@@ -212,7 +224,7 @@ fun GoogleDriveSheet(
                     connecting = state.connecting,
                     needsReauth = state.needsReauth,
                     error = state.error,
-                    accentColor = accentColor,
+                    accentColor = effectiveAccent,
                     onConnect = onConnectDrive,
                 )
             } else {
@@ -221,14 +233,14 @@ fun GoogleDriveSheet(
                     value = state.searchQuery,
                     onValueChange = { onSearchQueryChange(it) },
                     placeholder = "Search files & folders in Google Drive…",
-                    dark = true,
+                    dark = dark,
                     height = 46.dp,
                     cornerRadius = 23.dp,
                     leading = {
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = null,
-                            tint = accentColor,
+                            tint = effectiveAccent,
                             modifier = Modifier.size(18.dp),
                         )
                     },
@@ -239,12 +251,12 @@ fun GoogleDriveSheet(
                                     onSearchQueryChange("")
                                     onSearchSubmit("")
                                 },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "Clear search",
-                                    tint = Wa.DarkMuted,
+                                    tint = wp.muted,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
@@ -267,10 +279,10 @@ fun GoogleDriveSheet(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (active) accentColor.copy(alpha = 0.20f) else Wa.DarkCard)
+                                .background(if (active) effectiveAccent.copy(alpha = 0.20f) else wp.card)
                                 .border(
                                     1.dp,
-                                    if (active) accentColor else Wa.DarkLine,
+                                    if (active) effectiveAccent else wp.line,
                                     CircleShape,
                                 )
                                 .clickable { onSelectFilter(f) }
@@ -278,7 +290,7 @@ fun GoogleDriveSheet(
                         ) {
                             Text(
                                 text = f.label,
-                                color = if (active) accentColor else Wa.DarkText,
+                                color = if (active) effectiveAccent else wp.ink,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 fontFamily = FontFamily.SansSerif,
@@ -289,8 +301,8 @@ fun GoogleDriveSheet(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Wa.DarkCard)
-                            .border(1.dp, Wa.DarkLine, CircleShape)
+                            .background(wp.card)
+                            .border(1.dp, wp.line, CircleShape)
                             .clickable(enabled = !state.busy) {
                                 draftName = ""
                                 confirmDialog = DriveConfirmDialogState.CreateFolderInput
@@ -301,13 +313,13 @@ fun GoogleDriveSheet(
                             Icon(
                                 imageVector = Icons.Filled.Add,
                                 contentDescription = null,
-                                tint = accentColor,
+                                tint = effectiveAccent,
                                 modifier = Modifier.size(14.dp),
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "New Folder",
-                                color = Wa.DarkText,
+                                color = wp.ink,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.SansSerif,
@@ -319,8 +331,8 @@ fun GoogleDriveSheet(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(accentColor.copy(alpha = 0.14f))
-                                .border(1.dp, accentColor.copy(alpha = 0.55f), CircleShape)
+                                .background(effectiveAccent.copy(alpha = 0.14f))
+                                .border(1.dp, effectiveAccent.copy(alpha = 0.55f), CircleShape)
                                 .clickable(enabled = !state.busy) {
                                     confirmDialog = DriveConfirmDialogState.BackupRoomConfirm
                                 }
@@ -328,7 +340,7 @@ fun GoogleDriveSheet(
                         ) {
                             Text(
                                 text = "Back up Room",
-                                color = accentColor,
+                                color = effectiveAccent,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.SansSerif,
@@ -337,23 +349,30 @@ fun GoogleDriveSheet(
                     }
                 }
 
-                // Breadcrumbs
+                // Breadcrumbs with auto-scroll to active deep folder + truncation
                 if (state.searchQuery.isBlank() && state.filter != DriveFilter.RECENT) {
+                    val crumbScroll = rememberScrollState()
+                    LaunchedEffect(state.breadcrumbs.size, state.breadcrumbs.lastOrNull()?.id) {
+                        crumbScroll.animateScrollTo(crumbScroll.maxValue)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(crumbScroll),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         state.breadcrumbs.forEachIndexed { idx, crumb ->
                             val isLast = idx == state.breadcrumbs.lastIndex
                             Text(
                                 text = crumb.name,
-                                color = if (isLast) Color.White else accentColor,
+                                color = if (isLast) wp.ink else effectiveAccent,
                                 fontSize = 12.sp,
                                 fontWeight = if (isLast) FontWeight.Bold else FontWeight.SemiBold,
                                 fontFamily = FontFamily.SansSerif,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
+                                    .widthIn(max = 160.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = !isLast) { onNavigateBreadcrumb(idx) }
                                     .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -362,7 +381,7 @@ fun GoogleDriveSheet(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = null,
-                                    tint = Wa.DarkMuted,
+                                    tint = wp.muted,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
@@ -375,13 +394,13 @@ fun GoogleDriveSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(accentColor.copy(alpha = 0.14f))
-                            .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .background(effectiveAccent.copy(alpha = 0.14f))
+                            .border(1.dp, effectiveAccent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(
                             text = state.statusNotice,
-                            color = accentColor,
+                            color = effectiveAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.SansSerif,
@@ -394,14 +413,14 @@ fun GoogleDriveSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF2B141A))
-                            .border(1.dp, Wa.Red.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .background(wp.danger.copy(alpha = if (dark) 0.16f else 0.10f))
+                            .border(1.dp, wp.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = state.error,
-                            color = Color(0xFFFFB4BE),
+                            color = wp.danger,
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f),
                             fontFamily = FontFamily.SansSerif,
@@ -409,7 +428,7 @@ fun GoogleDriveSheet(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "Retry",
-                            color = accentColor,
+                            color = effectiveAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -418,6 +437,18 @@ fun GoogleDriveSheet(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
+                }
+
+                // Inline progress indicator whenever refreshing non-empty list
+                AnimatedVisibility(visible = state.loading && state.files.isNotEmpty()) {
+                    LinearProgressIndicator(
+                        color = effectiveAccent,
+                        trackColor = wp.line.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                    )
                 }
 
                 // Live file list
@@ -431,14 +462,14 @@ fun GoogleDriveSheet(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(
-                                    color = accentColor,
+                                    color = effectiveAccent,
                                     strokeWidth = 2.5.dp,
                                     modifier = Modifier.size(30.dp),
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 Text(
                                     text = "Loading Google Drive…",
-                                    color = Wa.DarkMuted,
+                                    color = wp.muted,
                                     fontSize = 12.5.sp,
                                     fontFamily = FontFamily.SansSerif,
                                 )
@@ -447,23 +478,33 @@ fun GoogleDriveSheet(
                     }
 
                     state.files.isEmpty() -> {
+                        val (emptyTitle, emptySub) = when {
+                            state.searchQuery.isNotBlank() ->
+                                "No Drive files match \"${state.searchQuery.trim()}\"" to
+                                    "Try another filename or clear the filter."
+                            state.filter == DriveFilter.RECENT ->
+                                "No recent Google Drive files" to
+                                    "Files you open or stream from Drive will show up here."
+                            state.filter != DriveFilter.ALL ->
+                                "No ${state.filter.label.lowercase()} files in this folder" to
+                                    "Switch to All files to view other items here."
+                            else ->
+                                "This Drive folder is empty" to
+                                    "Only live files from your Google Drive appear here."
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF141E26))
-                                .border(1.dp, Wa.DarkLine, RoundedCornerShape(18.dp))
+                                .background(wp.card)
+                                .border(1.dp, wp.line, RoundedCornerShape(18.dp))
                                 .padding(vertical = 28.dp, horizontal = 18.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = if (state.searchQuery.isNotBlank()) {
-                                        "No Drive files match \"${state.searchQuery.trim()}\""
-                                    } else {
-                                        "This Drive folder is empty"
-                                    },
-                                    color = Wa.DarkText,
+                                    text = emptyTitle,
+                                    color = wp.ink,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center,
@@ -471,8 +512,8 @@ fun GoogleDriveSheet(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Only live files from your Google Drive appear here.",
-                                    color = Wa.DarkMuted,
+                                    text = emptySub,
+                                    color = wp.muted,
                                     fontSize = 11.5.sp,
                                     textAlign = TextAlign.Center,
                                     fontFamily = FontFamily.SansSerif,
@@ -485,7 +526,8 @@ fun GoogleDriveSheet(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 180.dp, max = 380.dp),
+                                .weight(1f, fill = false)
+                                .heightIn(max = 380.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(items = state.files, key = { it.id }) { file ->
@@ -493,7 +535,7 @@ fun GoogleDriveSheet(
                                     file = file,
                                     inRoom = inRoom,
                                     busy = state.busy,
-                                    accentColor = accentColor,
+                                    accentColor = effectiveAccent,
                                     onClick = {
                                         if (file.isFolder) {
                                             onOpenFolder(file)
@@ -549,22 +591,22 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Create Google Drive folder") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "This creates a new folder inside \"${state.breadcrumbs.lastOrNull()?.name ?: "My Drive"}\" in your Google Drive.",
                             fontSize = 12.5.sp,
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                         )
                         WaTextField(
                             value = draftName,
                             onValueChange = { draftName = it.take(120) },
                             placeholder = "Folder name",
-                            dark = true,
+                            dark = dark,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -582,12 +624,12 @@ fun GoogleDriveSheet(
                             }
                         },
                     ) {
-                        Text("Create Folder", color = accentColor, fontWeight = FontWeight.Bold)
+                        Text("Create Folder", color = effectiveAccent, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -597,9 +639,9 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Back up room to Google Drive?") },
                 text = {
                     Text(
@@ -621,12 +663,12 @@ fun GoogleDriveSheet(
                             }
                         },
                     ) {
-                        Text("Upload Backup", color = accentColor, fontWeight = FontWeight.Bold)
+                        Text("Upload Backup", color = effectiveAccent, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -636,9 +678,9 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Disconnect Google Drive?") },
                 text = {
                     Text(
@@ -651,12 +693,12 @@ fun GoogleDriveSheet(
                         confirmDialog = null
                         onDisconnectDrive()
                     }) {
-                        Text("Disconnect", color = Wa.Red, fontWeight = FontWeight.Bold)
+                        Text("Disconnect", color = wp.danger, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -666,22 +708,22 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Rename Drive item") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Confirm renaming \"${dlg.file.name}\" on Google Drive.",
                             fontSize = 12.5.sp,
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                         )
                         WaTextField(
                             value = draftName,
                             onValueChange = { draftName = it.take(120) },
                             placeholder = "New name",
-                            dark = true,
+                            dark = dark,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -699,12 +741,12 @@ fun GoogleDriveSheet(
                             }
                         },
                     ) {
-                        Text("Confirm Rename", color = accentColor, fontWeight = FontWeight.Bold)
+                        Text("Confirm Rename", color = effectiveAccent, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -714,9 +756,9 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Enable public link viewing?") },
                 text = {
                     Text(
@@ -735,12 +777,12 @@ fun GoogleDriveSheet(
                             }
                         }
                     }) {
-                        Text("Allow & Copy Link", color = accentColor, fontWeight = FontWeight.Bold)
+                        Text("Allow & Copy Link", color = effectiveAccent, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -750,57 +792,95 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
-                title = { Text("Share \"${dlg.file.name}\" to Room Chat?") },
-                text = {
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
+                title = {
                     Text(
-                        text = if (dlg.file.shared) {
-                            "Post this Google Drive link into the Watch Party room chat."
-                        } else {
-                            "Choose whether to allow anyone with the link to view it on Google Drive before posting to room chat."
-                        },
-                        fontSize = 13.sp,
+                        text = "Share \"${dlg.file.name}\" to Room Chat?",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirmDialog = null
-                        onShareFileToChat(dlg.file, !dlg.file.shared) { err ->
-                            if (err != null) {
-                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (dlg.file.shared) {
+                                "Post this Google Drive link into the Watch Party room chat."
                             } else {
-                                onDismiss()
+                                "Choose whether to allow anyone with the link to view it on Google Drive before posting to room chat."
+                            },
+                            fontSize = 13.sp,
+                            color = wp.muted,
+                        )
+                        if (!dlg.file.shared) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(effectiveAccent)
+                                    .clickable {
+                                        confirmDialog = null
+                                        onShareFileToChat(dlg.file, true) { err ->
+                                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                            else onDismiss()
+                                        }
+                                    }
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Allow View & Send",
+                                    color = effectiveAccent.onAccentInk(),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(wp.card)
+                                    .border(1.dp, wp.line, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        confirmDialog = null
+                                        onShareFileToChat(dlg.file, false) { err ->
+                                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                            else onDismiss()
+                                        }
+                                    }
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Send Private Link",
+                                    color = wp.ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
-                    }) {
-                        Text(
-                            text = if (dlg.file.shared) "Send Link to Chat" else "Allow View & Send",
-                            color = accentColor,
-                            fontWeight = FontWeight.Bold,
-                        )
+                    }
+                },
+                confirmButton = {
+                    if (dlg.file.shared) {
+                        TextButton(onClick = {
+                            confirmDialog = null
+                            onShareFileToChat(dlg.file, false) { err ->
+                                if (err != null) {
+                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    onDismiss()
+                                }
+                            }
+                        }) {
+                            Text("Send Link to Chat", color = effectiveAccent, fontWeight = FontWeight.Bold)
+                        }
                     }
                 },
                 dismissButton = {
-                    Row {
-                        if (!dlg.file.shared) {
-                            TextButton(onClick = {
-                                confirmDialog = null
-                                onShareFileToChat(dlg.file, false) { err ->
-                                    if (err != null) {
-                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        onDismiss()
-                                    }
-                                }
-                            }) {
-                                Text("Send Private Link", color = Wa.DarkText)
-                            }
-                        }
-                        TextButton(onClick = { confirmDialog = null }) {
-                            Text("Cancel", color = Wa.DarkMuted)
-                        }
+                    TextButton(onClick = { confirmDialog = null }) {
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -810,9 +890,9 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Move to Trash?") },
                 text = {
                     Text(
@@ -829,12 +909,12 @@ fun GoogleDriveSheet(
                             }
                         }
                     }) {
-                        Text("Move to Trash", color = Wa.Amber, fontWeight = FontWeight.Bold)
+                        Text("Move to Trash", color = wp.amber, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -844,9 +924,9 @@ fun GoogleDriveSheet(
             AlertDialog(
                 onDismissRequest = { confirmDialog = null },
                 shape = RoundedCornerShape(28.dp),
-                containerColor = IosGlass.DarkSheet,
-                titleContentColor = Color.White,
-                textContentColor = Wa.DarkText,
+                containerColor = sheetContainerColor,
+                titleContentColor = wp.ink,
+                textContentColor = wp.ink,
                 title = { Text("Delete permanently?") },
                 text = {
                     Text(
@@ -863,12 +943,12 @@ fun GoogleDriveSheet(
                             }
                         }
                     }) {
-                        Text("Delete Forever", color = Wa.Red, fontWeight = FontWeight.Bold)
+                        Text("Delete Forever", color = wp.danger, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDialog = null }) {
-                        Text("Cancel", color = Wa.DarkMuted)
+                        Text("Cancel", color = wp.muted)
                     }
                 },
             )
@@ -887,12 +967,13 @@ private fun DriveConnectPanel(
     accentColor: Color,
     onConnect: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF141E26))
-            .border(1.dp, Wa.DarkLine, RoundedCornerShape(20.dp))
+            .background(wp.card)
+            .border(1.dp, wp.line, RoundedCornerShape(20.dp))
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -900,7 +981,7 @@ private fun DriveConnectPanel(
         DriveTriangleLogo(size = 44.dp)
         Text(
             text = if (needsReauth) "Reconnect Google Drive" else "Connect your Google Drive",
-            color = Color.White,
+            color = wp.ink,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
@@ -908,7 +989,7 @@ private fun DriveConnectPanel(
         )
         Text(
             text = "Browse folders, stream personal videos or audio together in Watch Party rooms, share Drive links in chat, and back up room history.",
-            color = Wa.DarkMuted,
+            color = wp.muted,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
             textAlign = TextAlign.Center,
@@ -920,13 +1001,13 @@ private fun DriveConnectPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF2B141A))
-                    .border(1.dp, Wa.Red.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .background(wp.danger.copy(alpha = if (wp.isDark) 0.16f else 0.10f))
+                    .border(1.dp, wp.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
                 Text(
                     text = error,
-                    color = Color(0xFFFFB4BE),
+                    color = wp.danger,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
@@ -1002,6 +1083,8 @@ private fun DriveFileRow(
     onTrash: () -> Unit,
     onDeletePermanent: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
     var menuExpanded by remember { mutableStateOf(false) }
 
     val typeBadgeText = remember(file) {
@@ -1027,7 +1110,7 @@ private fun DriveFileRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .iosGlassSurface(RoundedCornerShape(16.dp), dark = true)
+            .iosGlassSurface(RoundedCornerShape(16.dp), dark = dark)
             .clickable(enabled = !busy, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1041,20 +1124,20 @@ private fun DriveFileRow(
                         file.isFolder -> Color(0xFFF4B400).copy(alpha = 0.16f)
                         file.isVideoMedia -> Color(0xFF4285F4).copy(alpha = 0.18f)
                         file.isAudioMedia -> accentColor.copy(alpha = 0.18f)
-                        else -> Wa.DarkCard
+                        else -> wp.field
                     },
                 ),
             contentAlignment = Alignment.Center,
         ) {
             if (file.isFolder) {
-                FolderCanvasIcon(size = 22.dp, tint = Color(0xFFF4B400))
+                FolderCanvasIcon(size = 22.dp, tint = if (dark) Color(0xFFF4B400) else Color(0xFFB77900))
             } else {
                 MediaFileCanvasIcon(
                     size = 22.dp,
                     tint = when {
-                        file.isVideoMedia -> Color(0xFF6BA5FF)
+                        file.isVideoMedia -> if (dark) Color(0xFF6BA5FF) else Color(0xFF1A5FD6)
                         file.isAudioMedia -> accentColor
-                        else -> Wa.DarkMuted
+                        else -> wp.muted
                     },
                     isPlayable = file.isPlayableMedia,
                 )
@@ -1066,7 +1149,7 @@ private fun DriveFileRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = file.name,
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -1076,7 +1159,7 @@ private fun DriveFileRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = subLine,
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1087,7 +1170,7 @@ private fun DriveFileRow(
         if (file.isPlayableMedia) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(accentColor)
                     .clickable(enabled = !busy, onClick = onPlay),
@@ -1103,9 +1186,9 @@ private fun DriveFileRow(
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
-                    .background(Wa.DarkCard)
+                    .background(wp.field)
                     .border(1.dp, accentColor.copy(alpha = 0.45f), CircleShape)
                     .clickable(enabled = !busy, onClick = onQueue),
                 contentAlignment = Alignment.Center,
@@ -1121,7 +1204,7 @@ private fun DriveFileRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = "Open folder",
-                tint = Wa.DarkMuted,
+                tint = wp.muted,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -1130,30 +1213,30 @@ private fun DriveFileRow(
             IconButton(
                 onClick = { menuExpanded = true },
                 enabled = !busy,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(36.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
                     contentDescription = "Drive item options",
-                    tint = Wa.DarkMuted,
+                    tint = wp.muted,
                     modifier = Modifier.size(18.dp),
                 )
             }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                containerColor = IosGlass.DarkSheet,
+                containerColor = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet,
             ) {
                 if (file.isPlayableMedia) {
                     DropdownMenuItem(
-                        text = { Text("Play in Watch Party", color = Wa.DarkText) },
+                        text = { Text("Play in Watch Party", color = wp.ink) },
                         onClick = {
                             menuExpanded = false
                             onPlay()
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Add to Queue", color = Wa.DarkText) },
+                        text = { Text("Add to Queue", color = wp.ink) },
                         onClick = {
                             menuExpanded = false
                             onQueue()
@@ -1170,35 +1253,35 @@ private fun DriveFileRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Copy Link", color = Wa.DarkText) },
+                    text = { Text("Copy Link", color = wp.ink) },
                     onClick = {
                         menuExpanded = false
                         onCopyLink()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Allow Anyone With Link", color = Wa.DarkText) },
+                    text = { Text("Allow Anyone With Link", color = wp.ink) },
                     onClick = {
                         menuExpanded = false
                         onSharePublic()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Rename", color = Wa.DarkText) },
+                    text = { Text("Rename", color = wp.ink) },
                     onClick = {
                         menuExpanded = false
                         onRename()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Move to Trash", color = Wa.Amber) },
+                    text = { Text("Move to Trash", color = wp.amber) },
                     onClick = {
                         menuExpanded = false
                         onTrash()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Delete Permanently", color = Wa.Red) },
+                    text = { Text("Delete Permanently", color = wp.danger) },
                     onClick = {
                         menuExpanded = false
                         onDeletePermanent()

@@ -3,14 +3,22 @@
     <style name="Theme.WatchParty" parent="android:Theme.Material.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">#090E13</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#EEF2F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:enforceStatusBarContrast">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
-        <item name="android:windowSplashScreenBackground">#090E13</item>
+        <item name="android:windowSplashScreenBackground">#EEF2F7</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">#090E13</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#EEF2F7</item>
+    </style>
+
+    <style name="Theme.WatchParty.IncomingCall" parent="Theme.WatchParty">
+        <item name="android:windowBackground">#0D1015</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenBackground">#0D1015</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#0D1015</item>
     </style>
 </resources>

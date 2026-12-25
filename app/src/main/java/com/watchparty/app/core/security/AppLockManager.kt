@@ -22,6 +22,10 @@ object AppLockManager {
     @Volatile
     private var lastBackgroundedAtMs: Long = 0L
 
+    @Volatile
+    var isAuthenticating: Boolean = false
+        private set
+
     private fun allowedAuthenticators(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -71,14 +75,17 @@ object AppLockManager {
         subtitle: String = "Verify your identity to continue",
         onResult: (success: Boolean, errorMessage: String?) -> Unit,
     ) {
+        isAuthenticating = true
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                isAuthenticating = false
                 unlock()
                 onResult(true, null)
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                isAuthenticating = false
                 if (errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
                     errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL ||
                     errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT
@@ -107,6 +114,7 @@ object AppLockManager {
         try {
             prompt.authenticate(infoBuilder.build())
         } catch (t: Throwable) {
+            isAuthenticating = false
             onResult(false, t.message ?: "Unable to start biometric prompt")
         }
     }

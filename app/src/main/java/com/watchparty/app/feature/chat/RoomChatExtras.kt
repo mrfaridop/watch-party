@@ -1,8 +1,11 @@
 package com.watchparty.app.feature.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -18,14 +21,18 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -58,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +79,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +91,7 @@ import com.watchparty.app.HyperSquircleShape
 import com.watchparty.app.IosGlass
 import com.watchparty.app.IosSegmentedBar
 import com.watchparty.app.LocalWpColors
+import com.watchparty.app.R
 import com.watchparty.app.TabularNumStyle
 import com.watchparty.app.Wa
 import com.watchparty.app.WaTextField
@@ -92,16 +102,30 @@ import com.watchparty.app.core.chat.ChatWallpaper
 import com.watchparty.app.core.chat.MessageStatus
 import com.watchparty.app.core.db.StarredMessageRecord
 import com.watchparty.app.hyperClickable
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private val INFO_TIME_FMT = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+private val INFO_TIME_FMT = object : ThreadLocal<Pair<String, SimpleDateFormat>>() {
+    override fun initialValue(): Pair<String, SimpleDateFormat> {
+        val loc = Locale.getDefault()
+        return loc.toLanguageTag() to SimpleDateFormat("dd MMM, HH:mm", loc)
+    }
 }
 
-fun formatMessageFullTime(ts: Long): String = INFO_TIME_FMT.get()?.format(Date(ts)).orEmpty()
+fun formatMessageFullTime(ts: Long): String {
+    val loc = Locale.getDefault()
+    val tag = loc.toLanguageTag()
+    val cached = INFO_TIME_FMT.get()
+    val fmt = if (cached != null && cached.first == tag) {
+        cached.second
+    } else {
+        SimpleDateFormat("dd MMM, HH:mm", loc).also { INFO_TIME_FMT.set(tag to it) }
+    }
+    return fmt.format(Date(ts))
+}
 
 fun formatMmSs(totalSec: Int): String {
     val s = totalSec.coerceAtLeast(0)
@@ -323,22 +347,22 @@ fun WallpaperPickerRow(
         ChatWallpaper.entries.forEach { preset ->
             val active = preset.id == selectedId
             val previewColors = when (preset) {
-                ChatWallpaper.CLASSIC -> listOf(Color(0xFF0E161B), Color(0xFF1A262D))
-                ChatWallpaper.MIDNIGHT_TEAL -> listOf(Color(0xFF06252B), Color(0xFF0D3A40))
-                ChatWallpaper.DOODLE_EMERALD -> listOf(Color(0xFF0A2B22), Color(0xFF124133))
-                ChatWallpaper.WARM_GRAPHITE -> listOf(Color(0xFF28221F), Color(0xFF3A302B))
-                ChatWallpaper.OCEAN_MIST -> listOf(Color(0xFF0E2238), Color(0xFF183654))
-                ChatWallpaper.AMOLED_BLACK -> listOf(Color(0xFF000000), Color(0xFF111316))
+                ChatWallpaper.CLASSIC -> if (wp.isDark) listOf(Color(0xFF0E161B), Color(0xFF1A262D)) else listOf(Color(0xFFEFEAE2), Color(0xFFE2DACF))
+                ChatWallpaper.MIDNIGHT_TEAL -> if (wp.isDark) listOf(Color(0xFF06252B), Color(0xFF0D3A40)) else listOf(Color(0xFFD6ECE9), Color(0xFFC2DFDA))
+                ChatWallpaper.DOODLE_EMERALD -> if (wp.isDark) listOf(Color(0xFF0A2B22), Color(0xFF124133)) else listOf(Color(0xFFDFF4EA), Color(0xFFCBE8DB))
+                ChatWallpaper.WARM_GRAPHITE -> if (wp.isDark) listOf(Color(0xFF28221F), Color(0xFF3A302B)) else listOf(Color(0xFFF3ECE4), Color(0xFFE5DBCF))
+                ChatWallpaper.OCEAN_MIST -> if (wp.isDark) listOf(Color(0xFF0E2238), Color(0xFF183654)) else listOf(Color(0xFFDBEAF7), Color(0xFFC5DAF0))
+                ChatWallpaper.AMOLED_BLACK -> if (wp.isDark) listOf(Color(0xFF000000), Color(0xFF111316)) else listOf(Color(0xFFF5F6F8), Color(0xFFE4E8EE))
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .width(68.dp)
+                    .width(78.dp)
                     .hyperClickable(pressedScale = 0.94f) { onSelect(preset.id) },
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 64.dp, height = 50.dp)
+                        .size(width = 68.dp, height = 50.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Brush.verticalGradient(previewColors))
                         .border(
@@ -366,7 +390,7 @@ fun WallpaperPickerRow(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = preset.label.substringBefore(" "),
+                    text = preset.label,
                     color = if (active) wp.accent else wp.muted,
                     fontSize = 10.sp,
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
@@ -378,6 +402,7 @@ fun WallpaperPickerRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MessageReactionsRow(
     reactions: Map<String, List<String>>,
@@ -387,24 +412,33 @@ fun MessageReactionsRow(
     modifier: Modifier = Modifier,
 ) {
     if (reactions.isEmpty()) return
-    Row(
-        modifier = modifier.padding(top = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val wp = LocalWpColors.current
+    val chipBg = if (wp.isDark) IosGlass.DarkGlassElevated else Color(0xE8FFFFFF)
+    val chipBorder = if (wp.isDark) Color.White.copy(alpha = 0.14f) else Wa.LightLine
+    val countInk = if (wp.isDark) {
+        if (isMe) Color(0xFFD6E9FF) else Wa.DarkText
+    } else {
+        Wa.Ink
+    }
+    FlowRow(
+        modifier = modifier.padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        reactions.entries.take(5).forEach { (emoji, actors) ->
+        reactions.entries.forEach { (emoji, actors) ->
             val mineReacted = "me" in actors
             Row(
                 modifier = Modifier
+                    .heightIn(min = 28.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (mineReacted) accentColor.copy(alpha = 0.22f) else IosGlass.DarkGlassElevated)
+                    .background(if (mineReacted) accentColor.copy(alpha = 0.22f) else chipBg)
                     .border(
                         0.8.dp,
-                        if (mineReacted) accentColor.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f),
+                        if (mineReacted) accentColor.copy(alpha = 0.7f) else chipBorder,
                         RoundedCornerShape(12.dp),
                     )
                     .clickable { onToggleReaction(emoji) }
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -412,7 +446,7 @@ fun MessageReactionsRow(
                 if (actors.size > 1) {
                     Text(
                         text = actors.size.toString(),
-                        color = if (isMe) Color(0xFFD6E9FF) else Wa.DarkText,
+                        color = countInk,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         style = TabularNumStyle,
@@ -437,6 +471,8 @@ fun VoiceNoteBubble(
     onCycleSpeed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
     val bars = remember(msgId) {
         val seed = abs(msgId.hashCode())
         List(22) { idx ->
@@ -445,43 +481,71 @@ fun VoiceNoteBubble(
         }
     }
     val hasLocal = !localPath.isNullOrBlank()
-    val playBtnBg = if (hasLocal) (if (isMe) Color.White else accentColor) else Color(0x28FFFFFF)
-    val playIconTint = if (hasLocal) (if (isMe) Wa.OutDark else accentColor.onAccentInk()) else Wa.DarkMuted
-    Column(modifier = modifier.width(220.dp)) {
+    val useLightOnBubble = isMe && dark
+    val playBtnBg = when {
+        !hasLocal -> if (dark || isMe) Color(0x28FFFFFF) else Color(0x140F172A)
+        useLightOnBubble -> Color.White
+        else -> accentColor
+    }
+    val playIconTint = when {
+        !hasLocal -> wp.muted
+        useLightOnBubble -> Wa.OutDark
+        else -> accentColor.onAccentInk()
+    }
+    val inactiveBarColor = when {
+        useLightOnBubble -> Color.White.copy(alpha = 0.42f)
+        isMe -> accentColor.copy(alpha = 0.36f)
+        dark -> Wa.DarkMuted.copy(alpha = 0.55f)
+        else -> Wa.Muted.copy(alpha = 0.40f)
+    }
+    val activeBarColor = if (useLightOnBubble) Color.White else accentColor
+    val smoothProgress by animateFloatAsState(
+        targetValue = if (isPlaying) playbackProgress.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 85),
+        label = "vnProgress",
+    )
+    Column(modifier = modifier.width(226.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .sizeIn(minWidth = 42.dp, minHeight = 42.dp)
                     .clip(CircleShape)
-                    .background(playBtnBg)
                     .clickable(enabled = hasLocal, onClick = onTogglePlay),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isPlaying) {
-                    Canvas(Modifier.size(12.dp)) {
-                        drawRoundRect(
-                            color = playIconTint,
-                            topLeft = Offset(size.width * 0.12f, size.height * 0.08f),
-                            size = Size(size.width * 0.28f, size.height * 0.84f),
-                            cornerRadius = CornerRadius(2f, 2f),
-                        )
-                        drawRoundRect(
-                            color = playIconTint,
-                            topLeft = Offset(size.width * 0.60f, size.height * 0.08f),
-                            size = Size(size.width * 0.28f, size.height * 0.84f),
-                            cornerRadius = CornerRadius(2f, 2f),
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(playBtnBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isPlaying) {
+                        Canvas(Modifier.size(12.dp)) {
+                            drawRoundRect(
+                                color = playIconTint,
+                                topLeft = Offset(size.width * 0.12f, size.height * 0.08f),
+                                size = Size(size.width * 0.28f, size.height * 0.84f),
+                                cornerRadius = CornerRadius(2f, 2f),
+                            )
+                            drawRoundRect(
+                                color = playIconTint,
+                                topLeft = Offset(size.width * 0.60f, size.height * 0.08f),
+                                size = Size(size.width * 0.28f, size.height * 0.84f),
+                                cornerRadius = CornerRadius(2f, 2f),
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Play voice note",
+                            tint = playIconTint,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play voice note",
-                        tint = playIconTint,
-                        modifier = Modifier.size(20.dp),
-                    )
                 }
             }
             Row(
@@ -492,34 +556,41 @@ fun VoiceNoteBubble(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 bars.forEachIndexed { idx, amp ->
-                    val frac = idx.toFloat() / bars.size.toFloat()
-                    val active = isPlaying && frac <= playbackProgress
+                    val frac = (idx + 0.5f) / bars.size.toFloat()
+                    val active = isPlaying && smoothProgress > 0.005f && frac <= smoothProgress
+                    val barTint by animateColorAsState(
+                        targetValue = if (active) activeBarColor else inactiveBarColor,
+                        animationSpec = tween(durationMillis = 90),
+                        label = "vnBarTint$idx",
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height((amp * 24f).dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                when {
-                                    active -> if (isMe) Color.White else accentColor
-                                    isMe -> Color.White.copy(alpha = 0.42f)
-                                    else -> Wa.DarkMuted.copy(alpha = 0.55f)
-                                },
-                            ),
+                            .background(barTint),
                     )
                 }
             }
             if (hasLocal) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isMe) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.28f))
+                        .heightIn(min = 32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            when {
+                                isMe && dark -> Color.Black.copy(alpha = 0.34f)
+                                dark -> Color.White.copy(alpha = 0.14f)
+                                else -> Color(0x180F172A)
+                            },
+                        )
                         .clickable(onClick = onCycleSpeed)
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = if (playbackSpeed == 1.5f) "1.5×" else "${playbackSpeed.toInt()}×",
-                        color = Color.White,
+                        color = if (useLightOnBubble || dark) Color.White else Wa.Ink,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         style = TabularNumStyle,
@@ -532,14 +603,22 @@ fun VoiceNoteBubble(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            VoiceNoteMicIcon(tint = if (isMe) Color(0xFFD6E9FF) else accentColor, size = 12.dp)
+            VoiceNoteMicIcon(
+                tint = if (useLightOnBubble) Color(0xFFD6E9FF) else accentColor,
+                size = 12.dp,
+            )
             Text(
                 text = if (hasLocal) {
                     formatMmSs(durationSec)
                 } else {
                     "${formatMmSs(durationSec)} · Stored on sender's device"
                 },
-                color = if (isMe) Color(0xFFD6E9FF) else Wa.DarkText.copy(alpha = 0.72f),
+                color = when {
+                    useLightOnBubble -> Color(0xFFD6E9FF)
+                    isMe && !dark -> wp.outMeta
+                    dark -> Wa.DarkText.copy(alpha = 0.72f)
+                    else -> Wa.Muted
+                },
                 fontSize = 10.5.sp,
                 style = TabularNumStyle,
             )
@@ -556,7 +635,8 @@ fun VoiceRecordBar(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val pulse by rememberInfiniteTransition(label = "recPulse").animateFloat(
+    val wp = LocalWpColors.current
+    val pulseState = rememberInfiniteTransition(label = "recPulse").animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
@@ -567,29 +647,29 @@ fun VoiceRecordBar(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 7.dp)
             .clip(RoundedCornerShape(28.dp))
-            .background(Color(0xF0151F26))
+            .background(if (wp.isDark) Color(0xF0151F26) else IosGlass.LightSheet)
             .border(1.dp, Wa.Red.copy(alpha = 0.55f), RoundedCornerShape(28.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+        IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) {
             Icon(
                 imageVector = Icons.Filled.Delete,
                 contentDescription = "Discard voice note",
                 tint = Wa.Red,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
         Box(
             modifier = Modifier
                 .size(10.dp)
                 .clip(CircleShape)
-                .background(Wa.Red.copy(alpha = pulse)),
+                .background(Wa.Red.copy(alpha = pulseState.value)),
         )
         Spacer(Modifier.width(8.dp))
         Text(
             text = formatMmSs(elapsedSec),
-            color = Wa.DarkText,
+            color = wp.ink,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             style = TabularNumStyle,
@@ -604,11 +684,16 @@ fun VoiceRecordBar(
         ) {
             for (i in 0 until 14) {
                 val factor = (0.28f + ((i * 37) % 100) / 140f)
-                val barH = (4f + liveAmplitude * 18f * factor).coerceIn(4f, 22f)
+                val targetBarH = (4f + liveAmplitude * 18f * factor).coerceIn(4f, 22f).dp
+                val animatedBarH by animateDpAsState(
+                    targetValue = targetBarH,
+                    animationSpec = tween(durationMillis = 85),
+                    label = "recBar$i",
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(barH.dp)
+                        .height(animatedBarH)
                         .clip(RoundedCornerShape(2.dp))
                         .background(accentColor.copy(alpha = 0.45f + liveAmplitude * 0.55f)),
                 )
@@ -617,7 +702,7 @@ fun VoiceRecordBar(
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(44.dp)
                 .hyperClickable(pressedScale = 0.90f, onClick = onSend)
                 .clip(CircleShape)
                 .background(accentColor),
@@ -627,7 +712,7 @@ fun VoiceRecordBar(
                 imageVector = Icons.Filled.Send,
                 contentDescription = "Send voice note",
                 tint = accentColor.onAccentInk(),
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
     }
@@ -643,6 +728,7 @@ fun RoomSearchBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val wp = LocalWpColors.current
     AnimatedVisibility(
         visible = visible,
         enter = expandVertically(tween(170)) + fadeIn(tween(170)),
@@ -652,8 +738,8 @@ fun RoomSearchBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(IosGlass.DarkSheet)
-                .border(0.5.dp, Wa.DarkLine)
+                .background(if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet)
+                .border(0.5.dp, wp.line)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -663,9 +749,9 @@ fun RoomSearchBar(
                 WaTextField(
                     value = query,
                     onValueChange = onQueryChange,
-                    placeholder = "Search messages…",
-                    dark = true,
-                    height = 38.dp,
+                    placeholder = stringResource(R.string.room_search_hint),
+                    dark = wp.isDark,
+                    height = 40.dp,
                     cornerRadius = 19.dp,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 )
@@ -680,8 +766,8 @@ fun RoomSearchBar(
                     style = TabularNumStyle,
                 )
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = "Close search", tint = Wa.DarkMuted, modifier = Modifier.size(18.dp))
+            IconButton(onClick = onClose, modifier = Modifier.size(42.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_close), tint = wp.muted, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -700,17 +786,26 @@ fun MessageActionSheet(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    fun hideAndDismiss(after: () -> Unit = {}) {
+        scope.launch { sheetState.hide() }.invokeOnCompletion {
+            onDismiss()
+            after()
+        }
+    }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { hideAndDismiss() },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = IosGlass.DarkSheet,
-        contentColor = Wa.DarkText,
+        containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        contentColor = wp.ink,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 6.dp)
                 .padding(bottom = 22.dp),
         ) {
@@ -718,7 +813,7 @@ fun MessageActionSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .iosGlassSurface(RoundedCornerShape(24.dp), dark = true)
+                        .iosGlassSurface(RoundedCornerShape(24.dp), dark = wp.isDark)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
@@ -726,12 +821,11 @@ fun MessageActionSheet(
                         val active = msg.reactions[emoji]?.contains("me") == true
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(if (active) accentColor.copy(alpha = 0.25f) else Color.Transparent)
                                 .clickable {
-                                    onReact(emoji)
-                                    onDismiss()
+                                    hideAndDismiss { onReact(emoji) }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -747,7 +841,7 @@ fun MessageActionSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0E161C))
+                    .background(if (wp.isDark) Color(0xFF0E161C) else wp.field)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -766,40 +860,39 @@ fun MessageActionSheet(
                         } else {
                             "From ${msg.name}" + if (msg.edited) " · Edited" else ""
                         },
-                        color = Wa.DarkText,
+                        color = wp.ink,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         text = formatMessageFullTime(msg.ts),
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 11.sp,
                         style = TabularNumStyle,
                     )
                 }
                 if (msg.mine && !msg.deleted) {
-                    MessageTickIcon(status = msg.status, size = 18.dp, defaultTint = Wa.DarkMuted)
+                    MessageTickIcon(status = msg.status, size = 18.dp, defaultTint = wp.muted)
                 }
             }
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = Wa.DarkLine)
+            HorizontalDivider(color = wp.line)
             Spacer(Modifier.height(6.dp))
 
             if (!msg.deleted) {
-                ActionSheetRow("Reply", accentColor) { onReply(); onDismiss() }
+                ActionSheetRow("Reply", accentColor) { hideAndDismiss { onReply() } }
                 if (ChatProtocol.parseVoiceNote(msg.text) == null) {
-                    ActionSheetRow("Copy text", Wa.DarkText) { onCopy(); onDismiss() }
+                    ActionSheetRow("Copy text", wp.ink) { hideAndDismiss { onCopy() } }
                 }
-                ActionSheetRow(if (msg.starred) "Unstar message" else "Star message", Wa.Amber) {
-                    onToggleStar()
-                    onDismiss()
+                ActionSheetRow(if (msg.starred) "Unstar message" else "Star message", wp.amber) {
+                    hideAndDismiss { onToggleStar() }
                 }
                 if (msg.mine && ChatProtocol.parseVoiceNote(msg.text) == null) {
-                    ActionSheetRow("Edit message", accentColor) { onEdit(); onDismiss() }
+                    ActionSheetRow("Edit message", accentColor) { hideAndDismiss { onEdit() } }
                 }
                 if (msg.mine) {
-                    ActionSheetRow("Delete for everyone", Wa.Red) { onDelete(); onDismiss() }
+                    ActionSheetRow("Delete for everyone", Wa.Red) { hideAndDismiss { onDelete() } }
                 }
             }
         }
@@ -811,6 +904,7 @@ private fun ActionSheetRow(label: String, tint: Color, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
@@ -831,20 +925,21 @@ fun EditMessageDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     var draft by remember(initialText) { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
-        containerColor = IosGlass.DarkSheet,
-        titleContentColor = Color.White,
-        textContentColor = Wa.DarkText,
+        containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        titleContentColor = wp.ink,
+        textContentColor = wp.ink,
         title = { Text("Edit message") },
         text = {
             WaTextField(
                 value = draft,
                 onValueChange = { draft = it.take(440) },
                 placeholder = "Updated message…",
-                dark = true,
+                dark = wp.isDark,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
@@ -859,12 +954,12 @@ fun EditMessageDialog(
                 onClick = { if (draft.isNotBlank()) onConfirm(draft.trim()) },
                 enabled = draft.isNotBlank(),
             ) {
-                Text("Save", color = Wa.Accent, fontWeight = FontWeight.Bold)
+                Text("Save", color = wp.accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = Wa.DarkMuted)
+                Text(stringResource(R.string.action_cancel), color = wp.muted)
             }
         },
     )
@@ -888,7 +983,15 @@ fun RoomInfoAndMediaSheet(
     onClearChat: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
+    val sheetScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    fun hideAndDismiss(after: () -> Unit = {}) {
+        sheetScope.launch { sheetState.hide() }.invokeOnCompletion {
+            onDismiss()
+            after()
+        }
+    }
     var activeTab by remember { mutableIntStateOf(0) }
     val sharedLinks = remember(messages) {
         messages
@@ -908,15 +1011,16 @@ fun RoomInfoAndMediaSheet(
         .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { hideAndDismiss() },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = IosGlass.DarkSheet,
-        contentColor = Wa.DarkText,
+        containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+        contentColor = wp.ink,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 24.dp),
         ) {
@@ -933,23 +1037,25 @@ fun RoomInfoAndMediaSheet(
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(roomTitle, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(roomTitle, color = wp.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = "$peerCount online · Code: $roomCode",
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 12.sp,
                         style = TabularNumStyle,
                     )
                 }
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 38.dp)
                         .iosGlassSurface(
                             RoundedCornerShape(10.dp),
-                            dark = true,
+                            dark = wp.isDark,
                             accentBorder = accentColor.copy(alpha = 0.36f),
                         )
                         .clickable(onClick = onCopyRoomCode)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text("Copy", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -963,14 +1069,15 @@ fun RoomInfoAndMediaSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .iosGlassSurface(RoundedCornerShape(14.dp), dark = true)
+                        .heightIn(min = 42.dp)
+                        .iosGlassSurface(RoundedCornerShape(14.dp), dark = wp.isDark)
                         .clickable(onClick = onToggleMute)
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = if (isMuted) "Unmute Room" else "Mute Room",
-                        color = if (isMuted) Wa.Amber else Wa.DarkText,
+                        color = if (isMuted) wp.amber else wp.ink,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -978,12 +1085,13 @@ fun RoomInfoAndMediaSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 42.dp)
                         .iosGlassSurface(
                             RoundedCornerShape(14.dp),
-                            dark = true,
+                            dark = wp.isDark,
                             accentBorder = Wa.Red.copy(alpha = 0.35f),
                         )
-                        .clickable { onDismiss(); onClearChat() }
+                        .clickable { hideAndDismiss { onClearChat() } }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -997,7 +1105,7 @@ fun RoomInfoAndMediaSheet(
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Chat Wallpaper", color = Wa.DarkMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            Text("Chat Wallpaper", color = wp.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             WallpaperPickerRow(selectedId = wallpaperId, onSelect = onSelectWallpaper)
 
@@ -1006,7 +1114,7 @@ fun RoomInfoAndMediaSheet(
                 labels = listOf("Links (${sharedLinks.size})", "Starred (${roomStarred.size})"),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
-                dark = true,
+                dark = wp.isDark,
                 height = 34.dp,
             )
 
@@ -1019,10 +1127,10 @@ fun RoomInfoAndMediaSheet(
             ) {
                 if (activeTab == 0) {
                     if (sharedLinks.isEmpty()) {
-                        item {
+                        item(key = "empty-links") {
                             Text(
                                 "No shared YouTube or Spotify links yet.",
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 18.dp),
                             )
@@ -1032,10 +1140,9 @@ fun RoomInfoAndMediaSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = true)
+                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = wp.isDark)
                                     .clickable {
-                                        onPlayLink(m.text)
-                                        onDismiss()
+                                        hideAndDismiss { onPlayLink(m.text) }
                                     }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1045,14 +1152,14 @@ fun RoomInfoAndMediaSheet(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         text = ChatProtocol.humanPreview(m.text),
-                                        color = Wa.DarkText,
+                                        color = wp.ink,
                                         fontSize = 12.5.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${m.name} · ${formatMessageFullTime(m.ts)}",
-                                        color = Wa.DarkMuted,
+                                        color = wp.muted,
                                         fontSize = 10.5.sp,
                                         style = TabularNumStyle,
                                     )
@@ -1062,10 +1169,10 @@ fun RoomInfoAndMediaSheet(
                     }
                 } else {
                     if (roomStarred.isEmpty()) {
-                        item {
+                        item(key = "empty-starred") {
                             Text(
                                 "Long-press any message and tap Star to save it here.",
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 18.dp),
                             )
@@ -1075,18 +1182,18 @@ fun RoomInfoAndMediaSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = true)
+                                    .iosGlassSurface(RoundedCornerShape(14.dp), dark = wp.isDark)
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                Icon(Icons.Filled.Star, contentDescription = null, tint = Wa.Amber, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.Star, contentDescription = null, tint = wp.amber, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(ChatProtocol.humanPreview(sm.text), color = Wa.DarkText, fontSize = 12.5.sp)
+                                    Text(ChatProtocol.humanPreview(sm.text), color = wp.ink, fontSize = 12.5.sp)
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = "${sm.senderName} · ${formatMessageFullTime(sm.ts)}",
-                                        color = Wa.DarkMuted,
+                                        color = wp.muted,
                                         fontSize = 10.5.sp,
                                         style = TabularNumStyle,
                                     )

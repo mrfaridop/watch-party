@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -43,6 +46,9 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +79,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +94,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -149,13 +157,14 @@ private val GlassAccentBrush = Brush.linearGradient(
     colors = listOf(IosGlass.Blue, IosGlass.BlueDeep),
 )
 
+@Composable
 private fun Modifier.glassSurface(
     shape: Shape,
     accentBorder: Color? = null,
     strong: Boolean = false,
 ): Modifier = iosGlassSurface(
     shape = shape,
-    dark = true,
+    dark = LocalWpColors.current.isDark,
     accentBorder = accentBorder,
     strong = strong,
 )
@@ -201,7 +210,7 @@ private fun avatarGradientFor(uid: String, isOwner: Boolean, isBlocked: Boolean)
 
 @Composable
 private fun GlassAmbientBackdrop() {
-    IosGlassBackdrop(dark = true)
+    IosGlassBackdrop(dark = LocalWpColors.current.isDark)
 }
 
 @Composable
@@ -214,7 +223,7 @@ private fun GlassSegmentedTabs(
         labels = labels,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
-        dark = true,
+        dark = LocalWpColors.current.isDark,
         pillStyle = true,
         height = 34.dp,
         fontSize = 12.sp,
@@ -311,7 +320,13 @@ fun AdminScreen(
         }
     }
 
-    SystemBars(light = false, color = GlassBgBase)
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
+    val sheetBg = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet
+    val cyanInk = if (dark) GlassCyan else Color(0xFF0077B6)
+    val greenInk = if (dark) GlassEmerald else Color(0xFF0E7A36)
+
+    SystemBars(light = !dark, color = wp.bg)
 
     var nowTs by remember { mutableLongStateOf(ServerClock.nowMs()) }
     LaunchedEffect(Unit) {
@@ -326,6 +341,10 @@ fun AdminScreen(
     val blockedUids = remember(adminState.blockedUsers) { adminState.blockedUsers.map { it.uid }.toSet() }
     val coAdminUids = remember(adminState.coAdmins) { adminState.coAdmins.map { it.uid }.toSet() }
     val latestBuildCode = maxOf(updateState.currentVersionCode, updateState.latestRelease?.versionCode ?: 0)
+    val overviewScroll = rememberScrollState()
+    val devicesListState = rememberLazyListState()
+    val controlsScroll = rememberScrollState()
+    val updatesScroll = rememberScrollState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         GlassAmbientBackdrop()
@@ -346,7 +365,7 @@ fun AdminScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .glassSurface(CircleShape)
                         .hyperClickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
@@ -354,7 +373,7 @@ fun AdminScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color.White,
+                        tint = wp.ink,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -362,7 +381,7 @@ fun AdminScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Admin Dashboard",
-                        color = Color.White,
+                        color = wp.ink,
                         fontSize = 17.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -374,7 +393,7 @@ fun AdminScreen(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(GlassEmerald),
+                                .background(greenInk),
                         )
                         Text(
                             text = if (adminState.isPrimaryAdmin) {
@@ -382,7 +401,7 @@ fun AdminScreen(
                             } else {
                                 "Co-Admin · v${updateState.currentVersionName}"
                             },
-                            color = IosGlass.BlueIce,
+                            color = wp.accent,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -390,7 +409,7 @@ fun AdminScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .glassSurface(CircleShape)
                         .hyperClickable(
                             enabled = !devicesState.loading && !adminState.loadingAdminData,
@@ -400,7 +419,7 @@ fun AdminScreen(
                 ) {
                     if (devicesState.loading || adminState.loadingAdminData) {
                         CircularProgressIndicator(
-                            color = GlassAccent,
+                            color = wp.accent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(16.dp),
                         )
@@ -408,7 +427,7 @@ fun AdminScreen(
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "Refresh",
-                            tint = GlassAccent,
+                            tint = wp.accent,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -429,58 +448,60 @@ fun AdminScreen(
                 )
             }
 
-            // ---- Tab Body ----
+            // ---- Tab Body (independent preserved scroll states & LazyColumn virtualization for Devices) ----
             AnimatedContent(
-            targetState = selectedTab,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
-                    fadeOut(tween(120))
-            },
-            label = "adminTabBody",
-        ) { activeAdminTab ->
-            Column(
+                targetState = selectedTab,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+                    .weight(1f)
+                    .fillMaxWidth(),
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
+                        fadeOut(tween(120))
+                },
+                label = "adminTabBody",
+            ) { activeAdminTab ->
                 when (activeAdminTab) {
-                    0 -> AdminOverviewTab(
-                        devices = devicesState.devices,
-                        nowTs = nowTs,
-                        latestBuildCode = latestBuildCode,
-                        blockedUids = blockedUids,
-                        blockedCount = adminState.blockedUsers.size,
-                        coAdminCount = adminState.coAdmins.size,
-                        settings = adminState.remoteSettings,
-                        keepAliveStatus = keepAliveStatus,
-                        presenceActive = presenceActive,
-                        pingingOnline = pingingOnline,
-                        onPingOnlineNow = {
-                            if (!pingingOnline) {
-                                pingingOnline = true
-                                vm.forcePresenceHeartbeatNow { ok ->
-                                    pingingOnline = false
-                                    keepAliveStatus = BackgroundKeepAlive.readStatus(context)
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "Device online & synced!" else "Check-in attempted — check network.",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                    0 -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(overviewScroll)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AdminOverviewTab(
+                            devices = devicesState.devices,
+                            nowTs = nowTs,
+                            latestBuildCode = latestBuildCode,
+                            blockedUids = blockedUids,
+                            blockedCount = adminState.blockedUsers.size,
+                            coAdminCount = adminState.coAdmins.size,
+                            settings = adminState.remoteSettings,
+                            keepAliveStatus = keepAliveStatus,
+                            presenceActive = presenceActive,
+                            pingingOnline = pingingOnline,
+                            onPingOnlineNow = {
+                                if (!pingingOnline) {
+                                    pingingOnline = true
+                                    vm.forcePresenceHeartbeatNow { ok ->
+                                        pingingOnline = false
+                                        keepAliveStatus = BackgroundKeepAlive.readStatus(context)
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Device online & synced!" else "Check-in attempted — check network.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
                                 }
-                            }
-                        },
-                        onOpenBattery = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },
-                        onOpenExactAlarms = { BackgroundKeepAlive.openExactAlarmSettings(context) },
-                        onOpenOemBattery = { BackgroundKeepAlive.openOemBatterySaver(context) },
-                        onOpenAutostart = { BackgroundKeepAlive.openOemAutostartOrAppSettings(context) },
-                    )
+                            },
+                            onOpenBattery = { BackgroundKeepAlive.requestIgnoreBatteryOptimizations(context) },
+                            onOpenExactAlarms = { BackgroundKeepAlive.openExactAlarmSettings(context) },
+                            onOpenOemBattery = { BackgroundKeepAlive.openOemBatterySaver(context) },
+                            onOpenAutostart = { BackgroundKeepAlive.openOemAutostartOrAppSettings(context) },
+                        )
+                    }
 
                     1 -> AdminDevicesTab(
+                        listState = devicesListState,
                         devicesState = devicesState,
                         adminState = adminState,
                         myUid = googleAccount.uid,
@@ -540,37 +561,52 @@ fun AdminScreen(
                         },
                     )
 
-                    2 -> AdminControlsTab(
-                        currentSettings = adminState.remoteSettings,
-                        saving = adminState.savingSettings,
-                        currentBuildCode = updateState.currentVersionCode,
-                        onSave = { draft, regenBroadcast ->
-                            vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
-                                Toast.makeText(
-                                    context,
-                                    err ?: "Admin controls saved live.",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                    )
+                    2 -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(controlsScroll)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AdminControlsTab(
+                            currentSettings = adminState.remoteSettings,
+                            saving = adminState.savingSettings,
+                            currentBuildCode = updateState.currentVersionCode,
+                            onSave = { draft, regenBroadcast ->
+                                vm.saveAdminRemoteSettings(draft, regenBroadcast) { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err ?: "Admin controls saved live.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        )
+                    }
 
-                    3 -> AdminUpdatesTab(
-                        state = updateState,
-                        onPublish = { code, ver, apkUrl, pageUrl, notes ->
-                            vm.publishAppUpdate(code, ver, apkUrl, pageUrl, notes) { err ->
-                                Toast.makeText(
-                                    context,
-                                    err ?: "Update v$ver published.",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                    )
+                    3 -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(updatesScroll)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AdminUpdatesTab(
+                            state = updateState,
+                            onPublish = { code, ver, apkUrl, pageUrl, notes ->
+                                vm.publishAppUpdate(code, ver, apkUrl, pageUrl, notes) { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err ?: "Update v$ver published.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
-    }
         if (liveTalkState.active && liveTalkState.role == AdminLiveTalkRole.CALLER) {
             FloatingLiveTalkOverlay(
                 liveTalkState = liveTalkState,
@@ -592,9 +628,9 @@ fun AdminScreen(
         AlertDialog(
             onDismissRequest = { blockTarget = null },
             shape = RoundedCornerShape(28.dp),
-            containerColor = IosGlass.DarkSheet,
-            titleContentColor = Color.White,
-            textContentColor = Wa.DarkText,
+            containerColor = sheetBg,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
             title = {
                 Text(
                     text = "Block ${target.displayName}?",
@@ -606,7 +642,7 @@ fun AdminScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "${target.email}\nBlocked users cannot join rooms or send messages.",
-                        color = Wa.DarkMuted,
+                        color = wp.muted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )
@@ -614,7 +650,7 @@ fun AdminScreen(
                         value = blockReasonDraft,
                         onValueChange = { blockReasonDraft = it.take(200) },
                         placeholder = "Reason (optional)",
-                        dark = true,
+                        dark = dark,
                         modifier = Modifier.fillMaxWidth(),
                         height = 44.dp,
                     )
@@ -630,12 +666,12 @@ fun AdminScreen(
                         }
                     },
                 ) {
-                    Text("Block User", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                    Text("Block User", color = wp.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { blockTarget = null }) {
-                    Text("Cancel", color = Wa.DarkMuted)
+                    Text("Cancel", color = wp.muted)
                 }
             },
         )
@@ -646,9 +682,9 @@ fun AdminScreen(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             shape = RoundedCornerShape(28.dp),
-            containerColor = IosGlass.DarkSheet,
-            titleContentColor = Color.White,
-            textContentColor = Wa.DarkText,
+            containerColor = sheetBg,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
             title = {
                 Text(
                     text = "Remove ${delDev.displayName}'s device?",
@@ -659,7 +695,7 @@ fun AdminScreen(
             text = {
                 Text(
                     text = "${delDev.deviceModel} (${delDev.email})\nThis only clears this device telemetry entry. It will re-register if that phone opens Watch Party again.",
-                    color = Wa.DarkMuted,
+                    color = wp.muted,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
@@ -673,12 +709,12 @@ fun AdminScreen(
                         Toast.makeText(context, "Device entry removed.", Toast.LENGTH_SHORT).show()
                     },
                 ) {
-                    Text("Remove", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                    Text("Remove", color = wp.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) {
-                    Text("Cancel", color = Wa.DarkMuted)
+                    Text("Cancel", color = wp.muted)
                 }
             },
         )
@@ -789,9 +825,9 @@ fun AdminScreen(
                 liveRefreshPingMs = 0L
             },
             shape = RoundedCornerShape(28.dp),
-            containerColor = IosGlass.DarkSheet,
-            titleContentColor = Color.White,
-            textContentColor = Wa.DarkText,
+            containerColor = sheetBg,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -815,7 +851,7 @@ fun AdminScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = freshDev.displayName,
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -827,13 +863,13 @@ fun AdminScreen(
                         ) {
                             if (awaitingReply) {
                                 CircularProgressIndicator(
-                                    color = GlassCyan,
+                                    color = cyanInk,
                                     strokeWidth = 1.6.dp,
                                     modifier = Modifier.size(10.dp),
                                 )
                                 Text(
                                     text = "Checking live…",
-                                    color = GlassCyan,
+                                    color = cyanInk,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -847,7 +883,7 @@ fun AdminScreen(
                                 }
                                 Text(
                                     text = syncLabel,
-                                    color = if (syncAgeSec in 0..59) GlassEmerald else Wa.DarkMuted,
+                                    color = if (syncAgeSec in 0..59) greenInk else wp.muted,
                                     fontSize = 11.sp,
                                     fontWeight = if (syncAgeSec in 0..59) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
@@ -861,13 +897,15 @@ fun AdminScreen(
             },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val camOn = freshDev.cameraStatus == "on"
                     val camOff = freshDev.cameraStatus == "off"
                     if (camOn || camOff) {
-                        val camTint = if (camOn) Color(0xFFFF6B6B) else Color(0xFF94A3B8)
+                        val camTint = if (camOn) wp.danger else wp.muted
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -885,7 +923,7 @@ fun AdminScreen(
                             )
                             Text(
                                 text = if (camOn) "Camera is currently ON" else "Camera is OFF",
-                                color = Color.White,
+                                color = wp.ink,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f),
@@ -899,7 +937,7 @@ fun AdminScreen(
                     if (usageGranted) {
                         Text(
                             text = "On Screen Right Now",
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -908,8 +946,8 @@ fun AdminScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(GlassEmerald.copy(alpha = 0.16f))
-                                    .border(1.dp, GlassEmerald.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
+                                    .background(greenInk.copy(alpha = 0.16f))
+                                    .border(1.dp, greenInk.copy(alpha = 0.48f), RoundedCornerShape(14.dp))
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -918,32 +956,32 @@ fun AdminScreen(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(GlassEmerald),
+                                        .background(greenInk),
                                 )
                                 Text(
                                     text = freshDev.currentApp,
-                                    color = Color.White,
+                                    color = wp.ink,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                MiniBadge(text = "LIVE", color = GlassEmerald)
+                                MiniBadge(text = "LIVE", color = greenInk)
                             }
                         } else {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0x14FFFFFF))
-                                    .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
+                                    .background(wp.card)
+                                    .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "No app open (Home screen / Screen off)",
-                                    color = Wa.DarkMuted,
+                                    color = wp.muted,
                                     fontSize = 12.sp,
                                 )
                             }
@@ -953,7 +991,7 @@ fun AdminScreen(
                     if (usageGranted || notifGranted) {
                         Text(
                             text = "Running in Background Now",
-                            color = Color.White,
+                            color = wp.ink,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -967,8 +1005,8 @@ fun AdminScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color(0x18FFFFFF))
-                                            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
+                                            .background(wp.card)
+                                            .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -977,19 +1015,19 @@ fun AdminScreen(
                                             modifier = Modifier
                                                 .size(20.dp)
                                                 .clip(CircleShape)
-                                                .background(GlassCyan.copy(alpha = 0.20f)),
+                                                .background(cyanInk.copy(alpha = 0.20f)),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 text = "${idx + 1}",
-                                                color = GlassCyan,
+                                                color = cyanInk,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
                                         Text(
                                             text = appName,
-                                            color = Color.White,
+                                            color = wp.ink,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
@@ -1004,14 +1042,14 @@ fun AdminScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0x14FFFFFF))
-                                    .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
+                                    .background(wp.card)
+                                    .border(1.dp, wp.line, RoundedCornerShape(12.dp))
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "No background apps running right now.",
-                                    color = Wa.DarkMuted,
+                                    color = wp.muted,
                                     fontSize = 12.sp,
                                 )
                             }
@@ -1030,14 +1068,14 @@ fun AdminScreen(
                         ) {
                             Text(
                                 text = "Usage Access permission not enabled on this phone.",
-                                color = Color(0xFFFFB74D),
+                                color = if (dark) GlassAmber else Color(0xFFB45309),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 lineHeight = 16.sp,
                             )
                             Text(
                                 text = "Enable Settings → Usage Access (and Share call status) on that phone to see the exact app open right now.",
-                                color = Wa.DarkMuted,
+                                color = wp.muted,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
                             )
@@ -1045,7 +1083,7 @@ fun AdminScreen(
                                 Spacer(Modifier.height(2.dp))
                                 MiniActionButton(
                                     text = "Enable Usage Access",
-                                    tint = Color(0xFF38BDF8),
+                                    tint = cyanInk,
                                     enabled = true,
                                     onClick = { DeviceInstallTracker.openUsageAccessSettings(context) },
                                 )
@@ -1056,21 +1094,21 @@ fun AdminScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x1238BDF8))
-                                .border(1.dp, Color(0x3338BDF8), RoundedCornerShape(12.dp))
+                                .background(cyanInk.copy(alpha = 0.09f))
+                                .border(1.dp, cyanInk.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = "Tip: Enable Background App Access (optional) on that phone for 100% live calls, music, navigation & downloads.",
-                                color = Color(0xFFB7E5FA),
+                                color = wp.ink,
                                 fontSize = 10.5.sp,
                                 lineHeight = 14.sp,
                             )
                             if (isOwnTarget) {
                                 MiniActionButton(
                                     text = "Enable Live Access",
-                                    tint = Color(0xFF38BDF8),
+                                    tint = cyanInk,
                                     enabled = true,
                                     onClick = {
                                         com.watchparty.app.core.keepalive.LiveAppMonitorService.openSettings(context)
@@ -1095,7 +1133,7 @@ fun AdminScreen(
                         }
                     },
                 ) {
-                    Text("Refresh", color = GlassCyan, fontWeight = FontWeight.SemiBold)
+                    Text("Refresh", color = cyanInk, fontWeight = FontWeight.SemiBold)
                 }
             },
             confirmButton = {
@@ -1105,7 +1143,7 @@ fun AdminScreen(
                         liveRefreshPingMs = 0L
                     },
                 ) {
-                    Text("Close", color = Wa.Green, fontWeight = FontWeight.Bold)
+                    Text("Close", color = (if (wp.isDark) Wa.Green else Wa.GreenDark), fontWeight = FontWeight.Bold)
                 }
             },
         )
@@ -1120,40 +1158,44 @@ private fun FloatingLiveTalkOverlay(
     onEndTalk: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
+    val overlayBg = if (dark) Color(0xF5101B21) else Color(0xF5F4F8FC)
+    val pillBg = if (dark) Color(0xF50E191F) else Color(0xF5EEF4FA)
     val badgeColor = when {
-        liveTalkState.targetConnected && liveTalkState.targetMicActive -> Color(0xFF25D366)
-        liveTalkState.targetConnected || liveTalkState.remoteJoined -> Color(0xFF38BDF8)
-        else -> Color(0xFFFFB74D)
+        liveTalkState.targetConnected && liveTalkState.targetMicActive -> (if (wp.isDark) Wa.Green else Wa.GreenDark)
+        liveTalkState.targetConnected || liveTalkState.remoteJoined -> wp.accent
+        else -> wp.amber
     }
     val badgeLabel = when {
         liveTalkState.targetConnected && liveTalkState.targetMicActive -> "2-Way Live"
         liveTalkState.targetConnected || liveTalkState.remoteJoined -> "Connected"
         else -> "Calling…"
     }
-    var minimized by remember { mutableStateOf(false) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
-    var initialized by remember { mutableStateOf(false) }
+    var minimized by remember(liveTalkState.callId) { mutableStateOf(false) }
+    var offsetX by remember(liveTalkState.callId) { mutableFloatStateOf(0f) }
+    var offsetY by remember(liveTalkState.callId) { mutableFloatStateOf(0f) }
+    var initialized by remember(liveTalkState.callId) { mutableStateOf(false) }
     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
-
-    LaunchedEffect(liveTalkState.callId) {
-        minimized = false
-    }
 
     BoxWithConstraints(modifier = modifier) {
         val maxW = with(density) { maxWidth.toPx() }
         val maxH = with(density) { maxHeight.toPx() }
         val padPx = with(density) { 12.dp.toPx() }
+        val bottomPadPx = with(density) { 28.dp.toPx() }
         val maxOffsetX = (maxW - overlaySize.width - padPx).coerceAtLeast(padPx)
         val maxOffsetY = (maxH - overlaySize.height - padPx).coerceAtLeast(padPx)
+        val curPad by rememberUpdatedState(padPx)
+        val curMaxX by rememberUpdatedState(maxOffsetX)
+        val curMaxY by rememberUpdatedState(maxOffsetY)
 
-        // Default position: centered-bottom when expanded, bottom-right when minimized.
-        LaunchedEffect(overlaySize, maxW, maxH) {
+        // Position bottom-right cleanly on first measure (no (0,0) frame flash), clamp cleanly when toggling/resizing
+        LaunchedEffect(overlaySize, maxW, maxH, minimized) {
             if (overlaySize.width > 0 && overlaySize.height > 0) {
                 if (!initialized) {
-                    offsetX = ((maxW - overlaySize.width) / 2f).coerceIn(padPx, maxOffsetX)
-                    offsetY = (maxH - overlaySize.height - with(density) { 36.dp.toPx() }).coerceIn(padPx, maxOffsetY)
+                    offsetX = (maxW - overlaySize.width - padPx).coerceIn(padPx, maxOffsetX)
+                    offsetY = (maxH - overlaySize.height - bottomPadPx).coerceIn(padPx, maxOffsetY)
                     initialized = true
                 } else {
                     offsetX = offsetX.coerceIn(padPx, maxOffsetX)
@@ -1162,274 +1204,284 @@ private fun FloatingLiveTalkOverlay(
             }
         }
 
-        val dragModifier = Modifier.pointerInput(maxOffsetX, maxOffsetY, padPx) {
+        val dragModifier = Modifier.pointerInput(liveTalkState.callId) {
             detectDragGestures { change, dragAmount ->
                 change.consume()
-                offsetX = (offsetX + dragAmount.x).coerceIn(padPx, maxOffsetX)
-                offsetY = (offsetY + dragAmount.y).coerceIn(padPx, maxOffsetY)
+                offsetX = (offsetX + dragAmount.x).coerceIn(curPad, curMaxX)
+                offsetY = (offsetY + dragAmount.y).coerceIn(curPad, curMaxY)
             }
         }
 
-        if (minimized) {
-            // Compact draggable floating pill so Admin can scroll/use dashboard freely
-            Row(
-                modifier = Modifier
-                    .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                    .onSizeChanged { overlaySize = it }
-                    .shadow(14.dp, RoundedCornerShape(999.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xF50E191F))
-                    .border(1.dp, badgeColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
-                    .then(dragModifier)
-                    .clickable { minimized = false }
-                    .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor.copy(alpha = 0.22f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MicVectorIcon(color = badgeColor, modifier = Modifier.size(15.dp))
-                }
-                Column(modifier = Modifier.widthIn(max = 152.dp).padding(end = 2.dp)) {
-                    Text(
-                        text = liveTalkState.peerName.ifBlank { "Live Talk" },
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (liveTalkState.selfMuted) "Muted · Tap to open" else "$badgeLabel · Drag",
-                        color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else badgeColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            (if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8)).copy(alpha = 0.2f),
-                        )
-                        .border(
-                            1.dp,
-                            (if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8)).copy(alpha = 0.5f),
-                            RoundedCornerShape(999.dp),
-                        )
-                        .clickable { onToggleMute() }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
-                        color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFFF6B6B).copy(alpha = 0.22f))
-                        .border(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.55f), CircleShape)
-                        .clickable { onEndTalk() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "End Talk",
-                        tint = Color(0xFFFF6B6B),
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-        } else {
-            // Draggable full floating glass card (no blocking dim backdrop)
-            Column(
-                modifier = Modifier
-                    .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                    .onSizeChanged { overlaySize = it }
-                    .width((maxWidth - 28.dp).coerceAtMost(332.dp))
-                    .shadow(18.dp, RoundedCornerShape(26.dp))
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(Color(0xF5101B21))
-                    .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
-                    .then(dragModifier)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Drag handle indicator
-                Box(
-                    modifier = Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.22f)),
-                )
-                // Header with Minimize button
+        AnimatedContent(
+            targetState = minimized,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180))) togetherWith
+                    fadeOut(tween(130))
+            },
+            modifier = Modifier
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                .graphicsLayer { alpha = if (initialized) 1f else 0f }
+                .onSizeChanged { overlaySize = it },
+            label = "liveTalkMinimize",
+        ) { isMinimized ->
+            if (isMinimized) {
+                // Compact draggable floating pill
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .shadow(14.dp, RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(pillBg)
+                        .border(1.dp, badgeColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                        .then(dragModifier)
+                        .clickable {
+                            // Clamp safely from right edge before expanding
+                            offsetX = offsetX.coerceIn(padPx, (maxW - with(density) { 332.dp.toPx() } - padPx).coerceAtLeast(padPx))
+                            minimized = false
+                        }
+                        .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .background(badgeColor.copy(alpha = 0.18f)),
+                            .background(badgeColor.copy(alpha = 0.22f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        MicVectorIcon(color = badgeColor, modifier = Modifier.size(18.dp))
+                        MicVectorIcon(color = badgeColor, modifier = Modifier.size(15.dp))
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.widthIn(max = 152.dp).padding(end = 2.dp)) {
                         Text(
-                            text = "Live Talk · ${liveTalkState.peerName}",
-                            color = Color.White,
-                            fontSize = 15.5.sp,
+                            text = liveTalkState.peerName.ifBlank { "Live Talk" },
+                            color = wp.ink,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "$badgeLabel · Drag to move",
-                            color = badgeColor,
-                            fontSize = 11.sp,
+                            text = if (liveTalkState.selfMuted) "Muted · Tap to open" else "$badgeLabel · Drag",
+                            color = if (liveTalkState.selfMuted) wp.amber else badgeColor,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                            .clickable { minimized = true },
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                (if (liveTalkState.selfMuted) wp.amber else wp.accent).copy(alpha = 0.2f),
+                            )
+                            .border(
+                                1.dp,
+                                (if (liveTalkState.selfMuted) wp.amber else wp.accent).copy(alpha = 0.5f),
+                                RoundedCornerShape(999.dp),
+                            )
+                            .clickable { onToggleMute() }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // Crisp minimize dash glyph
-                        Box(
-                            modifier = Modifier
-                                .width(12.dp)
-                                .height(2.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(Color.White),
-                        )
-                    }
-                }
-
-                Text(
-                    text = liveTalkState.statusText.ifBlank { "Connecting live audio…" },
-                    color = Color.White,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 17.sp,
-                    textAlign = TextAlign.Center,
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Wa.DarkCard)
-                        .border(1.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
                         Text(
-                            text = when {
-                                liveTalkState.remoteSpeaking -> "${liveTalkState.peerName} speaking…"
-                                liveTalkState.targetMicActive -> "${liveTalkState.peerName}'s mic ready"
-                                liveTalkState.targetConnected -> "${liveTalkState.peerName} listening"
-                                else -> "Ringing ${liveTalkState.peerName}'s phone…"
-                            },
-                            color = if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        MiniBadge(
-                            text = if (liveTalkState.selfMuted) "Muted" else "Mic Live",
-                            color = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF25D366),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(22.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
-                        for (idx in 0 until 16) {
-                            val factor = ((idx % 4) + 1) * 0.25f
-                            val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height((18f * barFrac).dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(
-                                        if (liveTalkState.remoteSpeaking) Color(0xFF25D366) else Wa.DarkLine,
-                                    ),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            MiniActionButton(
-                                text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
-                                tint = if (liveTalkState.selfMuted) Color(0xFFFFB74D) else Color(0xFF38BDF8),
-                                enabled = true,
-                                onClick = onToggleMute,
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            MiniActionButton(
-                                text = if (liveTalkState.speakerOn) "Speaker" else "Earpiece",
-                                tint = Wa.Green,
-                                enabled = true,
-                                onClick = onToggleSpeaker,
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = { minimized = true }) {
-                        Text(
-                            text = "Minimize",
-                            color = Wa.DarkMuted,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    TextButton(onClick = onEndTalk) {
-                        Text(
-                            text = "End Talk",
-                            color = Color(0xFFFF6B6B),
+                            text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
+                            color = if (liveTalkState.selfMuted) wp.amber else wp.accent,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                         )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(wp.danger.copy(alpha = 0.22f))
+                            .border(1.dp, wp.danger.copy(alpha = 0.55f), CircleShape)
+                            .clickable { onEndTalk() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "End Talk",
+                            tint = wp.danger,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            } else {
+                // Draggable full floating glass card
+                Column(
+                    modifier = Modifier
+                        .width((maxWidth - 28.dp).coerceAtMost(332.dp))
+                        .shadow(18.dp, RoundedCornerShape(26.dp))
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(overlayBg)
+                        .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                        .then(dragModifier)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(wp.ink.copy(alpha = 0.22f)),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(badgeColor.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MicVectorIcon(color = badgeColor, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Talk · ${liveTalkState.peerName}",
+                                color = wp.ink,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "$badgeLabel · Drag to move",
+                                color = badgeColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(wp.field)
+                                .border(1.dp, wp.line, CircleShape)
+                                .clickable { minimized = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(12.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(wp.ink),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = liveTalkState.statusText.ifBlank { "Connecting live audio…" },
+                        color = wp.ink,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 17.sp,
+                        textAlign = TextAlign.Center,
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(wp.card)
+                            .border(1.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = when {
+                                    liveTalkState.remoteSpeaking -> "${liveTalkState.peerName} speaking…"
+                                    liveTalkState.targetMicActive -> "${liveTalkState.peerName}'s mic ready"
+                                    liveTalkState.targetConnected -> "${liveTalkState.peerName} listening"
+                                    else -> "Ringing ${liveTalkState.peerName}'s phone…"
+                                },
+                                color = if (liveTalkState.remoteSpeaking) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.muted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            MiniBadge(
+                                text = if (liveTalkState.selfMuted) "Muted" else "Mic Live",
+                                color = if (liveTalkState.selfMuted) wp.amber else (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val level = if (liveTalkState.remoteSpeaking) liveTalkState.remoteAudioLevel else 0f
+                            for (idx in 0 until 16) {
+                                val factor = ((idx % 4) + 1) * 0.25f
+                                val barFrac = (0.18f + level * factor).coerceIn(0.18f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height((18f * barFrac).dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(
+                                            if (liveTalkState.remoteSpeaking) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.line,
+                                        ),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                MiniActionButton(
+                                    text = if (liveTalkState.selfMuted) "Unmute" else "Mute",
+                                    tint = if (liveTalkState.selfMuted) wp.amber else wp.accent,
+                                    enabled = true,
+                                    onClick = onToggleMute,
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                MiniActionButton(
+                                    text = if (liveTalkState.speakerOn) "Speaker" else "Earpiece",
+                                    tint = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                                    enabled = true,
+                                    onClick = onToggleSpeaker,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { minimized = true }) {
+                            Text(
+                                text = "Minimize",
+                                color = wp.muted,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        TextButton(onClick = onEndTalk) {
+                            Text(
+                                text = "End Talk",
+                                color = wp.danger,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
@@ -1437,6 +1489,7 @@ private fun FloatingLiveTalkOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdminOverviewTab(
     devices: List<InstalledDeviceInfo>,
@@ -1455,6 +1508,7 @@ private fun AdminOverviewTab(
     onOpenOemBattery: () -> Unit,
     onOpenAutostart: () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     val total = devices.size
     val onlineNow = devices.count {
         it.uid !in blockedUids &&
@@ -1466,16 +1520,16 @@ private fun AdminOverviewTab(
     val outdated = devices.count { it.appVersionCode < latestBuildCode }
 
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        AdminStatCard("Online Now", "$onlineNow", if (onlineNow > 0) Color(0xFF25D366) else Color(0xFFFFB74D), Modifier.weight(1f))
-        AdminStatCard("Total Devices", "$total", Wa.Green, Modifier.weight(1f))
+        AdminStatCard("Online Now", "$onlineNow", if (onlineNow > 0) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.amber, Modifier.weight(1f))
+        AdminStatCard("Total Devices", "$total", wp.accent, Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        AdminStatCard("Active 24h", "$active24h", Color(0xFF4FC3F7), Modifier.weight(1f))
-        AdminStatCard("Active 7 Days", "$active7d", Color(0xFF81C784), Modifier.weight(1f))
+        AdminStatCard("Active 24h", "$active24h", wp.accent, Modifier.weight(1f))
+        AdminStatCard("Active 7 Days", "$active7d", (if (wp.isDark) Wa.Green else Wa.GreenDark), Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        AdminStatCard("Outdated Builds", "$outdated", if (outdated > 0) Color(0xFFFFB74D) else Wa.DarkMuted, Modifier.weight(1f))
-        AdminStatCard("Blocked / Admins", "$blockedCount / $coAdminCount", if (blockedCount > 0) Color(0xFFFF6B6B) else Color(0xFFBA68C8), Modifier.weight(1f))
+        AdminStatCard("Outdated Builds", "$outdated", if (outdated > 0) wp.amber else wp.muted, Modifier.weight(1f))
+        AdminStatCard("Blocked / Admins", "$blockedCount / $coAdminCount", if (blockedCount > 0) wp.danger else Color(0xFFBA68C8), Modifier.weight(1f))
     }
 
     // ---- This Phone · Always-Online Keep-Alive Diagnostics ----
@@ -1483,20 +1537,21 @@ private fun AdminOverviewTab(
         StatusPillRow("Presence Service", if (presenceActive) "RUNNING" else "STOPPED", presenceActive, warn = !presenceActive)
         StatusPillRow("Battery Unrestricted", if (keepAliveStatus.batteryUnrestricted) "ALLOWED" else "ACTION NEEDED", keepAliveStatus.batteryUnrestricted, warn = !keepAliveStatus.batteryUnrestricted)
         StatusPillRow("Exact Alarms", if (keepAliveStatus.exactAlarmsAllowed) "ALLOWED" else "ACTION NEEDED", keepAliveStatus.exactAlarmsAllowed, warn = !keepAliveStatus.exactAlarmsAllowed)
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MiniActionButton(
                 text = if (pingingOnline) "Pinging…" else "Ping Online Now",
-                tint = Color(0xFF25D366),
+                tint = (if (wp.isDark) Wa.Green else Wa.GreenDark),
                 enabled = !pingingOnline,
                 onClick = onPingOnlineNow,
             )
             if (!keepAliveStatus.batteryUnrestricted) {
                 MiniActionButton(
                     text = "Allow Battery",
-                    tint = Color(0xFFFFB74D),
+                    tint = wp.amber,
                     enabled = true,
                     onClick = onOpenBattery,
                 )
@@ -1504,26 +1559,27 @@ private fun AdminOverviewTab(
             if (!keepAliveStatus.exactAlarmsAllowed) {
                 MiniActionButton(
                     text = "Allow Alarms",
-                    tint = Color(0xFFFFB74D),
+                    tint = wp.amber,
                     enabled = true,
                     onClick = onOpenExactAlarms,
                 )
             }
         }
         if (keepAliveStatus.isXiaomiHyperOs || keepAliveStatus.hasOemBatteryScreen) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 MiniActionButton(
                     text = "${keepAliveStatus.oemLabel} Battery",
-                    tint = Wa.Green,
+                    tint = (if (wp.isDark) Wa.Green else Wa.GreenDark),
                     enabled = true,
                     onClick = onOpenOemBattery,
                 )
                 MiniActionButton(
                     text = "Autostart",
-                    tint = Color(0xFF4FC3F7),
+                    tint = wp.accent,
                     enabled = true,
                     onClick = onOpenAutostart,
                 )
@@ -1536,7 +1592,7 @@ private fun AdminOverviewTab(
         if (devices.isEmpty()) {
             Text(
                 text = "No device telemetry loaded yet.",
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 12.sp,
             )
         } else {
@@ -1566,13 +1622,13 @@ private fun AdminOverviewTab(
                     ) {
                         Text(
                             text = key.first,
-                            color = if (isLatest) Wa.Green else Color.White,
+                            color = if (isLatest) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.ink,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             text = "${list.size} ($pct%)",
-                            color = Wa.DarkMuted,
+                            color = wp.muted,
                             fontSize = 12.sp,
                             style = TextStyle(fontFeatureSettings = "tnum"),
                         )
@@ -1582,7 +1638,7 @@ private fun AdminOverviewTab(
                             .fillMaxWidth()
                             .height(7.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0x18FFFFFF)),
+                            .background(wp.line.copy(alpha = 0.45f)),
                     ) {
                         Box(
                             modifier = Modifier
@@ -1627,6 +1683,7 @@ private fun AdminOverviewTab(
 
 @Composable
 private fun AdminDevicesTab(
+    listState: androidx.compose.foundation.lazy.LazyListState,
     devicesState: InstalledDevicesState,
     adminState: AdminControlState,
     myUid: String,
@@ -1649,14 +1706,9 @@ private fun AdminDevicesTab(
     onCleanDuplicates: () -> Unit,
 ) {
     val context = LocalContext.current
-    WaTextField(
-        value = searchQuery,
-        onValueChange = { onSearchChange(it.take(80)) },
-        placeholder = "Search name, Gmail, phone model…",
-        dark = true,
-        modifier = Modifier.fillMaxWidth(),
-        height = 44.dp,
-    )
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
+    val greenInk = if (dark) GlassEmerald else Color(0xFF0E7A36)
 
     val filterCounts = remember(devicesState.devices, blockedUids, coAdminUids, latestBuildCode, nowTs) {
         mapOf(
@@ -1675,45 +1727,6 @@ private fun AdminDevicesTab(
             DeviceFilter.BLOCKED to devicesState.devices.count { it.uid in blockedUids },
             DeviceFilter.ADMINS to devicesState.devices.count { it.email.lowercase() == "mrfaridop@gmail.com" || it.uid in coAdminUids },
         )
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        DeviceFilter.entries.forEach { f ->
-            val selected = activeFilter == f
-            val cnt = filterCounts[f] ?: 0
-            val chipShape = RoundedCornerShape(999.dp)
-            Box(
-                modifier = Modifier
-                    .then(
-                        if (selected) {
-                            Modifier
-                                .clip(chipShape)
-                                .background(GlassAccentBrush)
-                                .border(1.dp, Color(0x4DFFFFFF), chipShape)
-                        } else {
-                            Modifier.glassSurface(chipShape)
-                        },
-                    )
-                    .hyperClickable(onClick = { onFilterChange(f) })
-                    .padding(horizontal = 13.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    text = "${f.label} ($cnt)",
-                    color = if (selected) Color.White else Wa.DarkMuted,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-
-    devicesState.error?.let { err ->
-        Text(text = err, color = Color(0xFFFFB4B4), fontSize = 12.sp)
     }
 
     val query = searchQuery.trim().lowercase()
@@ -1746,355 +1759,415 @@ private fun AdminDevicesTab(
         (devicesState.devices.size - uniqueGroups).coerceAtLeast(0)
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val capSuffix = if (devicesState.devices.size >= DeviceInstallTracker.MAX_ADMIN_LIST_LIMIT.toInt()) {
-            " · latest 100 max"
-        } else {
-            ""
-        }
-        Text(
-            text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)$capSuffix",
-            color = Wa.DarkMuted,
-            fontSize = 11.sp,
-            modifier = Modifier.weight(1f),
-        )
-        if (duplicateCount > 0) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFFFFB74D).copy(alpha = 0.16f))
-                    .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCleanDuplicates)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "Clean $duplicateCount duplicate${if (duplicateCount > 1) "s" else ""}",
-                    color = Color(0xFFFFB74D),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
+    val deviceUids = remember(devicesState.devices) { devicesState.devices.map { it.uid }.toSet() }
+    val orphanBlocked = remember(adminState.blockedUsers, deviceUids) {
+        adminState.blockedUsers.filter { it.uid !in deviceUids }
     }
 
-    if (filtered.isEmpty()) {
-        AdminPanelCard(title = "No matching devices") {
-            Text(
-                text = "Try adjusting your filter or search query.",
-                color = Wa.DarkMuted,
-                fontSize = 12.sp,
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "dev_search") {
+            WaTextField(
+                value = searchQuery,
+                onValueChange = { onSearchChange(it.take(80)) },
+                placeholder = "Search name, Gmail, phone model…",
+                dark = dark,
+                modifier = Modifier.fillMaxWidth(),
+                height = 44.dp,
             )
         }
-    } else {
-        filtered.forEach { dev ->
-            val isOnline = dev.uid !in blockedUids && dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
-            val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
-            val isBlocked = dev.uid in blockedUids
-            val isOwnerEmail = dev.email.lowercase() == "mrfaridop@gmail.com"
-            val isCoAdmin = dev.uid in coAdminUids
-            val isSelf = dev.uid == myUid
-            val isLatest = dev.appVersionCode >= latestBuildCode
-            val busy = adminState.actionBusyUid == dev.uid
 
-            val cardAccent = when {
-                isBlocked -> GlassRose
-                isOwnerEmail -> GlassAccent
-                isCoAdmin -> GlassPurple
-                else -> null
-            }
-            val statusDotColor = when {
-                isBlocked -> GlassRose
-                isOnline -> GlassEmerald
-                isRecent -> GlassAmber
-                else -> Wa.DarkMuted.copy(alpha = 0.5f)
-            }
-
-            Column(
+        item(key = "dev_filters") {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .glassSurface(RoundedCornerShape(24.dp), accentBorder = cardAccent)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(modifier = Modifier.size(40.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(avatarGradientFor(dev.uid, isOwnerEmail, isBlocked))
-                                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = deviceInitials(dev.displayName),
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(11.dp)
-                                .clip(CircleShape)
-                                .background(statusDotColor)
-                                .border(2.dp, Color(0xFF0C1619), CircleShape),
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = dev.displayName,
-                                color = Color.White,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (isOnline) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(GlassEmerald.copy(alpha = 0.18f))
-                                        .border(1.dp, GlassEmerald.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = "Online",
-                                        color = GlassEmerald,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                        }
-                        val seenLabel = if (isOnline) "Just now" else formatAdminRelativeSeen(dev.lastSeenMs, nowTs)
-                        Text(
-                            text = "${dev.email} · $seenLabel",
-                            color = Color(0xFF9AB0AA),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "v${dev.appVersionName}",
-                        color = if (isLatest) GlassEmerald else GlassAmber,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Remove record",
-                        tint = Color(0xFF9AB0AA),
+                DeviceFilter.entries.forEach { f ->
+                    val selected = activeFilter == f
+                    val cnt = filterCounts[f] ?: 0
+                    val chipShape = RoundedCornerShape(999.dp)
+                    Box(
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable { onDeleteDevice(dev) }
-                            .padding(4.dp),
+                            .then(
+                                if (selected) {
+                                    Modifier
+                                        .clip(chipShape)
+                                        .background(GlassAccentBrush)
+                                        .border(1.dp, Color(0x4DFFFFFF), chipShape)
+                                } else {
+                                    Modifier.glassSurface(chipShape)
+                                },
+                            )
+                            .hyperClickable(onClick = { onFilterChange(f) })
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = "${f.label} ($cnt)",
+                            color = if (selected) Color.White else wp.muted,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        devicesState.error?.let { err ->
+            item(key = "dev_err") {
+                Text(text = err, color = wp.danger, fontSize = 12.sp)
+            }
+        }
+
+        item(key = "dev_count_bar") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val capSuffix = if (devicesState.devices.size >= DeviceInstallTracker.MAX_ADMIN_LIST_LIMIT.toInt()) {
+                    " · latest 100 max"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "Showing ${filtered.size} of ${devicesState.devices.size} device(s)$capSuffix",
+                    color = wp.muted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (duplicateCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(wp.amber.copy(alpha = 0.16f))
+                            .border(1.dp, wp.amber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCleanDuplicates)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Clean $duplicateCount duplicate${if (duplicateCount > 1) "s" else ""}",
+                            color = wp.amber,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item(key = "dev_empty") {
+                AdminPanelCard(title = "No matching devices") {
+                    Text(
+                        text = "Try adjusting your filter or search query.",
+                        color = wp.muted,
+                        fontSize = 12.sp,
                     )
                 }
+            }
+        } else {
+            items(items = filtered, key = { it.installId }) { dev ->
+                val isOnline = dev.uid !in blockedUids && dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= DeviceInstallTracker.ONLINE_WINDOW_MS
+                val isRecent = dev.lastSeenMs > 0L && (nowTs - dev.lastSeenMs) <= 86_400_000L
+                val isBlocked = dev.uid in blockedUids
+                val isOwnerEmail = dev.email.lowercase() == "mrfaridop@gmail.com"
+                val isCoAdmin = dev.uid in coAdminUids
+                val isSelf = dev.uid == myUid
+                val isLatest = dev.appVersionCode >= latestBuildCode
+                val busy = adminState.actionBusyUid == dev.uid
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val cardAccent = when {
+                    isBlocked -> wp.danger
+                    isOwnerEmail -> wp.accent
+                    isCoAdmin -> GlassPurple
+                    else -> null
+                }
+                val statusDotColor = when {
+                    isBlocked -> wp.danger
+                    isOnline -> greenInk
+                    isRecent -> wp.amber
+                    else -> wp.muted.copy(alpha = 0.5f)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassSurface(RoundedCornerShape(24.dp), accentBorder = cardAccent)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    Text(
-                        text = "${formatCleanDeviceModel(dev.deviceModel)} · ${dev.androidVersion}",
-                        color = Color(0xFFE3EFEC),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (dev.batteryPercent in 0..100 || dev.bluetoothBatteryPercent in 0..100) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (dev.batteryPercent in 0..100) {
-                                val batColor = when {
-                                    dev.isCharging -> Color(0xFF38BDF8)
-                                    dev.batteryPercent <= 20 -> Color(0xFFFF6B6B)
-                                    dev.batteryPercent <= 49 -> Color(0xFFFFB74D)
-                                    else -> Color(0xFF25D366)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.size(40.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(avatarGradientFor(dev.uid, isOwnerEmail, isBlocked))
+                                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = deviceInitials(dev.displayName),
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(statusDotColor)
+                                    .border(2.dp, wp.bg, CircleShape),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = dev.displayName,
+                                    color = wp.ink,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (isOnline) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(greenInk.copy(alpha = 0.18f))
+                                            .border(1.dp, greenInk.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "Online",
+                                            color = greenInk,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
-                                val fillFrac = (dev.batteryPercent / 100f).coerceIn(0.08f, 1f)
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(batColor.copy(alpha = 0.16f))
-                                        .border(1.dp, batColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(width = 16.dp, height = 9.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .border(1.dp, batColor, RoundedCornerShape(2.dp))
-                                                .padding(1.5.dp),
-                                        ) {
+                            }
+                            val seenLabel = if (isOnline) "Just now" else formatAdminRelativeSeen(dev.lastSeenMs, nowTs)
+                            Text(
+                                text = "${dev.email} · $seenLabel",
+                                color = wp.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "v${dev.appVersionName}",
+                            color = if (isLatest) greenInk else wp.amber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { onDeleteDevice(dev) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Remove record",
+                                tint = wp.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${formatCleanDeviceModel(dev.deviceModel)} · ${dev.androidVersion}",
+                            color = wp.ink.copy(alpha = 0.9f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (dev.batteryPercent in 0..100 || dev.bluetoothBatteryPercent in 0..100) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (dev.batteryPercent in 0..100) {
+                                    val batColor = when {
+                                        dev.isCharging -> wp.accent
+                                        dev.batteryPercent <= 20 -> wp.danger
+                                        dev.batteryPercent <= 49 -> wp.amber
+                                        else -> greenInk
+                                    }
+                                    val fillFrac = (dev.batteryPercent / 100f).coerceIn(0.08f, 1f)
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(batColor.copy(alpha = 0.16f))
+                                            .border(1.dp, batColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth(fillFrac)
-                                                    .height(6.dp)
-                                                    .clip(RoundedCornerShape(1.dp))
+                                                    .size(width = 16.dp, height = 9.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .border(1.dp, batColor, RoundedCornerShape(2.dp))
+                                                    .padding(1.5.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(fillFrac)
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(1.dp))
+                                                        .background(batColor),
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = 2.dp, height = 4.dp)
+                                                    .clip(RoundedCornerShape(topEnd = 1.dp, bottomEnd = 1.dp))
                                                     .background(batColor),
                                             )
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(width = 2.dp, height = 4.dp)
-                                                .clip(RoundedCornerShape(topEnd = 1.dp, bottomEnd = 1.dp))
-                                                .background(batColor),
+                                        Text(
+                                            text = if (dev.isCharging) "⚡ ${dev.batteryPercent}%" else "${dev.batteryPercent}%",
+                                            color = batColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
                                         )
                                     }
-                                    Text(
-                                        text = if (dev.isCharging) "⚡ ${dev.batteryPercent}%" else "${dev.batteryPercent}%",
-                                        color = batColor,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                    )
+                                }
+                                if (dev.bluetoothBatteryPercent in 0..100) {
+                                    val btColor = when {
+                                        dev.bluetoothBatteryPercent <= 20 -> wp.danger
+                                        dev.bluetoothBatteryPercent <= 49 -> wp.amber
+                                        else -> wp.accent
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(btColor.copy(alpha = 0.16f))
+                                            .border(1.dp, btColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                val label = dev.bluetoothName.ifBlank { "Bluetooth Device" }
+                                                Toast.makeText(
+                                                    context,
+                                                    "$label · ${dev.bluetoothBatteryPercent}%",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        BluetoothVectorIcon(
+                                            color = btColor,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                        Text(
+                                            text = "${dev.bluetoothBatteryPercent}%",
+                                            color = btColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
-                            if (dev.bluetoothBatteryPercent in 0..100) {
-                                val btColor = when {
-                                    dev.bluetoothBatteryPercent <= 20 -> Color(0xFFFF6B6B)
-                                    dev.bluetoothBatteryPercent <= 49 -> Color(0xFFFFB74D)
-                                    else -> Color(0xFF38BDF8)
+                        }
+                    }
+
+                    if (!isOwnerEmail && (isCoAdmin || isBlocked)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isCoAdmin) MiniBadge("Co-Admin", Color(0xFFBA68C8))
+                            if (isBlocked) MiniBadge("Blocked", wp.danger)
+                        }
+                    }
+
+                    if (isOwnerEmail || !isSelf) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val isTalkingWithDev = liveTalkState.active && liveTalkState.peerUid == dev.uid
+                            if (isOwnerEmail) {
+                                MiniBadge("Primary Owner", greenInk)
+                            }
+                            if (!isSelf) {
+                                if (isOwnerEmail) {
+                                    Spacer(Modifier.width(4.dp))
+                                } else {
+                                    Spacer(Modifier.weight(1f))
                                 }
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(btColor.copy(alpha = 0.16f))
-                                        .border(1.dp, btColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                        .clickable {
-                                            val label = dev.bluetoothName.ifBlank { "Bluetooth Device" }
-                                            Toast.makeText(
-                                                context,
-                                                "$label · ${dev.bluetoothBatteryPercent}%",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        .then(if (isOwnerEmail) Modifier.weight(1f) else Modifier)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, if (isOwnerEmail) Alignment.End else Alignment.Start),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    BluetoothVectorIcon(
-                                        color = btColor,
-                                        modifier = Modifier.size(11.dp),
+                                    MiniCallStatusBadge(
+                                        callStatus = dev.callStatus,
+                                        onClick = { onCallStatusClick(dev) },
                                     )
-                                    Text(
-                                        text = "${dev.bluetoothBatteryPercent}%",
-                                        color = btColor,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
+                                    MiniCameraStatusBadge(
+                                        cameraStatus = dev.cameraStatus,
+                                        onClick = { onCallStatusClick(dev) },
                                     )
-                                }
-                            }
-                        }
-                    }
-                }
-                // Role / Action buttons (duplicate email/seen line removed — now cleanly inside header)
-                if (!isOwnerEmail && (isCoAdmin || isBlocked)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isCoAdmin) MiniBadge("Co-Admin", Color(0xFFBA68C8))
-                        if (isBlocked) MiniBadge("Blocked", Color(0xFFFF6B6B))
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val isTalkingWithDev = liveTalkState.active && liveTalkState.peerUid == dev.uid
-                    if (isOwnerEmail) {
-                        MiniBadge("Primary Owner", Wa.Green)
-                        Spacer(Modifier.weight(1f))
-                        if (!isSelf) {
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MiniCallStatusBadge(
-                                    callStatus = dev.callStatus,
-                                    onClick = { onCallStatusClick(dev) },
-                                )
-                                MiniCameraStatusBadge(
-                                    cameraStatus = dev.cameraStatus,
-                                    onClick = { onCallStatusClick(dev) },
-                                )
-                                MiniMicButton(
-                                    active = isTalkingWithDev,
-                                    enabled = !busy,
-                                    onClick = { onMicClick(dev) },
-                                )
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.weight(1f))
-
-                        if (!isSelf) {
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MiniCallStatusBadge(
-                                    callStatus = dev.callStatus,
-                                    onClick = { onCallStatusClick(dev) },
-                                )
-                                MiniCameraStatusBadge(
-                                    cameraStatus = dev.cameraStatus,
-                                    onClick = { onCallStatusClick(dev) },
-                                )
-                                MiniMicButton(
-                                    active = isTalkingWithDev,
-                                    enabled = !busy,
-                                    onClick = { onMicClick(dev) },
-                                )
-                                MiniActionButton(
-                                    text = if (busy) "…" else if (isBlocked) "Unblock" else "Block",
-                                    tint = if (isBlocked) Wa.Green else Color(0xFFFF6B6B),
-                                    enabled = !busy,
-                                    onClick = {
-                                        if (isBlocked) onUnblockClick(dev.uid) else onBlockClick(dev)
-                                    },
-                                )
-                                if (adminState.isPrimaryAdmin) {
-                                    MiniActionButton(
-                                        text = if (isCoAdmin) "Remove Admin" else "Make Admin",
-                                        tint = Color(0xFFBA68C8),
+                                    MiniMicButton(
+                                        active = isTalkingWithDev,
                                         enabled = !busy,
-                                        onClick = {
-                                            if (isCoAdmin) onRemoveCoAdmin(dev.uid) else onMakeCoAdmin(dev)
-                                        },
+                                        onClick = { onMicClick(dev) },
                                     )
+                                    if (!isOwnerEmail) {
+                                        MiniActionButton(
+                                            text = if (busy) "…" else if (isBlocked) "Unblock" else "Block",
+                                            tint = if (isBlocked) greenInk else wp.danger,
+                                            enabled = !busy,
+                                            onClick = {
+                                                if (isBlocked) onUnblockClick(dev.uid) else onBlockClick(dev)
+                                            },
+                                        )
+                                        if (adminState.isPrimaryAdmin) {
+                                            MiniActionButton(
+                                                text = if (isCoAdmin) "Remove Admin" else "Make Admin",
+                                                tint = Color(0xFFBA68C8),
+                                                enabled = !busy,
+                                                onClick = {
+                                                    if (isCoAdmin) onRemoveCoAdmin(dev.uid) else onMakeCoAdmin(dev)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2102,28 +2175,27 @@ private fun AdminDevicesTab(
                 }
             }
         }
-    }
 
-    // ---- Extra Blocked Users not currently in devices list ----
-    val deviceUids = remember(devicesState.devices) { devicesState.devices.map { it.uid }.toSet() }
-    val orphanBlocked = adminState.blockedUsers.filter { it.uid !in deviceUids }
-    if (orphanBlocked.isNotEmpty() && (activeFilter == DeviceFilter.ALL || activeFilter == DeviceFilter.BLOCKED)) {
-        AdminPanelCard(title = "Other Blocked Accounts (${orphanBlocked.size})") {
-            orphanBlocked.forEach { b ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(b.displayName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${b.email} · ${b.reason}", color = Wa.DarkMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (orphanBlocked.isNotEmpty() && (activeFilter == DeviceFilter.ALL || activeFilter == DeviceFilter.BLOCKED)) {
+            item(key = "dev_orphan_blocked") {
+                AdminPanelCard(title = "Other Blocked Accounts (${orphanBlocked.size})") {
+                    orphanBlocked.forEach { b ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(b.displayName, color = wp.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${b.email} · ${b.reason}", color = wp.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            MiniActionButton(
+                                text = "Unblock",
+                                tint = greenInk,
+                                enabled = adminState.actionBusyUid != b.uid,
+                                onClick = { onUnblockClick(b.uid) },
+                            )
+                        }
                     }
-                    MiniActionButton(
-                        text = "Unblock",
-                        tint = Wa.Green,
-                        enabled = adminState.actionBusyUid != b.uid,
-                        onClick = { onUnblockClick(b.uid) },
-                    )
                 }
             }
         }
@@ -2162,6 +2234,8 @@ private fun AdminControlsTab(
     var turnEndpoint by remember { mutableStateOf(currentSettings.cloudflareTurnEndpoint) }
     var testingAgora by remember { mutableStateOf(false) }
     var agoraTestResult by remember { mutableStateOf<AgoraTokenProvider.AgoraTestResult?>(null) }
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -2198,7 +2272,7 @@ private fun AdminControlsTab(
             value = broadcastTitle,
             onValueChange = { broadcastTitle = it.take(80); controlsDirty = true },
             placeholder = "Title (e.g. New Update Live)",
-            dark = true,
+            dark = dark,
             modifier = Modifier.fillMaxWidth(),
             height = 44.dp,
         )
@@ -2206,7 +2280,7 @@ private fun AdminControlsTab(
             value = broadcastMsg,
             onValueChange = { broadcastMsg = it.take(400); controlsDirty = true },
             placeholder = "Write your announcement message…",
-            dark = true,
+            dark = dark,
             modifier = Modifier.fillMaxWidth(),
             singleLine = false,
             maxLines = 4,
@@ -2226,7 +2300,7 @@ private fun AdminControlsTab(
             value = maintenanceMsg,
             onValueChange = { maintenanceMsg = it.take(300); controlsDirty = true },
             placeholder = "Maintenance message…",
-            dark = true,
+            dark = dark,
             modifier = Modifier.fillMaxWidth(),
             singleLine = false,
             maxLines = 4,
@@ -2253,7 +2327,7 @@ private fun AdminControlsTab(
                 value = minBuildText,
                 onValueChange = { minBuildText = it.filter { c -> c.isDigit() }.take(7); controlsDirty = true },
                 placeholder = "Min Build # (e.g. $currentBuildCode)",
-                dark = true,
+                dark = dark,
                 modifier = Modifier.fillMaxWidth(),
                 height = 44.dp,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -2262,7 +2336,7 @@ private fun AdminControlsTab(
             if (parsedPreview > currentBuildCode) {
                 Text(
                     text = "Note: Build $parsedPreview is newer than your current Build $currentBuildCode — publish the APK first so regular users aren't stuck.",
-                    color = Color(0xFFFFB74D),
+                    color = wp.amber,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                 )
@@ -2278,18 +2352,18 @@ private fun AdminControlsTab(
             checked = opusOn,
             onCheckedChange = { opusOn = it; controlsDirty = true },
         )
-        HorizontalDivider(color = Wa.DarkLine)
+        HorizontalDivider(color = wp.line)
         AdminToggleRow(
             title = "Room Join Invite Notifications",
             subtitle = "Send a live alert when a friend taps Join on a room",
             checked = invitesOn,
             onCheckedChange = { invitesOn = it; controlsDirty = true },
         )
-        HorizontalDivider(color = Wa.DarkLine)
+        HorizontalDivider(color = wp.line)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "Max Shared Queue Size: $maxQueue videos",
-                color = Color.White,
+                color = wp.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -2304,7 +2378,7 @@ private fun AdminControlsTab(
                                 if (chosen) {
                                     Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(GlassAccent)
+                                        .background(wp.accent)
                                         .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(10.dp))
                                 } else {
                                     Modifier.glassSurface(RoundedCornerShape(10.dp))
@@ -2315,7 +2389,7 @@ private fun AdminControlsTab(
                     ) {
                         Text(
                             text = "$cap videos",
-                            color = if (chosen) Color.White else Wa.DarkMuted,
+                            color = if (chosen) wp.accent.onAccentInk() else wp.muted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -2334,19 +2408,19 @@ private fun AdminControlsTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MiniBadge("Agora HD", Color(0xFF00B4D8))
+            MiniBadge("Agora HD", wp.accent)
             MiniBadge(
                 text = when {
                     workerReady && edgeColo.isNotBlank() -> "Worker · Edge $edgeColo"
                     workerReady -> "Token Worker Live"
                     else -> "Worker URL Needed"
                 },
-                color = if (workerReady) Color(0xFF25D366) else Color(0xFFFFB74D),
+                color = if (workerReady) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.amber,
             )
         }
         Text(
             text = "Cloudflare Worker generates ephemeral Agora 007 tokens server-side (keeps AGORA_APP_CERTIFICATE secret). 10,000 free mins/month included.",
-            color = Wa.DarkMuted,
+            color = wp.muted,
             fontSize = 11.sp,
             lineHeight = 16.sp,
         )
@@ -2358,7 +2432,7 @@ private fun AdminControlsTab(
                 controlsDirty = true
             },
             placeholder = "https://watchparty-agora.yourname.workers.dev",
-            dark = true,
+            dark = dark,
             modifier = Modifier.fillMaxWidth(),
             singleLine = false,
             maxLines = 3,
@@ -2373,7 +2447,7 @@ private fun AdminControlsTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(36.dp)
-                    .glassSurface(RoundedCornerShape(10.dp), accentBorder = GlassCyan)
+                    .glassSurface(RoundedCornerShape(10.dp), accentBorder = wp.accent)
                     .hyperClickable(
                         enabled = !testingAgora,
                         onClick = {
@@ -2390,7 +2464,7 @@ private fun AdminControlsTab(
             ) {
                 Text(
                     text = if (testingAgora) "Testing…" else "Test Agora",
-                    color = GlassCyan,
+                    color = wp.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2416,7 +2490,7 @@ private fun AdminControlsTab(
             ) {
                 Text(
                     text = "Copy Worker Code",
-                    color = Color.White,
+                    color = wp.ink,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -2426,9 +2500,9 @@ private fun AdminControlsTab(
             Text(
                 text = res.summary,
                 color = when {
-                    res.ok -> Color(0xFF25D366)
-                    !res.configured -> Color(0xFFFFB74D)
-                    else -> Color(0xFFFF6B6B)
+                    res.ok -> (if (wp.isDark) Wa.Green else Wa.GreenDark)
+                    !res.configured -> wp.amber
+                    else -> wp.danger
                 },
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -2439,6 +2513,7 @@ private fun AdminControlsTab(
     GradientButton(
         text = if (saving) "Saving Controls…" else "Save All Controls Live",
         enabled = !saving,
+        dark = dark,
         onClick = {
             val broadcastChanged = broadcastOn && (
                 !currentSettings.broadcastEnabled ||
@@ -2502,6 +2577,8 @@ private fun AdminUpdatesTab(
     var draftPageUrl by remember { mutableStateOf(prefillPageUrl) }
     var draftNotes by remember { mutableStateOf(prefillNotes) }
 
+    val wp = LocalWpColors.current
+    val dark = wp.isDark
     val incomingKey = "$prefillBuild|$prefillVer|$prefillApkUrl|$prefillPageUrl|$prefillNotes"
     LaunchedEffect(incomingKey) {
         if (!updatesDirty && incomingKey != syncedReleaseKey) {
@@ -2518,14 +2595,14 @@ private fun AdminUpdatesTab(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "Current phone build: v${state.currentVersionName} (Build ${state.currentVersionCode})",
-                color = Wa.Green,
+                color = (if (wp.isDark) Wa.Green else Wa.GreenDark),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             if (release != null) {
                 Text(
                     text = "Live published: v${release.versionName} (Build ${release.versionCode})",
-                    color = Wa.DarkMuted,
+                    color = wp.muted,
                     fontSize = 11.sp,
                 )
             }
@@ -2537,7 +2614,7 @@ private fun AdminUpdatesTab(
                     value = draftVer,
                     onValueChange = { draftVer = it.take(32); updatesDirty = true },
                     placeholder = "1.0.0",
-                    dark = true,
+                    dark = dark,
                     modifier = Modifier.fillMaxWidth(),
                     height = 44.dp,
                 )
@@ -2548,7 +2625,7 @@ private fun AdminUpdatesTab(
                     value = draftBuild,
                     onValueChange = { draftBuild = it.filter { c -> c.isDigit() }.take(7); updatesDirty = true },
                     placeholder = "Build #",
-                    dark = true,
+                    dark = dark,
                     modifier = Modifier.fillMaxWidth(),
                     height = 44.dp,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -2561,7 +2638,7 @@ private fun AdminUpdatesTab(
                 value = draftApkUrl,
                 onValueChange = { draftApkUrl = it.take(512); updatesDirty = true },
                 placeholder = "https://.../WatchParty.apk",
-                dark = true,
+                dark = dark,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = false,
                 maxLines = 3,
@@ -2575,7 +2652,7 @@ private fun AdminUpdatesTab(
                 value = draftPageUrl,
                 onValueChange = { draftPageUrl = it.take(512); updatesDirty = true },
                 placeholder = "Download page URL (optional)",
-                dark = true,
+                dark = dark,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = false,
                 maxLines = 3,
@@ -2589,7 +2666,7 @@ private fun AdminUpdatesTab(
                 value = draftNotes,
                 onValueChange = { draftNotes = it.take(600); updatesDirty = true },
                 placeholder = "Release notes…",
-                dark = true,
+                dark = dark,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = false,
                 maxLines = 5,
@@ -2599,7 +2676,7 @@ private fun AdminUpdatesTab(
         state.error?.takeIf { it.isNotBlank() }?.let { err ->
             Text(
                 text = err,
-                color = Color(0xFFFF6B6B),
+                color = wp.danger,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 16.sp,
@@ -2608,7 +2685,7 @@ private fun AdminUpdatesTab(
         state.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
             Text(
                 text = msg,
-                color = Wa.Green,
+                color = (if (wp.isDark) Wa.Green else Wa.GreenDark),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 16.sp,
@@ -2617,6 +2694,7 @@ private fun AdminUpdatesTab(
         GradientButton(
             text = if (state.publishing) "Publishing…" else "Publish Update Now",
             enabled = !state.publishing,
+            dark = dark,
             onClick = {
                 updatesDirty = false
                 onPublish(
@@ -2643,19 +2721,19 @@ private fun AdminUpdatesTab(
         ) {
             Text(
                 text = if (CrashReporter.isReady()) "SDK Active · Auto-reporting enabled" else "SDK Initializing",
-                color = if (CrashReporter.isReady()) Wa.Green else Wa.Amber,
+                color = if (CrashReporter.isReady()) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.amber,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = "v${state.currentVersionName}",
-                color = Wa.DarkMuted,
+                color = wp.muted,
                 fontSize = 11.5.sp,
             )
         }
         Text(
             text = "Send a test crash and reopen the app to verify your Firebase Crashlytics dashboard.",
-            color = Wa.DarkMuted,
+            color = wp.muted,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
         )
@@ -2664,7 +2742,7 @@ private fun AdminUpdatesTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(40.dp)
-                    .glassSurface(RoundedCornerShape(10.dp), accentBorder = GlassAccent)
+                    .glassSurface(RoundedCornerShape(10.dp), accentBorder = wp.accent)
                     .hyperClickable(
                         onClick = {
                             val ok = CrashReporter.sendTestNonFatal()
@@ -2679,7 +2757,7 @@ private fun AdminUpdatesTab(
             ) {
                 Text(
                     text = "Send Non-Fatal",
-                    color = IosGlass.BlueIce,
+                    color = wp.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2689,14 +2767,14 @@ private fun AdminUpdatesTab(
                     .weight(1f)
                     .height(40.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Wa.Red.copy(alpha = 0.14f))
-                    .border(1.dp, Wa.Red.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .background(wp.danger.copy(alpha = 0.14f))
+                    .border(1.dp, wp.danger.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                     .hyperClickable(onClick = { showCrashConfirm = true }),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "Force Test Crash",
-                    color = Wa.Red,
+                    color = wp.danger,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -2708,9 +2786,9 @@ private fun AdminUpdatesTab(
         AlertDialog(
             onDismissRequest = { showCrashConfirm = false },
             shape = RoundedCornerShape(28.dp),
-            containerColor = IosGlass.DarkSheet,
-            titleContentColor = Color.White,
-            textContentColor = Wa.DarkText,
+            containerColor = if (dark) IosGlass.DarkSheet else IosGlass.LightSheet,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
             title = { Text("Force Test Crash?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -2725,12 +2803,12 @@ private fun AdminUpdatesTab(
                         CrashReporter.triggerTestCrash()
                     },
                 ) {
-                    Text("Crash Now", color = Wa.Red, fontWeight = FontWeight.Bold)
+                    Text("Crash Now", color = wp.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCrashConfirm = false }) {
-                    Text("Cancel", color = Wa.DarkMuted)
+                    Text("Cancel", color = wp.muted)
                 }
             },
         )
@@ -2744,6 +2822,7 @@ private fun AdminStatCard(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
+    val wp = LocalWpColors.current
     val numericValue = value.trim().toIntOrNull()
     Column(
         modifier = modifier
@@ -2769,7 +2848,7 @@ private fun AdminStatCard(
         }
         Text(
             text = label,
-            color = Wa.DarkMuted,
+            color = wp.muted,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -2781,6 +2860,7 @@ private fun AdminPanelCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2790,7 +2870,7 @@ private fun AdminPanelCard(
     ) {
         Text(
             text = title,
-            color = Color.White,
+            color = wp.ink,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
         )
@@ -2805,17 +2885,18 @@ private fun StatusPillRow(
     active: Boolean,
     warn: Boolean = false,
 ) {
+    val wp = LocalWpColors.current
     val pillColor = when {
-        active && warn -> Color(0xFFFFB74D)
-        active -> Wa.Green
-        else -> Wa.DarkMuted
+        active && warn -> wp.amber
+        active -> (if (wp.isDark) Wa.Green else Wa.GreenDark)
+        else -> wp.muted
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, color = Wa.DarkMuted, fontSize = 12.sp)
+        Text(text = label, color = wp.muted, fontSize = 12.sp)
         Text(
             text = value,
             color = pillColor,
@@ -2829,7 +2910,7 @@ private fun StatusPillRow(
 private fun AdminFieldLabel(text: String) {
     Text(
         text = text,
-        color = Wa.DarkMuted,
+        color = LocalWpColors.current.muted,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
     )
@@ -2842,13 +2923,14 @@ private fun AdminToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val wp = LocalWpColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(text = subtitle, color = Wa.DarkMuted, fontSize = 11.sp, lineHeight = 15.sp)
+            Text(text = title, color = wp.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = subtitle, color = wp.muted, fontSize = 11.sp, lineHeight = 15.sp)
         }
         Spacer(Modifier.width(8.dp))
         Switch(
@@ -2856,11 +2938,11 @@ private fun AdminToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = GlassAccent,
-                checkedBorderColor = GlassAccent,
-                uncheckedThumbColor = Color(0xFFD0D8E4),
-                uncheckedTrackColor = Color(0x24FFFFFF),
-                uncheckedBorderColor = Color(0x36FFFFFF),
+                checkedTrackColor = wp.accent,
+                checkedBorderColor = wp.accent,
+                uncheckedThumbColor = wp.muted,
+                uncheckedTrackColor = wp.line.copy(alpha = 0.72f),
+                uncheckedBorderColor = wp.muted.copy(alpha = 0.45f),
             ),
         )
     }
@@ -2880,6 +2962,8 @@ private fun MiniBadge(text: String, color: Color) {
             color = color,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -2904,6 +2988,9 @@ private fun MiniActionButton(
             color = tint,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -3087,11 +3174,12 @@ fun AccountBlockedScreen(
     blockInfo: BlockedUserInfo,
     onSignOut: () -> Unit,
 ) {
-    SystemBars(light = false, color = Wa.DarkBg)
+    val wp = LocalWpColors.current
+    SystemBars(light = !wp.isDark, color = wp.bg)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg)
+            .background(wp.bg)
             .statusBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center,
@@ -3100,25 +3188,26 @@ fun AccountBlockedScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(Wa.DarkCard)
-                .border(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .background(wp.card)
+                .border(1.dp, wp.danger.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
                 .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Account Restricted", color = Color(0xFFFF6B6B), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Account Restricted", color = wp.danger, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = blockInfo.reason.ifBlank { "Your account has been restricted by an administrator." },
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 textAlign = TextAlign.Center,
             )
-            Text(text = blockInfo.email, color = Wa.DarkMuted, fontSize = 12.sp)
+            Text(text = blockInfo.email, color = wp.muted, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))
             GradientButton(
                 text = "Sign Out",
                 enabled = true,
+                dark = wp.isDark,
                 onClick = onSignOut,
                 modifier = Modifier.fillMaxWidth(),
                 height = 44.dp,
@@ -3132,11 +3221,12 @@ fun MaintenanceGateScreen(
     message: String,
     onRetry: () -> Unit,
 ) {
-    SystemBars(light = false, color = Wa.DarkBg)
+    val wp = LocalWpColors.current
+    SystemBars(light = !wp.isDark, color = wp.bg)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg)
+            .background(wp.bg)
             .statusBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center,
@@ -3145,16 +3235,16 @@ fun MaintenanceGateScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(Wa.DarkCard)
-                .border(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                .background(wp.card)
+                .border(1.dp, wp.amber.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
                 .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Maintenance Mode", color = Color(0xFFFFB74D), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Maintenance Mode", color = wp.amber, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = message.ifBlank { "Watch Party is currently under maintenance. Please try again shortly." },
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 textAlign = TextAlign.Center,
@@ -3163,6 +3253,7 @@ fun MaintenanceGateScreen(
             GradientButton(
                 text = "Check Again",
                 enabled = true,
+                dark = wp.isDark,
                 onClick = onRetry,
                 modifier = Modifier.fillMaxWidth(),
                 height = 44.dp,
@@ -3180,12 +3271,13 @@ fun ForceUpdateGateScreen(
     onOpenBrowser: (AppReleaseInfo) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    SystemBars(light = false, color = Wa.DarkBg)
+    val wp = LocalWpColors.current
+    SystemBars(light = !wp.isDark, color = wp.bg)
     val release = updateState.latestRelease
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Wa.DarkBg)
+            .background(wp.bg)
             .statusBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center,
@@ -3194,16 +3286,16 @@ fun ForceUpdateGateScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(Wa.DarkCard)
-                .border(1.dp, Wa.Green.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                .background(wp.card)
+                .border(1.dp, (if (wp.isDark) Wa.Green else Wa.GreenDark).copy(alpha = 0.5f), RoundedCornerShape(22.dp))
                 .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Update Required", color = Wa.Green, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Update Required", color = (if (wp.isDark) Wa.Green else Wa.GreenDark), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = "Your version (v${updateState.currentVersionName}, Build ${updateState.currentVersionCode}) is out of date. Please install Build $minBuild or newer to continue.",
-                color = Wa.DarkText,
+                color = wp.ink,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
                 textAlign = TextAlign.Center,
@@ -3212,8 +3304,8 @@ fun ForceUpdateGateScreen(
                 if (updateState.downloadProgress >= 0f) {
                     LinearProgressIndicator(
                         progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
-                        color = Wa.Green,
-                        trackColor = Wa.DarkLine,
+                        color = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                        trackColor = wp.line,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -3221,8 +3313,8 @@ fun ForceUpdateGateScreen(
                     )
                 } else {
                     LinearProgressIndicator(
-                        color = Wa.Green,
-                        trackColor = Wa.DarkLine,
+                        color = (if (wp.isDark) Wa.Green else Wa.GreenDark),
+                        trackColor = wp.line,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -3231,13 +3323,14 @@ fun ForceUpdateGateScreen(
                 }
             }
             updateState.error?.let { err ->
-                Text(text = err, color = Color(0xFFFFB4B4), fontSize = 12.sp, textAlign = TextAlign.Center)
+                Text(text = err, color = wp.danger, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
             when {
                 !updateState.downloadedApkPath.isNullOrBlank() -> {
                     GradientButton(
                         text = "Install Update",
                         enabled = true,
+                        dark = wp.isDark,
                         onClick = onInstallReady,
                         modifier = Modifier.fillMaxWidth(),
                         height = 44.dp,
@@ -3247,18 +3340,20 @@ fun ForceUpdateGateScreen(
                     GradientButton(
                         text = if (updateState.downloading) "Downloading…" else "Download v${release.versionName}",
                         enabled = !updateState.downloading,
+                        dark = wp.isDark,
                         onClick = { onDownload(release) },
                         modifier = Modifier.fillMaxWidth(),
                         height = 44.dp,
                     )
                     TextButton(onClick = { onOpenBrowser(release) }) {
-                        Text("Open Download Page", color = Wa.Green, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Open Download Page", color = (if (wp.isDark) Wa.Green else Wa.GreenDark), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 else -> {
                     GradientButton(
                         text = "Check Latest Release",
                         enabled = true,
+                        dark = wp.isDark,
                         onClick = onRefresh,
                         modifier = Modifier.fillMaxWidth(),
                         height = 44.dp,

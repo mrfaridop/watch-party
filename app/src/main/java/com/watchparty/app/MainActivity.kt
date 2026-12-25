@@ -1,6 +1,7 @@
 package com.watchparty.app
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -45,6 +46,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -91,6 +93,7 @@ class MainActivity : FragmentActivity() {
     private val pendingOpenRoomCodeFlow = MutableStateFlow<String?>(null)
     private val appLockErrorFlow = MutableStateFlow<String?>(null)
     private var coldLockChecked = false
+    private var inviteLockBypassActive = false
 
     @Volatile
     private var activeRoomController: RoomPlaybackController? = null
@@ -158,10 +161,13 @@ class MainActivity : FragmentActivity() {
         val notifId = intent.getIntExtra(RoomInviteNotifier.EXTRA_NOTIF_ID, 0)
         if (notifId > 0) RoomInviteNotifier.cancelNotificationById(this, notifId)
         if (roomCode.length == 12) {
+            inviteLockBypassActive = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 try {
                     setShowWhenLocked(true)
                     setTurnScreenOn(true)
+                    (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)
+                        ?.requestDismissKeyguard(this, null)
                 } catch (_: Throwable) {
                 }
             }
@@ -187,25 +193,47 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         isForegroundFlow.value = true
+        val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (inviteLockBypassActive && kg?.isKeyguardLocked == false && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            inviteLockBypassActive = false
+            try {
+                setShowWhenLocked(false)
+                setTurnScreenOn(false)
+            } catch (_: Throwable) {
+            }
+        }
         com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(this)
         com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(this)
         com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)
         com.watchparty.app.core.keepalive.PresenceService.start(this)
-        AppLockManager.onAppResumed(
-            context = this,
-            enabled = AppSettingsStore.appLockEnabledFlow.value,
-            timeoutSec = AppSettingsStore.appLockTimeoutSecFlow.value,
-        )
+        if (!AppLockManager.isAuthenticating) {
+            AppLockManager.onAppResumed(
+                context = this,
+                enabled = AppSettingsStore.appLockEnabledFlow.value,
+                timeoutSec = AppSettingsStore.appLockTimeoutSecFlow.value,
+            )
+        }
     }
 
     override fun onPause() {
         isForegroundFlow.value = false
-        AppLockManager.onAppBackgrounded()
         super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
+        val inPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
+        if (!isChangingConfigurations && !inPip && !AppLockManager.isAuthenticating) {
+            AppLockManager.onAppBackgrounded()
+        }
+        if (inviteLockBypassActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            inviteLockBypassActive = false
+            try {
+                setShowWhenLocked(false)
+                setTurnScreenOn(false)
+            } catch (_: Throwable) {
+            }
+        }
         com.watchparty.app.core.keepalive.KeepAliveJobService.schedule(this)
         com.watchparty.app.core.keepalive.KeepAliveAlarm.schedule(this)
         com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)
@@ -456,8 +484,8 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(appLockLocked) {
-                if (appLockLocked) triggerAppUnlock()
+            LaunchedEffect(appLockLocked, inPipMode) {
+                if (appLockLocked && !inPipMode) triggerAppUnlock()
             }
 
             val remoteSettings = adminControlState.remoteSettings
@@ -608,11 +636,27 @@ class MainActivity : FragmentActivity() {
 
             WatchPartyTheme(darkTheme = resolvedDark) {
                 when {
-                    appLockLocked -> {
+                    appLockLocked && !inPipMode -> {
                         AppLockOverlayScreen(
                             errorMessage = appLockError,
                             onUnlockClick = { triggerAppUnlock() },
                         )
+                    }
+
+                    appLockLocked && inPipMode -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Watch Party",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
 
                     isBlockedUser -> {
@@ -642,19 +686,6 @@ class MainActivity : FragmentActivity() {
                                 vm.refreshAppPolicy(forceServer = true)
                             },
                         )
-                    }
-
-                    inPipMode && screen !is Screen.Room && controller != null && currentVideoId.isNotBlank() -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black),
-                        ) {
-                            PlayerSurfaceHost(
-                                player = controller.player,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
                     }
 
                     else -> {
@@ -726,6 +757,29 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
+                            if (inPipMode && screen !is Screen.Room) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (controller != null && currentVideoId.isNotBlank()) {
+                                        PlayerSurfaceHost(
+                                            player = controller.player,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Watch Party",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+
                             if (!inPipMode && screen !is Screen.Admin) {
                                 IncomingInviteBanner(
                                     invite = incomingInvite,
@@ -740,14 +794,18 @@ class MainActivity : FragmentActivity() {
                                 liveTalk.active &&
                                 incomingInvite == null &&
                                 (screen !is Screen.Admin || liveTalk.role == AdminLiveTalkRole.TARGET)
+                            val liveTalkAlign = if (screen is Screen.Admin) Alignment.BottomCenter else Alignment.TopCenter
                             AnimatedVisibility(
                                 visible = showLiveTalkBanner,
-                                enter = slideInVertically { -it - 40 } + fadeIn(),
-                                exit = slideOutVertically { -it - 40 } + fadeOut(),
+                                enter = slideInVertically { if (screen is Screen.Admin) it + 40 else -it - 40 } + fadeIn(),
+                                exit = slideOutVertically { if (screen is Screen.Admin) it + 40 else -it - 40 } + fadeOut(),
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
+                                    .align(liveTalkAlign)
                                     .fillMaxWidth()
-                                    .statusBarsPadding()
+                                    .then(
+                                        if (screen is Screen.Admin) Modifier.navigationBarsPadding()
+                                        else Modifier.statusBarsPadding(),
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                             ) {
                                 val accent = if (liveTalk.remoteJoined || liveTalk.connected) {

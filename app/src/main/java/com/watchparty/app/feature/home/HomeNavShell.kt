@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,9 +15,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +29,9 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,10 +91,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.watchparty.app.SystemBars
+import kotlinx.coroutines.launch
 import com.watchparty.app.KeepAliveStatus
 import com.watchparty.app.GoogleAccountState
 import com.watchparty.app.GradientButton
@@ -257,17 +268,20 @@ fun WpBottomNavBar(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(end = 3.dp)
-                                        .size(width = if (totalUnread > 9) 19.dp else 15.dp, height = 15.dp)
+                                        .padding(end = 2.dp)
+                                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                                         .clip(CircleShape)
-                                        .background(wp.accent),
+                                        .background(wp.accent)
+                                        .padding(horizontal = if (totalUnread > 9) 4.dp else 2.dp, vertical = 1.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = if (totalUnread > 99) "99" else totalUnread.toString(),
+                                        text = if (totalUnread > 99) "99+" else totalUnread.toString(),
                                         color = Color.White,
                                         fontSize = 8.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         style = TabularNumStyle,
                                     )
                                 }
@@ -395,9 +409,9 @@ fun HomeChatsTab(
                 WaTextField(
                     value = searchQuery,
                     onValueChange = onSearchQueryChange,
-                    placeholder = "Search friends, rooms or messages…",
+                    placeholder = stringResource(R.string.room_search_hint),
                     dark = wp.isDark,
-                    height = 42.dp,
+                    height = 44.dp,
                     cornerRadius = 16.dp,
                     leading = {
                         Icon(Icons.Filled.Search, contentDescription = null, tint = wp.muted, modifier = Modifier.size(17.dp))
@@ -405,14 +419,14 @@ fun HomeChatsTab(
                     trailing = {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .sizeIn(minWidth = 42.dp, minHeight = 42.dp)
                                 .clip(CircleShape)
                                 .clickable(onClick = onCloseSearch),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Clear search",
+                                contentDescription = stringResource(R.string.action_clear),
                                 tint = wp.muted,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -577,9 +591,10 @@ fun HomeChatsTab(
                                             Spacer(Modifier.width(6.dp))
                                             Box(
                                                 modifier = Modifier
-                                                    .size(width = if (unread > 9) 22.dp else 19.dp, height = 19.dp)
+                                                    .defaultMinSize(minWidth = 19.dp, minHeight = 19.dp)
                                                     .clip(CircleShape)
-                                                    .background(wp.accent),
+                                                    .background(wp.accent)
+                                                    .padding(horizontal = if (unread > 9) 5.dp else 3.dp, vertical = 1.dp),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Text(
@@ -587,6 +602,8 @@ fun HomeChatsTab(
                                                     color = Color.White,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     style = TabularNumStyle,
                                                 )
                                             }
@@ -729,9 +746,10 @@ fun HomeChatsTab(
                                             Spacer(Modifier.width(6.dp))
                                             Box(
                                                 modifier = Modifier
-                                                    .size(width = if (unread > 9) 22.dp else 19.dp, height = 19.dp)
+                                                    .defaultMinSize(minWidth = 19.dp, minHeight = 19.dp)
                                                     .clip(CircleShape)
-                                                    .background(wp.accent),
+                                                    .background(wp.accent)
+                                                    .padding(horizontal = if (unread > 9) 5.dp else 3.dp, vertical = 1.dp),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Text(
@@ -739,6 +757,8 @@ fun HomeChatsTab(
                                                     color = Color.White,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     style = TabularNumStyle,
                                                 )
                                             }
@@ -816,21 +836,25 @@ fun HomeChatsTab(
                 }
             }
             item(key = "bottom-clearance") {
-                Spacer(Modifier.height(108.dp))
+                Spacer(Modifier.height(142.dp))
                 Spacer(Modifier.navigationBarsPadding())
             }
         }
         }
 
-        // Frosted circular "+" FAB right above floating capsule dock (hidden while typing in Search)
-        if (!imeVisible) {
+        // Frosted circular "+" FAB right above floating capsule dock (smoothly hidden during Search IME)
+        AnimatedVisibility(
+            visible = !imeVisible,
+            enter = scaleIn(initialScale = 0.8f) + fadeIn(),
+            exit = scaleOut(targetScale = 0.8f) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 84.dp),
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 84.dp)
                     .size(50.dp)
-                    .shadow(14.dp, CircleShape, ambientColor = Wa.Accent.copy(alpha = 0.36f), spotColor = Wa.Accent.copy(alpha = 0.44f))
                     .hyperClickable(pressedScale = 0.92f) {
                         if (friends.isEmpty() && starredCount == 0) {
                             showAddDialog = true
@@ -838,6 +862,7 @@ fun HomeChatsTab(
                             showFabMenu = true
                         }
                     }
+                    .shadow(14.dp, CircleShape, clip = false, ambientColor = Wa.Accent.copy(alpha = 0.36f), spotColor = Wa.Accent.copy(alpha = 0.44f))
                     .clip(CircleShape)
                     .background(Brush.linearGradient(listOf(Wa.Accent, Wa.AccentDeep)))
                     .border(1.dp, Color(0x52FFFFFF), CircleShape),
@@ -849,9 +874,16 @@ fun HomeChatsTab(
     }
 
     if (showFabMenu) {
+        val sheetScope = rememberCoroutineScope()
         val fabSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        fun dismissFabSheet(after: () -> Unit = {}) {
+            sheetScope.launch { fabSheetState.hide() }.invokeOnCompletion {
+                showFabMenu = false
+                after()
+            }
+        }
         ModalBottomSheet(
-            onDismissRequest = { showFabMenu = false },
+            onDismissRequest = { dismissFabSheet() },
             sheetState = fabSheetState,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
@@ -860,6 +892,7 @@ fun HomeChatsTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -868,11 +901,10 @@ fun HomeChatsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .iosGlassSurface(RoundedCornerShape(18.dp), dark = wp.isDark, accentBorder = wp.accent.copy(alpha = 0.35f))
                         .hyperClickable(pressedScale = 0.985f) {
-                            showFabMenu = false
-                            showAddDialog = true
+                            dismissFabSheet { showAddDialog = true }
                         }
+                        .iosGlassSurface(RoundedCornerShape(18.dp), dark = wp.isDark, accentBorder = wp.accent.copy(alpha = 0.35f))
                         .padding(horizontal = 14.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -888,11 +920,10 @@ fun HomeChatsTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .iosGlassSurface(RoundedCornerShape(18.dp), dark = wp.isDark)
                             .hyperClickable(pressedScale = 0.985f) {
-                                showFabMenu = false
-                                showCreateGroupDialog = true
+                                dismissFabSheet { showCreateGroupDialog = true }
                             }
+                            .iosGlassSurface(RoundedCornerShape(18.dp), dark = wp.isDark)
                             .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -909,11 +940,10 @@ fun HomeChatsTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .iosGlassSurface(RoundedCornerShape(18.dp), dark = wp.isDark)
                             .hyperClickable(pressedScale = 0.985f) {
-                                showFabMenu = false
-                                onOpenStarred()
+                                dismissFabSheet { onOpenStarred() }
                             }
+                            .iosGlassSurface(RoundedCornerShape(18.dp), dark = wp.isDark)
                             .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1336,6 +1366,28 @@ fun HomeCallsTab(
     val wp = LocalWpColors.current
     val avatarShape = RoundedCornerShape(14.dp)
     val accentInk = if (wp.isDark) Wa.Sky else wp.accent
+    var showClearConfirm by remember { mutableStateOf(false) }
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
+            title = { Text("Clear call history?") },
+            text = { Text("All recent call logs will be removed from this device.", color = wp.muted, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearLogs()
+                }) { Text(stringResource(R.string.action_clear), color = Wa.Red, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text(stringResource(R.string.action_cancel), color = wp.muted) }
+            },
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -1352,16 +1404,21 @@ fun HomeCallsTab(
                 SectionLabel("Recent", dark = wp.isDark, muted = true)
                 Spacer(Modifier.weight(1f))
                 if (callLogs.isNotEmpty()) {
-                    Text(
-                        text = "Clear",
-                        color = Wa.Red,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onClearLogs)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                            .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showClearConfirm = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_clear),
+                            color = Wa.Red,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }
@@ -1537,6 +1594,7 @@ fun HomeCallsTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeSettingsTab(
     account: GoogleAccountState,
@@ -1659,7 +1717,7 @@ fun HomeSettingsTab(
             Spacer(Modifier.height(10.dp))
             val themeModes = remember { listOf(ThemeMode.SYSTEM, ThemeMode.DARK, ThemeMode.LIGHT) }
             IosSegmentedBar(
-                labels = themeModes.map { ThemeMode.label(it) },
+                labels = themeModes.map { ThemeMode.localizedLabel(it) },
                 selectedIndex = themeModes.indexOf(themeMode).coerceAtLeast(0),
                 onSelect = { onSelectThemeMode(themeModes[it]) },
                 dark = wp.isDark,
@@ -1671,7 +1729,7 @@ fun HomeSettingsTab(
             val langTags = remember { listOf(LocaleHelper.SYSTEM, LocaleHelper.ENGLISH, LocaleHelper.HINDI) }
             val currentLang = LocaleHelper.normalize(appLanguage)
             IosSegmentedBar(
-                labels = langTags.map { LocaleHelper.label(it) },
+                labels = langTags.map { LocaleHelper.localizedLabel(it) },
                 selectedIndex = langTags.indexOf(currentLang).coerceAtLeast(0),
                 onSelect = { onSelectLanguage(langTags[it]) },
                 dark = wp.isDark,
@@ -1702,25 +1760,28 @@ fun HomeSettingsTab(
                 onCheckedChange = onToggleAppLock,
             )
             if (appLockEnabled && appLockSupported) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf(0 to "Immediately", 60 to "After 1 min", 300 to "After 5 min").forEach { (sec, label) ->
                         val active = appLockTimeoutSec == sec
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 38.dp)
                                 .iosGlassSurface(
                                     shape = RoundedCornerShape(10.dp),
                                     dark = wp.isDark,
                                     accentBorder = if (active) wp.accent else null,
                                 )
                                 .clickable { onSelectLockTimeout(sec) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(label, color = if (active) wp.accent else wp.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(label, color = if (active) wp.accent else wp.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1936,11 +1997,29 @@ private fun SettingLinkRow(title: String, badge: String, good: Boolean, onClick:
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = wp.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Text(badge, color = if (good) wp.accent else Wa.Amber, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = title,
+            color = wp.ink,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = badge,
+            color = if (good) wp.accent else wp.amber,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 148.dp),
+        )
+        Spacer(Modifier.width(2.dp))
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = wp.muted, modifier = Modifier.size(18.dp))
     }
 }
@@ -1952,9 +2031,12 @@ fun GlobalStarredSheet(
     onDismiss: () -> Unit,
 ) {
     val wp = LocalWpColors.current
+    val sheetScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            sheetScope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+        },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = if (wp.isDark) IosGlass.DarkSheet else IosGlass.LightSheet,
@@ -1963,6 +2045,7 @@ fun GlobalStarredSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 24.dp),
         ) {
@@ -2024,6 +2107,7 @@ fun AppLockOverlayScreen(
     onUnlockClick: () -> Unit,
 ) {
     val wp = LocalWpColors.current
+    SystemBars(light = !wp.isDark, color = wp.bg)
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
@@ -2052,6 +2136,7 @@ fun AppLockOverlayScreen(
                 text = "Unlock with fingerprint, face, or screen lock to access your rooms and messages.",
                 color = wp.muted,
                 fontSize = 13.sp,
+                textAlign = TextAlign.Center,
             )
             if (!errorMessage.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))

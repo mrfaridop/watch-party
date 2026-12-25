@@ -359,7 +359,7 @@ class ExoYoutubePlayer(context: Context) {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setKeepContentOnPlayerReset(true)
             subtitleView?.apply {
                 setStyle(
@@ -535,6 +535,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var activeAudioCodec: String = ""
     @Volatile private var selectedAudioOptionUrl: String? = null
     @Volatile private var zoomFillEnabled: Boolean = true
+    @Volatile private var forceCompactOrPipFit: Boolean = false
     @Volatile private var captionsEnabled: Boolean = false
     @Volatile private var hasCaptionsTrack: Boolean = false
     @Volatile private var playbackSpeed: Float = 1.0f
@@ -546,11 +547,17 @@ class ExoYoutubePlayer(context: Context) {
     private fun applyResizeMode() {
         val pv = playerView ?: return
         val isPortraitVideo = lastVideoHeight > lastVideoWidth && lastVideoWidth > 0
-        pv.resizeMode = if (zoomFillEnabled && !isPortraitVideo) {
+        pv.resizeMode = if (zoomFillEnabled && !isPortraitVideo && !forceCompactOrPipFit) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         } else {
             AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
+    }
+
+    fun setCompactOrPipFit(forceFit: Boolean) {
+        if (forceCompactOrPipFit == forceFit) return
+        forceCompactOrPipFit = forceFit
+        playerView?.post { applyResizeMode() }
     }
 
     fun toggleZoomFill(): Boolean {
