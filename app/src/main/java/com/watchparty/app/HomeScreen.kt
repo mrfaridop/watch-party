@@ -481,9 +481,6 @@ fun HomeScreen(
                                 pagerScope.launch { pagerState.animateScrollToPage(0) }
                             } else if (yt == null && sp == null && gd == null) {
                                 Toast.makeText(context, "Paste a valid YouTube, Spotify, or Drive link", Toast.LENGTH_SHORT).show()
-                            } else if (gd != null && !driveState.connected) {
-                                Toast.makeText(context, "Connect Google Drive to stream Drive files", Toast.LENGTH_SHORT).show()
-                                showDriveSheet = true
                             } else {
                                 vm.joinGoogleSelfRoom(name)
                                 if (yt != null) {

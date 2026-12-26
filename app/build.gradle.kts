@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 143
-        versionName = "1.1.27"
+        versionCode = 144
+        versionName = "1.1.28"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.27 (Build 143): Upgraded ExoPlayer and DjAudioProcessor to 32-bit Float and 24-bit PCM audio output, fixed Google Drive FLAC/MP3 quality badge and live bitrate/sample-rate readout, and added Google Drive standby prebuffering for zero-lag skips, crossfades, and Manual Mix Deck transitions.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.28 (Build 144): Automatically enables read-only link sharing on played or queued Google Drive files so friends can stream without signing in, and fixes YouTube initial load and 3.2s sync timing so tracks no longer restart after 2-3 seconds.")
     }
 
     val unifiedKeystoreB64 = (

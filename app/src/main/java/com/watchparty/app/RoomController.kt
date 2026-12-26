@@ -119,6 +119,7 @@ class RoomPlaybackController(
     internal var crossfadeTriggeredForVideoId = ""
     var autoVoiceAttempted = false
     var endedAtEndWaitingLeader = false
+    var awaitingInitialBuffer = false
 
     fun nowMs(): Long = SystemClock.elapsedRealtime()
 
@@ -385,6 +386,7 @@ class RoomPlaybackController(
         playerStatus = ""
         showReplay = false
         endedAtEndWaitingLeader = false
+        awaitingInitialBuffer = true
         crossfadeTriggeredForVideoId = ""
         progress.userSeeking = false
         if (tempBoost2x) {
@@ -618,6 +620,7 @@ class RoomPlaybackController(
             .coerceAtLeast(0.0)
         val durSec = ((activeExo?.duration?.takeIf { it > 0L } ?: 0L) / 1000.0).coerceAtLeast(0.0)
         resetForLoad()
+        awaitingInitialBuffer = false
         buffering = false
         progress.position = posSec
         progress.duration = durSec
@@ -1031,7 +1034,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         vm.peerJoined.collectLatest {
             val vid = vm.currentVideoId.value
             val isLeaderOrSolo = controller.leaderId.isBlank() || controller.leaderId == vm.clientId
-            val playerHasState = player.isReady() || controller.progress.duration > 0.0
+            val playerHasState = player.isReady() && !player.isBuffering() && controller.progress.duration > 0.0
             if (vid.isNotBlank() && isLeaderOrSolo && playerHasState) {
                 val n = controller.nowMs()
                 if (n - lastStatePushAt < 5_000L) return@collectLatest
@@ -1048,26 +1051,54 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     LaunchedEffect(player, currentVideoId, connection, controller.leaderId) {
         var firstSync = true
+        var waitingInitialReady = false
         while (true) {
-            // Quick initial sync (~3.2s) after song load/drop so any cold-buffer drift locks rapidly,
+            // Quick initial sync (~3.2s) once Leader finishes resolving & buffering,
             // then every 4.5s over Agora DataStream (0 Firestore writes) or 7s over Firestore.
             val intervalMs = when {
+                waitingInitialReady -> 800L
                 firstSync -> 3_200L
                 controller.voiceManager.canSendDataStream() -> 4_500L
                 else -> 7_000L
             }
             delay(intervalMs)
-            firstSync = false
-            if (currentVideoId.isBlank() || connection != "Connected") continue
-            if (controller.leaderId != vm.clientId) continue
+            if (currentVideoId.isBlank() || connection != "Connected") {
+                firstSync = false
+                waitingInitialReady = false
+                continue
+            }
+            if (controller.leaderId != vm.clientId) {
+                firstSync = false
+                waitingInitialReady = false
+                continue
+            }
             val n = controller.nowMs()
             val dur = controller.progress.duration
-            val loadGrace = n - controller.loadAt <= 8_000L
-            if (n <= controller.suppressUntil && !loadGrace) continue
-            if (!loadGrace && dur <= 0.0) continue
-            if (!loadGrace && controller.paused != !controller.intendedPlaying) continue
-            val effectivePlaying = if (dur <= 0.0) controller.intendedPlaying else !controller.paused
-            if (!effectivePlaying) continue
+            val readyAndPlaying = player.isReady() && !player.isBuffering() && dur > 0.0
+            if (!controller.intendedPlaying) {
+                firstSync = false
+                waitingInitialReady = false
+                continue
+            }
+            if (!readyAndPlaying) {
+                // Never broadcast a stale 0.0s sync while Leader is still resolving/buffering,
+                // which would otherwise rewind a faster-loading Follower back to 0:00 after ~2-3s.
+                if (firstSync) waitingInitialReady = true
+                continue
+            }
+            if (controller.paused || controller.paused != !controller.intendedPlaying) {
+                firstSync = false
+                waitingInitialReady = false
+                continue
+            }
+            val loadGrace = n - controller.loadAt <= 12_000L
+            if (n <= controller.suppressUntil && !loadGrace) {
+                firstSync = false
+                waitingInitialReady = false
+                continue
+            }
+            firstSync = false
+            waitingInitialReady = false
             vm.sendSync(currentVideoId, controller.progress.position, true)
         }
     }
@@ -1150,11 +1181,22 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 val isFollower = controller.leaderId.isNotBlank() && controller.leaderId != vm.clientId
                 if (n <= controller.suppressUntil || isBuf) {
                     controller.lastT = t
-                    // Keep Follower anchored to Leader's live clock during buffering instead of resetting refT to stalled pos.
-                    if (isBuf && controller.refPlaying && !isFollower) {
+                    // Keep ref clock anchored while buffering on Leader or during initial load on any peer.
+                    if (isBuf && controller.refPlaying && (!isFollower || controller.awaitingInitialBuffer)) {
                         controller.refT = t
                         controller.refAt = n
                     }
+                    return@readState
+                }
+                if (controller.awaitingInitialBuffer) {
+                    controller.awaitingInitialBuffer = false
+                    controller.lastT = t
+                    controller.refT = t
+                    controller.refAt = n
+                    if (controller.intendedPlaying && !p) {
+                        controller.pendingSince = 0L
+                    }
+                    controller.suppressUntil = maxOf(controller.suppressUntil, n + 700L)
                     return@readState
                 }
                 // Pre-download & buffer the next queued song on a silent standby deck ~20s before

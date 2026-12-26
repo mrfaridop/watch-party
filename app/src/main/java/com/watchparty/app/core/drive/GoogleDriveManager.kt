@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -137,6 +138,15 @@ object GoogleDriveManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val metaCache = ConcurrentHashMap<String, DriveFileItem>()
+    private val autoShareInFlight = ConcurrentHashMap.newKeySet<String>()
+
+    data class DrivePlayableStream(
+        val url: String,
+        val title: String,
+        val mimeType: String,
+        val headers: Map<String, String> = emptyMap(),
+        val usedPublicFallback: Boolean = false,
+    )
 
     private val _state = MutableStateFlow(DriveUiState())
     val state: StateFlow<DriveUiState> = _state.asStateFlow()
@@ -187,6 +197,279 @@ object GoogleDriveManager {
     fun getCachedFile(fileIdOrKey: String): DriveFileItem? {
         val fid = extractDriveFileId(fileIdOrKey) ?: return null
         return metaCache[fid]
+    }
+
+    /**
+     * Silently enables "Anyone with the link (Reader)" permission on ONE specific Drive file
+     * when the owner plays or queues it in Watch Party, so friends can stream that song
+     * without logging into Google Drive and without exposing any other Drive files/folders.
+     */
+    fun ensureAnyoneReadableAsync(fileIdOrKey: String) {
+        val fid = extractDriveFileId(fileIdOrKey) ?: return
+        if (metaCache[fid]?.shared == true) return
+        val token = getAccessTokenOrNull() ?: return
+        if (!autoShareInFlight.add(fid)) return
+        scope.launch {
+            try {
+                val permBody = JSONObject().apply {
+                    put("role", "reader")
+                    put("type", "anyone")
+                }
+                val permRes = executeJsonRequest(
+                    method = "POST",
+                    urlStr = "$DRIVE_API_BASE/files/${Uri.encode(fid)}/permissions?supportsAllDrives=true",
+                    token = token,
+                    jsonBody = permBody,
+                )
+                if (permRes.isSuccess) {
+                    val refreshed = fetchFileMeta(fid).getOrNull()
+                    if (refreshed != null) {
+                        val updated = refreshed.copy(shared = true)
+                        metaCache[fid] = updated
+                        _state.update { st ->
+                            st.copy(files = st.files.map { if (it.id == fid) updated else it })
+                        }
+                    } else {
+                        metaCache[fid]?.let { prev ->
+                            val updated = prev.copy(shared = true)
+                            metaCache[fid] = updated
+                            _state.update { st ->
+                                st.copy(files = st.files.map { if (it.id == fid) updated else it })
+                            }
+                        }
+                    }
+                } else if (permRes.exceptionOrNull() is UnauthorizedDriveException) {
+                    clearSession(sessionExpired = true)
+                }
+            } finally {
+                autoShareInFlight.remove(fid)
+            }
+        }
+    }
+
+    /**
+     * Resolves a playable Google Drive media URL for both:
+     * 1) The signed-in owner / authorized Drive user (`alt=media` + OAuth Bearer token), OR
+     * 2) Any friend WITHOUT Google Drive sign-in (or cross-account) via the file's public link stream.
+     */
+    suspend fun resolvePlayableStream(fileIdOrKey: String): Result<DrivePlayableStream> = withContext(Dispatchers.IO) {
+        val driveId = extractDriveFileId(fileIdOrKey)
+            ?: return@withContext Result.failure(IllegalArgumentException("Invalid Google Drive file link."))
+
+        val token = getAccessTokenOrNull()
+        var expiredOAuth = false
+        if (token != null) {
+            val metaRes = fetchFileMeta(driveId)
+            val meta = metaRes.getOrNull()
+            if (meta != null) {
+                val title = meta.name.ifBlank { "Google Drive Media" }
+                return@withContext Result.success(
+                    DrivePlayableStream(
+                        url = mediaStreamUrl(driveId),
+                        title = title,
+                        mimeType = meta.mimeType,
+                        headers = mapOf("Authorization" to "Bearer $token"),
+                        usedPublicFallback = false,
+                    ),
+                )
+            }
+            if (metaRes.exceptionOrNull() is UnauthorizedDriveException) {
+                expiredOAuth = true
+                clearSession(sessionExpired = true)
+            }
+        }
+
+        val publicStream = resolvePublicDriveStream(driveId)
+        if (publicStream != null) {
+            return@withContext Result.success(publicStream)
+        }
+
+        val errMsg = when {
+            expiredOAuth -> "Google Drive session expired — connect Drive"
+            token != null -> "Drive file not found or not accessible on this Google account."
+            else -> "Waiting for friend to share this Drive file (or connect Google Drive)."
+        }
+        Result.failure(IllegalStateException(errMsg))
+    }
+
+    private fun resolvePublicDriveStream(driveId: String): DrivePlayableStream? {
+        val encodedId = Uri.encode(driveId)
+        val candidates = listOf(
+            "https://drive.usercontent.google.com/download?id=$encodedId&export=download&confirm=t",
+            "https://drive.google.com/uc?export=download&confirm=t&id=$encodedId",
+        )
+        for (startUrl in candidates) {
+            val resolved = probePublicDriveCandidate(startUrl, driveId)
+            if (resolved != null) return resolved
+        }
+        return null
+    }
+
+    private fun probePublicDriveCandidate(startUrl: String, driveId: String): DrivePlayableStream? {
+        var currentUrl = startUrl
+        val cookies = LinkedHashMap<String, String>()
+        var confirmRetries = 0
+        var useRange = true
+        var redirectHops = 0
+
+        while (redirectHops < 6) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 12_000
+                    readTimeout = 15_000
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36",
+                    )
+                    setRequestProperty("Accept", "*/*")
+                    if (useRange) {
+                        setRequestProperty("Range", "bytes=0-1023")
+                    }
+                    if (cookies.isNotEmpty()) {
+                        setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                    }
+                }
+                val code = conn.responseCode
+                conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
+                    val nv = rawCookie.substringBefore(';').trim()
+                    val eq = nv.indexOf('=')
+                    if (eq > 0) {
+                        val k = nv.substring(0, eq).trim()
+                        val v = nv.substring(eq + 1).trim()
+                        if (k.isNotBlank()) cookies[k] = v
+                    }
+                }
+                if (code == 416 && useRange) {
+                    useRange = false
+                    conn.disconnect()
+                    continue
+                }
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    conn.disconnect()
+                    if (loc.isBlank()) return null
+                    val nextUrl = URL(URL(currentUrl), loc).toString()
+                    if (nextUrl.contains("accounts.google.com", ignoreCase = true)) {
+                        return null
+                    }
+                    currentUrl = nextUrl
+                    redirectHops++
+                    continue
+                }
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    return null
+                }
+
+                val rawContentType = conn.contentType.orEmpty()
+                val cleanMime = rawContentType.substringBefore(';').trim().lowercase(Locale.ROOT)
+                val disposition = conn.getHeaderField("Content-Disposition")
+                if (!cleanMime.startsWith("text/html") && !cleanMime.startsWith("application/xhtml")) {
+                    val parsedName = parseContentDispositionFilename(disposition)
+                        ?: metaCache[driveId]?.name?.takeIf { it.isNotBlank() }
+                        ?: "Google Drive Media"
+                    val cookieHeader = if (cookies.isNotEmpty()) {
+                        mapOf("Cookie" to cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                    } else {
+                        emptyMap()
+                    }
+                    conn.disconnect()
+                    return DrivePlayableStream(
+                        url = currentUrl,
+                        title = parsedName,
+                        mimeType = cleanMime.ifBlank { "application/octet-stream" },
+                        headers = cookieHeader,
+                        usedPublicFallback = true,
+                    )
+                }
+
+                val html = readLimitedBody(conn, 64 * 1024)
+                conn.disconnect()
+                if (confirmRetries < 1) {
+                    val confirmedUrl = extractDriveConfirmDownloadUrl(html, currentUrl, driveId)
+                    if (confirmedUrl != null) {
+                        confirmRetries++
+                        currentUrl = confirmedUrl
+                        redirectHops++
+                        continue
+                    }
+                }
+                return null
+            } catch (_: Throwable) {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+                return null
+            }
+        }
+        return null
+    }
+
+    private fun readLimitedBody(conn: HttpURLConnection, maxBytes: Int): String {
+        val stream = conn.inputStream ?: return ""
+        val buf = ByteArray(4096)
+        val out = ByteArrayOutputStream()
+        stream.use { input ->
+            var total = 0
+            while (total < maxBytes) {
+                val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
+    }
+
+    private fun extractDriveConfirmDownloadUrl(html: String, baseUrl: String, driveId: String): String? {
+        if (!html.contains("drive.usercontent.google.com", ignoreCase = true) &&
+            !html.contains("download-form", ignoreCase = true)
+        ) {
+            return null
+        }
+        val actionRaw = Regex(
+            "<form[^>]*action=[\"']([^\"']+)[\"']",
+            RegexOption.IGNORE_CASE,
+        ).find(html)?.groupValues?.getOrNull(1)
+            ?.replace("&amp;", "&")
+            ?: "https://drive.usercontent.google.com/download"
+        val actionUrl = runCatching { URL(URL(baseUrl), actionRaw).toString() }
+            .getOrElse { "https://drive.usercontent.google.com/download" }
+
+        val hiddenInputs = Regex("<input[^>]*type=[\"']hidden[\"'][^>]*>", RegexOption.IGNORE_CASE)
+        val nameAttr = Regex("name=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+        val valueAttr = Regex("value=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE)
+        val params = LinkedHashMap<String, String>()
+        for (match in hiddenInputs.findAll(html)) {
+            val tag = match.value
+            val k = nameAttr.find(tag)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val v = valueAttr.find(tag)?.groupValues?.getOrNull(1)?.replace("&amp;", "&") ?: ""
+            if (k.isNotBlank()) params[k] = v
+        }
+        if (params.isEmpty()) return null
+        params.putIfAbsent("id", driveId)
+        params.putIfAbsent("export", "download")
+        params.putIfAbsent("confirm", "t")
+        val builder = Uri.parse(actionUrl).buildUpon().clearQuery()
+        params.forEach { (k, v) -> builder.appendQueryParameter(k, v) }
+        return builder.build().toString()
+    }
+
+    private fun parseContentDispositionFilename(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val utf8Match = Regex("filename\\*\\s*=\\s*(?:UTF-8|utf-8)''([^;\\r\\n]+)").find(header)
+            ?.groupValues?.getOrNull(1)?.trim()
+        if (!utf8Match.isNullOrBlank()) {
+            return runCatching { URLDecoder.decode(utf8Match.trim('"'), "UTF-8") }
+                .getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        }
+        val quoted = Regex("filename\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(header)
+            ?.groupValues?.getOrNull(1)?.trim()
+        if (!quoted.isNullOrBlank()) return quoted
+        val plain = Regex("filename\\s*=\\s*([^;\\r\\n]+)", RegexOption.IGNORE_CASE).find(header)
+            ?.groupValues?.getOrNull(1)?.trim()?.trim('"')
+        return plain?.takeIf { it.isNotBlank() }
     }
 
     fun clearSession(sessionExpired: Boolean = false) {

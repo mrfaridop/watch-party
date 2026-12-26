@@ -836,19 +836,8 @@ class ExoYoutubePlayer(context: Context) {
                 if (src.isNotBlank()) failedSources.add(src)
                 if (GoogleDriveManager.isDriveVideoKey(vid)) {
                     val httpCause = error.cause as? HttpDataSource.InvalidResponseCodeException
-                    val tokenMissing = GoogleDriveManager.getAccessTokenOrNull() == null
-                    if (httpCause?.responseCode == 401 || tokenMissing) {
-                        GoogleDriveManager.clearSession(sessionExpired = httpCause?.responseCode == 401)
-                        mediaReady = false
-                        cancelCrossfade(snapToFull = true)
-                        onStatus?.invoke(
-                            if (httpCause?.responseCode == 401) {
-                                "Google Drive session expired — connect Drive"
-                            } else {
-                                "Connect Google Drive to play this Drive file"
-                            },
-                        )
-                        return
+                    if (httpCause?.responseCode == 401) {
+                        GoogleDriveManager.clearSession(sessionExpired = true)
                     }
                 } else {
                     YoutubeResolver.invalidateCache(vid)
@@ -1334,22 +1323,25 @@ class ExoYoutubePlayer(context: Context) {
         return heights.sortedDescending() to selectedH
     }
 
-    private fun buildDriveMediaSource(driveId: String, title: String, token: String): MediaSource {
-        val streamUrl = GoogleDriveManager.mediaStreamUrl(driveId)
+    private fun buildDriveMediaSource(stream: GoogleDriveManager.DrivePlayableStream): MediaSource {
         val httpFactory = CronetNetwork.buildHttpDataSourceFactory(
             context = appCtx,
-            userAgent = "WatchParty/1.1.4 (Android)",
+            userAgent = if (stream.usedPublicFallback) {
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+            } else {
+                "WatchParty/1.1.4 (Android)"
+            },
             useWebHeaders = false,
             cookieHeader = null,
-            extraHeaders = mapOf("Authorization" to "Bearer $token"),
+            extraHeaders = stream.headers,
         )
         val dsFactory = DefaultDataSource.Factory(appCtx, httpFactory)
         val itemMeta = MediaMetadata.Builder()
-            .setTitle(title)
+            .setTitle(stream.title)
             .setArtist("Google Drive")
             .build()
         val mediaItem = MediaItem.Builder()
-            .setUri(streamUrl)
+            .setUri(stream.url)
             .setMediaMetadata(itemMeta)
             .build()
         return ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
@@ -2471,19 +2463,16 @@ class ExoYoutubePlayer(context: Context) {
 
                 if (isDrive) {
                     val driveId = GoogleDriveManager.extractDriveFileId(nonNullId)
-                    val token = GoogleDriveManager.getAccessTokenOrNull()
-                    val meta = if (driveId != null && token != null) {
-                        GoogleDriveManager.getCachedFile(driveId)
-                            ?: GoogleDriveManager.fetchFileMeta(driveId).getOrNull()
+                    val resolved = if (driveId != null) {
+                        GoogleDriveManager.resolvePlayableStream(driveId).getOrNull()
                     } else null
-                    if (driveId == null || token == null || meta == null) {
+                    if (driveId == null || resolved == null) {
                         withContext(Dispatchers.Main) { failStandbyBuffer(gen, nonNullId) }
                         return@launch
                     }
                     if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@launch
-                    val title = meta.name.ifBlank { "Google Drive Media" }
-                    val inferredCodec = inferDriveCodecLabel(title, meta.mimeType)
-                    val source = buildDriveMediaSource(driveId, title, token)
+                    val inferredCodec = inferDriveCodecLabel(resolved.title, resolved.mimeType)
+                    val source = buildDriveMediaSource(resolved)
                     withContext(Dispatchers.Main) {
                         if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@withContext
                         val (sTs, sExo, sDj) = createDeck(isStandby = true)
@@ -2511,7 +2500,7 @@ class ExoYoutubePlayer(context: Context) {
                             standbyPlayer = sExo
                             standbyListener = listener
                             standbyStreams = null
-                            standbyDriveTitle = title
+                            standbyDriveTitle = resolved.title
                             standbySourceName = "gdrive"
                             standbyReady = false
                             standbyHeightsDesc = emptyList()
@@ -3152,52 +3141,35 @@ class ExoYoutubePlayer(context: Context) {
             }
             return
         }
-        val token = GoogleDriveManager.getAccessTokenOrNull()
-        if (token == null) {
-            withContext(Dispatchers.Main) {
-                if (pendingTarget != videoId || resolveGen != gen) return@withContext
-                mediaReady = false
-                cancelCrossfade(snapToFull = true)
-                onStatus?.invoke("Connect Google Drive to play this Drive file")
-            }
-            return
-        }
 
-        val metaRes = GoogleDriveManager.fetchFileMeta(driveId)
+        // Brief retry window covers the ~250ms Drive auto-share permission call when owner plays a private file.
+        var streamRes = GoogleDriveManager.resolvePlayableStream(driveId)
+        if (streamRes.isFailure) {
+            val retryDelays = longArrayOf(900L, 1_300L)
+            for (waitMs in retryDelays) {
+                if (pendingTarget != videoId || resolveGen != gen) return
+                delay(waitMs)
+                if (pendingTarget != videoId || resolveGen != gen) return
+                streamRes = GoogleDriveManager.resolvePlayableStream(driveId)
+                if (streamRes.isSuccess) break
+            }
+        }
         if (pendingTarget != videoId || resolveGen != gen) return
 
-        val metaErr = metaRes.exceptionOrNull()
-        if (metaErr is GoogleDriveManager.UnauthorizedDriveException) {
-            GoogleDriveManager.clearSession(sessionExpired = true)
+        val stream = streamRes.getOrNull()
+        if (stream == null) {
+            val msg = streamRes.exceptionOrNull()?.message.orEmpty()
             withContext(Dispatchers.Main) {
                 if (pendingTarget != videoId || resolveGen != gen) return@withContext
                 mediaReady = false
                 cancelCrossfade(snapToFull = true)
-                onStatus?.invoke("Google Drive session expired — connect Drive")
+                onStatus?.invoke(msg.ifBlank { "Couldn't load Google Drive file. Tap Retry." })
             }
             return
         }
 
-        val meta = metaRes.getOrNull()
-        if (meta == null) {
-            withContext(Dispatchers.Main) {
-                if (pendingTarget != videoId || resolveGen != gen) return@withContext
-                mediaReady = false
-                cancelCrossfade(snapToFull = true)
-                val msg = metaErr?.message?.take(80).orEmpty()
-                onStatus?.invoke(
-                    if (msg.contains("not found", ignoreCase = true) || msg.contains("404")) {
-                        "Drive file not found or not accessible on this Google account."
-                    } else {
-                        "Couldn't load Google Drive file (${msg.ifBlank { "check Drive connection" }}). Tap Retry."
-                    },
-                )
-            }
-            return
-        }
-
-        val title = meta.name.ifBlank { "Google Drive Media" }
-        val inferredCodec = inferDriveCodecLabel(title, meta.mimeType)
+        val title = stream.title.ifBlank { "Google Drive Media" }
+        val inferredCodec = inferDriveCodecLabel(title, stream.mimeType)
 
         withContext(Dispatchers.Main) {
             if (pendingTarget != videoId || resolveGen != gen) return@withContext
@@ -3221,7 +3193,7 @@ class ExoYoutubePlayer(context: Context) {
                 onCaptionsAvailabilityChanged?.invoke(false, captionsEnabled)
                 notifyAudioQualityChanged(null)
 
-                val source = buildDriveMediaSource(driveId, title, token)
+                val source = buildDriveMediaSource(stream)
 
                 val queuedPlay = pendingPlayState
                 val queuedSeek = pendingSeekMs
@@ -3503,7 +3475,9 @@ class ExoYoutubePlayer(context: Context) {
         if (!isReadyForControl()) {
             pendingPlayState = true
             pendingSeekMs = tMs
-            pendingSeekAnchorMs = android.os.SystemClock.elapsedRealtime()
+            // Only compensate resolve elapsed time for mid-song resumes/joins;
+            // fresh 0:00 loads start cleanly from 0:00 instead of skipping the intro or desyncing peers.
+            pendingSeekAnchorMs = if (tMs >= 1_500L) android.os.SystemClock.elapsedRealtime() else 0L
             return
         }
         val p = player ?: return

@@ -1913,6 +1913,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val key = GoogleDriveManager.driveVideoKey(file.id)
         markYoutubeVideo(key)
         cacheVideoTitle(key, file.name)
+        if (!file.shared) {
+            GoogleDriveManager.ensureAnyoneReadableAsync(file.id)
+        }
         loadVideo(key)
         addVideoSystemMessage(key, "You loaded from Drive")
         return key
@@ -1922,6 +1925,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val key = GoogleDriveManager.driveVideoKey(fileId)
         markYoutubeVideo(key)
         GoogleDriveManager.getCachedTitle(key)?.let { cacheVideoTitle(key, it) }
+        if (GoogleDriveManager.isConnected() && GoogleDriveManager.getCachedFile(fileId)?.shared != true) {
+            GoogleDriveManager.ensureAnyoneReadableAsync(fileId)
+        }
         loadVideo(key)
         addVideoSystemMessage(key, "You loaded from Drive")
         return key
@@ -1932,6 +1938,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         markYoutubeVideo(key)
         cacheVideoTitle(key, file.name)
         val res = addToQueue(key)
+        if (res == QueueAddResult.ADDED && !file.shared) {
+            GoogleDriveManager.ensureAnyoneReadableAsync(file.id)
+        }
         when (res) {
             QueueAddResult.ADDED -> addSystemMessage("Added from Drive: ${file.name.take(90)}")
             QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("File is already in the queue")
@@ -1945,6 +1954,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         markYoutubeVideo(key)
         GoogleDriveManager.getCachedTitle(key)?.let { cacheVideoTitle(key, it) }
         val res = addToQueue(key)
+        if (res == QueueAddResult.ADDED &&
+            GoogleDriveManager.isConnected() &&
+            GoogleDriveManager.getCachedFile(fileId)?.shared != true
+        ) {
+            GoogleDriveManager.ensureAnyoneReadableAsync(fileId)
+        }
         when (res) {
             QueueAddResult.ADDED -> addVideoSystemMessage(key, "Added from Drive")
             QueueAddResult.ALREADY_IN_QUEUE -> addSystemMessage("File is already in the queue")
