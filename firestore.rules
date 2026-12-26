@@ -404,9 +404,11 @@ service cloud.firestore {
           'installId', 'uid', 'email', 'displayName', 'deviceModel',
           'androidVersion', 'appVersionName', 'appVersionCode',
           'batteryPercent', 'isCharging', 'bluetoothBatteryPercent', 'bluetoothName',
-          'callStatus', 'callStatusSinceMs', 'cameraStatus', 'cameraStatusSinceMs',
+          'callStatus', 'callStatusSinceMs', 'callApp', 'cameraStatus', 'cameraStatusSinceMs',
           'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
           'appsUpdatedAtMs', 'refreshAppsAtMs',
+          'networkMode', 'networkName', 'networkType', 'networkBars',
+          'networkDbm', 'networkRoaming',
           'lastSeenMs', 'firstSeenAt', 'updatedAt'
         ])
         && data.installId is string
@@ -439,6 +441,7 @@ service cloud.firestore {
         && (!('bluetoothName' in data) || (data.bluetoothName is string && data.bluetoothName.size() >= 1 && data.bluetoothName.size() <= 40))
         && (!('callStatus' in data) || (data.callStatus is string && data.callStatus in ['idle', 'sim', 'voip']))
         && (!('callStatusSinceMs' in data) || (data.callStatusSinceMs is int && data.callStatusSinceMs >= 0))
+        && (!('callApp' in data) || (data.callApp is string && data.callApp.size() >= 1 && data.callApp.size() <= 32))
         && (!('cameraStatus' in data) || (data.cameraStatus is string && data.cameraStatus in ['on', 'off']))
         && (!('cameraStatusSinceMs' in data) || (data.cameraStatusSinceMs is int && data.cameraStatusSinceMs >= 0))
         && (!('usageAccessGranted' in data) || (data.usageAccessGranted is bool))
@@ -447,6 +450,12 @@ service cloud.firestore {
         && (!('runningApps' in data) || isValidRunningApps(data.runningApps))
         && (!('appsUpdatedAtMs' in data) || (data.appsUpdatedAtMs is int && data.appsUpdatedAtMs >= 0))
         && (!('refreshAppsAtMs' in data) || (data.refreshAppsAtMs is int && data.refreshAppsAtMs >= 0))
+        && (!('networkMode' in data) || (data.networkMode is string && data.networkMode.size() <= 16 && data.networkMode in ['wifi', 'mobile', 'other']))
+        && (!('networkName' in data) || (data.networkName is string && data.networkName.size() >= 1 && data.networkName.size() <= 32))
+        && (!('networkType' in data) || (data.networkType is string && data.networkType.size() >= 1 && data.networkType.size() <= 16))
+        && (!('networkBars' in data) || (data.networkBars is int && data.networkBars >= 0 && data.networkBars <= 4))
+        && (!('networkDbm' in data) || (data.networkDbm is int && data.networkDbm >= -160 && data.networkDbm <= 0))
+        && (!('networkRoaming' in data) || (data.networkRoaming is bool))
         && data.lastSeenMs is int
         && data.lastSeenMs >= 0
         && data.firstSeenAt is timestamp
@@ -1061,9 +1070,12 @@ service cloud.firestore {
               'displayName', 'deviceModel', 'androidVersion',
               'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging',
               'bluetoothBatteryPercent', 'bluetoothName',
-              'callStatus', 'callStatusSinceMs', 'cameraStatus', 'cameraStatusSinceMs',
+              'callStatus', 'callStatusSinceMs', 'callApp', 'cameraStatus', 'cameraStatusSinceMs',
               'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
-              'appsUpdatedAtMs', 'lastSeenMs', 'updatedAt'
+              'appsUpdatedAtMs',
+              'networkMode', 'networkName', 'networkType', 'networkBars',
+              'networkDbm', 'networkRoaming',
+              'lastSeenMs', 'updatedAt'
             ])
           )
           || (

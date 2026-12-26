@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 146
-        versionName = "1.1.30"
+        versionCode = 147
+        versionName = "1.1.31"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.30 (Build 146): Fixes removed devices not re-registering in Admin Dashboard on check-in and permanently deletes group rooms from Firestore and local storage so removed groups do not reappear on sync.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.31 (Build 147): Adds Option A Network Telemetry Pills in Admin Dashboard showing active Wi-Fi/SIM carrier name, 4G/5G network type, 1-4 signal strength bars, roaming status, and live tap details without extra user permission popups.")
     }
 
     val unifiedKeystoreB64 = (

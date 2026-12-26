@@ -250,6 +250,7 @@ fun AdminScreen(
     var blockReasonDraft by remember { mutableStateOf("Policy violation") }
     var deleteTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
     var callStatusTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
+    var networkStatusTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
     var liveRefreshPingMs by remember { mutableLongStateOf(0L) }
     var liveRefreshTimedOut by remember { mutableStateOf(false) }
     var pendingMicTarget by remember { mutableStateOf<InstalledDeviceInfo?>(null) }
@@ -559,6 +560,9 @@ fun AdminScreen(
                             } else {
                                 vm.requestDeviceLiveAppsRefresh(dev.installId)
                             }
+                        },
+                        onNetworkStatusClick = { dev ->
+                            networkStatusTarget = dev
                         },
                         onMicClick = { dev ->
                             requestLiveTalkFor(dev)
@@ -1179,6 +1183,111 @@ fun AdminScreen(
             },
         )
     }
+
+    networkStatusTarget?.let { targetDev ->
+        val freshDev = devicesState.devices.firstOrNull { it.installId == targetDev.installId } ?: targetDev
+        val isOwnTarget = freshDev.uid == googleAccount.uid
+        val netColor = resolveNetworkToneColor(
+            mode = freshDev.networkMode,
+            bars = freshDev.networkBars,
+            roaming = freshDev.networkRoaming,
+            greenInk = greenInk,
+            wp = wp,
+        )
+        val qualityText = networkQualityLabel(freshDev.networkBars)
+        val barsDisplay = if (freshDev.networkBars in 0..4) "${freshDev.networkBars}/4 · $qualityText" else qualityText
+        val dbmDisplay = if (freshDev.networkDbm in -160..-1) " (${freshDev.networkDbm} dBm)" else ""
+        AlertDialog(
+            onDismissRequest = { networkStatusTarget = null },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = sheetBg,
+            titleContentColor = wp.ink,
+            textContentColor = wp.ink,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = freshDev.displayName,
+                            color = wp.ink,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Live Network Status · ${formatAdminRelativeSeen(freshDev.lastSeenMs, nowTs)}",
+                            color = wp.muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    MiniNetworkStatusBadge(
+                        mode = freshDev.networkMode,
+                        name = freshDev.networkName,
+                        type = freshDev.networkType,
+                        bars = freshDev.networkBars,
+                        roaming = freshDev.networkRoaming,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val connLabel = when (freshDev.networkMode) {
+                        "wifi" -> "Wi-Fi"
+                        "mobile" -> listOf("Mobile Data", freshDev.networkType).filter { it.isNotBlank() }.joinToString(" · ")
+                        "other" -> freshDev.networkType.ifBlank { "Wired" }
+                        else -> "Unknown"
+                    }
+                    StatusPillRow("Connection", connLabel, freshDev.networkMode.isNotBlank())
+                    StatusPillRow(
+                        label = if (freshDev.networkMode == "wifi") "Network" else "SIM Carrier",
+                        value = freshDev.networkName.ifBlank { if (freshDev.networkMode == "wifi") "Wi-Fi" else "SIM" },
+                        active = freshDev.networkMode.isNotBlank(),
+                    )
+                    StatusPillRow(
+                        label = "Signal Strength",
+                        value = "$barsDisplay$dbmDisplay",
+                        active = freshDev.networkBars >= 1,
+                        warn = freshDev.networkBars in 1..2,
+                    )
+                    if (freshDev.networkMode == "mobile") {
+                        StatusPillRow(
+                            label = "Roaming",
+                            value = if (freshDev.networkRoaming) "Active Roaming" else "Home Network",
+                            active = true,
+                            warn = freshDev.networkRoaming,
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (isOwnTarget) {
+                            vm.forcePresenceHeartbeatNow { vm.loadInstalledDevices() }
+                        } else {
+                            vm.requestDeviceLiveAppsRefresh(freshDev.installId)
+                            Toast.makeText(context, "Requested live sync from ${freshDev.displayName}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text("Refresh", color = netColor, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { networkStatusTarget = null }) {
+                    Text("Close", color = greenInk, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1733,6 +1842,7 @@ private fun AdminDevicesTab(
     onDeleteDevice: (InstalledDeviceInfo) -> Unit,
     liveTalkState: AdminLiveTalkState,
     onCallStatusClick: (InstalledDeviceInfo) -> Unit,
+    onNetworkStatusClick: (InstalledDeviceInfo) -> Unit,
     onMicClick: (InstalledDeviceInfo) -> Unit,
     onCleanDuplicates: () -> Unit,
     liveTimerNowMs: Long = nowTs,
@@ -2141,6 +2251,26 @@ private fun AdminDevicesTab(
                         ) {
                             if (isCoAdmin) MiniBadge("Co-Admin", Color(0xFFBA68C8))
                             if (isBlocked) MiniBadge("Blocked", wp.danger)
+                        }
+                    }
+
+                    if (dev.networkMode.isNotBlank()) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            MiniNetworkStatusBadge(
+                                mode = dev.networkMode,
+                                name = dev.networkName,
+                                type = dev.networkType,
+                                bars = dev.networkBars,
+                                roaming = dev.networkRoaming,
+                                onClick = { onNetworkStatusClick(dev) },
+                            )
+                            if (dev.networkRoaming) {
+                                MiniBadge("Roaming", wp.amber)
+                            }
                         }
                     }
 
@@ -3228,6 +3358,201 @@ private fun BluetoothVectorIcon(
         drawLine(color = color, start = rightTop, end = leftBottom, strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(color = color, start = bottom, end = rightBottom, strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(color = color, start = rightBottom, end = leftTop, strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+private fun networkQualityLabel(bars: Int): String = when {
+    bars >= 4 -> "Excellent"
+    bars == 3 -> "Good"
+    bars == 2 -> "Fair"
+    bars in 0..1 -> "Weak"
+    else -> "Active"
+}
+
+private fun resolveNetworkToneColor(
+    mode: String,
+    bars: Int,
+    roaming: Boolean,
+    greenInk: Color,
+    wp: WpColors,
+): Color = when {
+    bars in 0..1 -> wp.danger
+    bars == 2 || roaming -> wp.amber
+    mode == "wifi" -> wp.accent
+    else -> greenInk
+}
+
+@Composable
+private fun SimCardVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.4f)
+        val outline = Path().apply {
+            moveTo(w * 0.22f, h * 0.08f)
+            lineTo(w * 0.62f, h * 0.08f)
+            lineTo(w * 0.84f, h * 0.30f)
+            lineTo(w * 0.84f, h * 0.90f)
+            lineTo(w * 0.22f, h * 0.90f)
+            close()
+        }
+        drawPath(path = outline, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.35f, h * 0.44f),
+            size = Size(w * 0.36f, h * 0.30f),
+            cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+            style = Stroke(width = (stroke * 0.85f).coerceAtLeast(1.1f)),
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.53f, h * 0.44f),
+            end = Offset(w * 0.53f, h * 0.74f),
+            strokeWidth = (stroke * 0.85f).coerceAtLeast(1.1f),
+        )
+    }
+}
+
+@Composable
+private fun NetworkSignalBarsIcon(
+    bars: Int,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val count = 4
+        val gap = w * 0.10f
+        val barW = ((w - gap * (count - 1)) / count.toFloat()).coerceAtLeast(1.5f)
+        val fractions = floatArrayOf(0.28f, 0.50f, 0.74f, 0.96f)
+        val dimColor = activeColor.copy(alpha = 0.26f)
+        val safeBars = bars.coerceIn(0, 4)
+        for (i in 0 until count) {
+            val frac = fractions[i]
+            val barH = h * frac
+            val x = i * (barW + gap)
+            val y = h - barH
+            drawRoundRect(
+                color = if (i < safeBars) activeColor else dimColor,
+                topLeft = Offset(x, y),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW * 0.35f, barW * 0.35f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WifiStrengthVectorIcon(
+    bars: Int,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (size.minDimension * 0.14f).coerceAtLeast(1.4f)
+        val safeBars = if (bars in 0..4) bars else 3
+        val dimColor = activeColor.copy(alpha = 0.25f)
+        val cx = w * 0.50f
+        val cy = h * 0.80f
+        drawCircle(
+            color = if (safeBars >= 1) activeColor else dimColor,
+            radius = (size.minDimension * 0.09f).coerceAtLeast(1.3f),
+            center = Offset(cx, cy),
+        )
+        val arcRadii = floatArrayOf(w * 0.24f, w * 0.41f, w * 0.58f)
+        for (idx in arcRadii.indices) {
+            val r = arcRadii[idx]
+            val lit = safeBars >= (idx + 2)
+            drawArc(
+                color = if (lit) activeColor else dimColor,
+                startAngle = 225f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = Offset(cx - r, cy - r),
+                size = Size(r * 2f, r * 2f),
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniNetworkStatusBadge(
+    mode: String,
+    name: String,
+    type: String,
+    bars: Int,
+    roaming: Boolean,
+    onClick: (() -> Unit)? = null,
+) {
+    if (mode.isBlank()) return
+    val wp = LocalWpColors.current
+    val greenInk = if (wp.isDark) GlassEmerald else Color(0xFF0E7A36)
+    val tint = resolveNetworkToneColor(
+        mode = mode,
+        bars = bars,
+        roaming = roaming,
+        greenInk = greenInk,
+        wp = wp,
+    )
+    val label = when (mode) {
+        "wifi" -> {
+            val q = networkQualityLabel(bars)
+            val base = name.ifBlank { "Wi-Fi" }
+            if (bars in 0..4) "$base · $q" else base
+        }
+        "mobile" -> {
+            val carrier = name.ifBlank { "SIM" }
+            if (type.isNotBlank() && !carrier.contains(type, ignoreCase = true)) {
+                "$carrier $type"
+            } else {
+                carrier
+            }
+        }
+        else -> name.ifBlank { type.ifBlank { "Wired" } }
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = 0.16f))
+            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+            .let { mod -> if (onClick != null) mod.hyperClickable(enabled = true, onClick = onClick) else mod }
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        when (mode) {
+            "wifi" -> WifiStrengthVectorIcon(
+                bars = bars,
+                activeColor = tint,
+                modifier = Modifier.size(13.dp),
+            )
+            "mobile" -> SimCardVectorIcon(
+                color = tint,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
+        if (mode == "mobile" && bars in 0..4) {
+            NetworkSignalBarsIcon(
+                bars = bars,
+                activeColor = tint,
+                modifier = Modifier.size(width = 13.dp, height = 11.dp),
+            )
+        }
     }
 }
 

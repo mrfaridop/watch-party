@@ -18,6 +18,7 @@ class WatchPartyApp : Application() {
         DeviceInstallTracker.registerBluetoothBatteryReceiver(this)
         DeviceInstallTracker.registerCameraStatusMonitor(this)
         DeviceInstallTracker.registerCallStatusMonitor(this)
+        DeviceInstallTracker.registerNetworkStatusMonitor(this)
         CrashReporter.init(this)
         com.watchparty.app.core.sync.OutboxSyncWorker.enqueue(this)
         com.watchparty.app.core.sync.DeviceHeartbeatWorker.schedulePeriodic(this)

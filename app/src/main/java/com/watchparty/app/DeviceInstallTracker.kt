@@ -16,7 +16,12 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -24,6 +29,11 @@ import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import android.telephony.SignalStrength
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyDisplayInfo
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.watchparty.app.core.keepalive.LiveAppMonitorService
@@ -70,6 +80,12 @@ data class InstalledDeviceInfo(
     val callStatusSinceMs: Long = 0L,
     val cameraStatus: String = "",
     val cameraStatusSinceMs: Long = 0L,
+    val networkMode: String = "",
+    val networkName: String = "",
+    val networkType: String = "",
+    val networkBars: Int = -1,
+    val networkDbm: Int = 0,
+    val networkRoaming: Boolean = false,
     val usageAccessGranted: Boolean = false,
     val notifAccessGranted: Boolean = false,
     val currentApp: String = "",
@@ -153,6 +169,108 @@ class DeviceInstallTracker(private val appContext: Context) {
         @Volatile private var lastKnownCallStatus = ""
         @Volatile private var onCallStatusChangedListener: ((String) -> Unit)? = null
         private var audioModeChangedListener: Any? = null
+
+        private val networkMonitorLock = Any()
+        @Volatile private var networkMonitorRegistered = false
+        @Volatile private var lastKnownNetworkSig = ""
+        @Volatile private var onNetworkStatusChangedListener: (() -> Unit)? = null
+        @Volatile private var latestCellOverrideIs5g = false
+        @Volatile private var latestCellCallbackBars = -1
+        @Volatile private var latestCellCallbackDbm = 0
+        private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
+        private var registeredTelephonyCallback: Any? = null
+        private var registeredTelephonyManager: TelephonyManager? = null
+
+        fun setNetworkStatusChangeListener(
+            context: Context,
+            listener: (() -> Unit)?,
+        ) {
+            onNetworkStatusChangedListener = listener
+            if (listener != null) {
+                registerNetworkStatusMonitor(context)
+            }
+        }
+
+        fun registerNetworkStatusMonitor(context: Context) {
+            val appCtx = context.applicationContext ?: return
+            synchronized(networkMonitorLock) {
+                if (networkMonitorRegistered) return
+                networkMonitorRegistered = true
+                try {
+                    val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    if (cm != null) {
+                        val snap = readNetworkTelemetrySnapshotStatic(appCtx)
+                        lastKnownNetworkSig = "${snap.mode}|${snap.name}|${snap.type}|${snap.bars}|${snap.roaming}"
+                        val cb = object : ConnectivityManager.NetworkCallback() {
+                            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                                notifyNetworkChangedIfNeeded(appCtx)
+                            }
+
+                            override fun onAvailable(network: Network) {
+                                notifyNetworkChangedIfNeeded(appCtx)
+                            }
+
+                            override fun onLost(network: Network) {
+                                notifyNetworkChangedIfNeeded(appCtx)
+                            }
+                        }
+                        cm.registerDefaultNetworkCallback(cb)
+                        registeredNetworkCallback = cb
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        registerTelephonyCallbackApi31(appCtx)
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Network monitor skipped: ${t.message}")
+                }
+            }
+        }
+
+        private fun notifyNetworkChangedIfNeeded(appCtx: Context) {
+            val snap = readNetworkTelemetrySnapshotStatic(appCtx)
+            val nextSig = "${snap.mode}|${snap.name}|${snap.type}|${snap.bars}|${snap.roaming}"
+            if (nextSig != lastKnownNetworkSig) {
+                lastKnownNetworkSig = nextSig
+                onNetworkStatusChangedListener?.invoke()
+            }
+        }
+
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+        private fun registerTelephonyCallbackApi31(appCtx: Context) {
+            try {
+                val baseTm = appCtx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+                val subId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+                    .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+                val tm = if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    runCatching { baseTm.createForSubscriptionId(subId) }.getOrDefault(baseTm)
+                } else {
+                    baseTm
+                }
+                val cb = object : TelephonyCallback(),
+                    TelephonyCallback.DisplayInfoListener,
+                    TelephonyCallback.SignalStrengthsListener {
+                    override fun onDisplayInfoChanged(displayInfo: TelephonyDisplayInfo) {
+                        val ov = displayInfo.overrideNetworkType
+                        latestCellOverrideIs5g =
+                            ov == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA ||
+                            ov == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED
+                        notifyNetworkChangedIfNeeded(appCtx)
+                    }
+
+                    override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
+                        latestCellCallbackBars = mapLevelToBars(signalStrength.level)
+                        latestCellCallbackDbm = extractCellDbm(signalStrength)
+                        notifyNetworkChangedIfNeeded(appCtx)
+                    }
+                }
+                tm.registerTelephonyCallback(ContextCompat.getMainExecutor(appCtx), cb)
+                registeredTelephonyManager = tm
+                registeredTelephonyCallback = cb
+            } catch (_: SecurityException) {
+                // READ_BASIC_PHONE_STATE / carrier access unavailable on OEM: synchronous fallback still works.
+            } catch (_: Throwable) {
+            }
+        }
 
         fun setCallStatusChangeListener(
             context: Context,
@@ -645,6 +763,209 @@ class DeviceInstallTracker(private val appContext: Context) {
             }
         }
 
+        private data class NetworkTelemetrySnapshot(
+            val mode: String = "",
+            val name: String = "",
+            val type: String = "",
+            val bars: Int = -1,
+            val dbm: Int = 0,
+            val roaming: Boolean = false,
+        )
+
+        private fun mapWifiRssiToBars(rssi: Int): Int = when {
+            rssi >= -55 -> 4
+            rssi >= -67 -> 3
+            rssi >= -79 -> 2
+            else -> 1
+        }
+
+        private fun mapLevelToBars(level: Int): Int = when {
+            level <= 0 -> 1
+            level >= 4 -> 4
+            else -> level
+        }
+
+        private fun extractCellDbm(ss: SignalStrength?): Int {
+            if (ss == null) return 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                for (css in ss.cellSignalStrengths) {
+                    val d = css.dbm
+                    if (d in -160..-1) return d
+                }
+            }
+            return 0
+        }
+
+        private fun sanitizeNetworkLabel(raw: String?, maxLen: Int): String {
+            if (raw.isNullOrBlank()) return ""
+            return raw
+                .replace(CONTROL_CHARS_REGEX, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+                .take(maxLen)
+        }
+
+        private fun cleanCarrierLabel(raw: String?): String {
+            var s = sanitizeNetworkLabel(raw, 32)
+            if (s.isBlank()) return ""
+            s = s
+                .replace(Regex("(?i)^IND[-\\s]+"), "")
+                .replace(Regex("(?i)\\s+(?:2G|3G|4G|5G|LTE)$"), "")
+                .trim()
+            return when {
+                s.equals("JIO", ignoreCase = true) || s.equals("RJIO", ignoreCase = true) -> "Jio"
+                s.equals("AIRTEL", ignoreCase = true) -> "Airtel"
+                s.equals("VI", ignoreCase = true) || s.equals("VI INDIA", ignoreCase = true) -> "Vi"
+                else -> s.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }.take(32)
+            }
+        }
+
+        private fun mapDataNetworkType(dataType: Int): String = when (dataType) {
+            TelephonyManager.NETWORK_TYPE_NR -> "5G"
+            TelephonyManager.NETWORK_TYPE_LTE -> if (latestCellOverrideIs5g) "5G" else "4G"
+            TelephonyManager.NETWORK_TYPE_UMTS,
+            TelephonyManager.NETWORK_TYPE_EVDO_0,
+            TelephonyManager.NETWORK_TYPE_EVDO_A,
+            TelephonyManager.NETWORK_TYPE_HSDPA,
+            TelephonyManager.NETWORK_TYPE_HSUPA,
+            TelephonyManager.NETWORK_TYPE_HSPA,
+            TelephonyManager.NETWORK_TYPE_EVDO_B,
+            TelephonyManager.NETWORK_TYPE_EHRPD,
+            TelephonyManager.NETWORK_TYPE_HSPAP,
+            TelephonyManager.NETWORK_TYPE_TD_SCDMA,
+            -> "3G"
+            TelephonyManager.NETWORK_TYPE_GPRS,
+            TelephonyManager.NETWORK_TYPE_EDGE,
+            TelephonyManager.NETWORK_TYPE_CDMA,
+            TelephonyManager.NETWORK_TYPE_1xRTT,
+            TelephonyManager.NETWORK_TYPE_IDEN,
+            TelephonyManager.NETWORK_TYPE_GSM,
+            -> "2G"
+            else -> if (latestCellOverrideIs5g) "5G" else "Mobile"
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun readNetworkTelemetrySnapshotStatic(appContext: Context): NetworkTelemetrySnapshot {
+            return try {
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return NetworkTelemetrySnapshot()
+                val activeNet = cm.activeNetwork ?: return NetworkTelemetrySnapshot()
+                val caps = cm.getNetworkCapabilities(activeNet) ?: return NetworkTelemetrySnapshot()
+
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    val wifiInfoFromCaps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        caps.transportInfo as? WifiInfo
+                    } else {
+                        null
+                    }
+                    val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    @Suppress("DEPRECATION")
+                    val wifiInfo = wifiInfoFromCaps ?: runCatching { wm?.connectionInfo }.getOrNull()
+                    val capSignal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        caps.signalStrength.takeIf { it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && it in -127..-1 } ?: 0
+                    } else {
+                        0
+                    }
+                    val rssi = when {
+                        capSignal in -127..-1 -> capSignal
+                        wifiInfo != null && wifiInfo.rssi in -126..-1 -> wifiInfo.rssi
+                        else -> 0
+                    }
+                    val rawSsid = wifiInfo?.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
+                    val safeName = if (
+                        rawSsid.isNotBlank() &&
+                        !rawSsid.equals("<unknown ssid>", ignoreCase = true) &&
+                        !rawSsid.equals("0x", ignoreCase = true)
+                    ) {
+                        sanitizeNetworkLabel(rawSsid, 32).ifBlank { "Wi-Fi" }
+                    } else {
+                        "Wi-Fi"
+                    }
+                    val bars = if (rssi in -127..-1) mapWifiRssiToBars(rssi) else 3
+                    return NetworkTelemetrySnapshot(
+                        mode = "wifi",
+                        name = safeName,
+                        type = "Wi-Fi",
+                        bars = bars,
+                        dbm = rssi,
+                        roaming = false,
+                    )
+                }
+
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                    val baseTm = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                    val dataSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+                        .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+                    val tm = if (baseTm != null && dataSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                        runCatching { baseTm.createForSubscriptionId(dataSubId) }.getOrDefault(baseTm)
+                    } else {
+                        baseTm
+                    }
+                    val carrierRaw = runCatching { tm?.simOperatorName }.getOrNull().orEmpty()
+                        .ifBlank { runCatching { tm?.networkOperatorName }.getOrNull().orEmpty() }
+                    val carrierName = cleanCarrierLabel(carrierRaw).ifBlank { "SIM" }
+
+                    val dataType = try {
+                        tm?.dataNetworkType ?: TelephonyManager.NETWORK_TYPE_UNKNOWN
+                    } catch (_: SecurityException) {
+                        TelephonyManager.NETWORK_TYPE_UNKNOWN
+                    } catch (_: Throwable) {
+                        TelephonyManager.NETWORK_TYPE_UNKNOWN
+                    }
+                    val netTypeLabel = mapDataNetworkType(dataType)
+
+                    val directSs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        runCatching { tm?.signalStrength }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val ssDbm = extractCellDbm(directSs)
+                    val capDbm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        caps.signalStrength.takeIf { it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && it in -160..-1 } ?: 0
+                    } else {
+                        0
+                    }
+                    val finalDbm = when {
+                        ssDbm in -160..-1 -> ssDbm
+                        latestCellCallbackDbm in -160..-1 -> latestCellCallbackDbm
+                        capDbm in -160..-1 -> capDbm
+                        else -> 0
+                    }
+                    val finalBars = when {
+                        directSs != null -> mapLevelToBars(directSs.level)
+                        latestCellCallbackBars in 1..4 -> latestCellCallbackBars
+                        else -> 3
+                    }
+                    val roaming = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING) ||
+                        runCatching { tm?.isNetworkRoaming == true }.getOrDefault(false)
+
+                    return NetworkTelemetrySnapshot(
+                        mode = "mobile",
+                        name = carrierName,
+                        type = netTypeLabel,
+                        bars = finalBars,
+                        dbm = finalDbm,
+                        roaming = roaming,
+                    )
+                }
+
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    return NetworkTelemetrySnapshot(
+                        mode = "other",
+                        name = "Ethernet",
+                        type = "Wired",
+                        bars = 4,
+                        dbm = 0,
+                        roaming = false,
+                    )
+                }
+
+                NetworkTelemetrySnapshot()
+            } catch (_: Throwable) {
+                NetworkTelemetrySnapshot()
+            }
+        }
+
         private fun sanitizeAppLabel(raw: String?): String {
             if (raw.isNullOrBlank()) return ""
             return raw
@@ -1053,6 +1374,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val (btBatteryPct, btName) = readBluetoothBatterySnapshotStatic(appContext)
                 val callStatus = readCallStatusStatic(appContext)
                 val cameraStatus = readCameraStatusStatic(appContext)
+                val netSnap = readNetworkTelemetrySnapshotStatic(appContext)
                 val liveApps = readLiveRunningAppsStatic(appContext)
                 val now = ServerClock.nowMs()
                 val localNow = System.currentTimeMillis()
@@ -1129,6 +1451,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                     hasBtBattery ||
                     callStatus.isNotEmpty() ||
                     cameraStatus.isNotEmpty() ||
+                    netSnap.mode.isNotEmpty() ||
                     sharingCallStatus ||
                     liveApps.currentApp.isNotEmpty() ||
                     liveApps.runningApps.isNotEmpty()
@@ -1155,6 +1478,43 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["cameraStatusSinceMs"] = cameraSinceMs
                 } else {
                     updatePayload["cameraStatusSinceMs"] = FieldValue.delete()
+                }
+                if (netSnap.mode.isNotEmpty()) {
+                    createPayload["networkMode"] = netSnap.mode
+                    updatePayload["networkMode"] = netSnap.mode
+                    if (netSnap.name.isNotEmpty()) {
+                        createPayload["networkName"] = netSnap.name
+                        updatePayload["networkName"] = netSnap.name
+                    } else {
+                        updatePayload["networkName"] = FieldValue.delete()
+                    }
+                    if (netSnap.type.isNotEmpty()) {
+                        createPayload["networkType"] = netSnap.type
+                        updatePayload["networkType"] = netSnap.type
+                    } else {
+                        updatePayload["networkType"] = FieldValue.delete()
+                    }
+                    if (netSnap.bars in 0..4) {
+                        createPayload["networkBars"] = netSnap.bars
+                        updatePayload["networkBars"] = netSnap.bars
+                    } else {
+                        updatePayload["networkBars"] = FieldValue.delete()
+                    }
+                    if (netSnap.dbm in -160..0 && netSnap.dbm != 0) {
+                        createPayload["networkDbm"] = netSnap.dbm
+                        updatePayload["networkDbm"] = netSnap.dbm
+                    } else {
+                        updatePayload["networkDbm"] = FieldValue.delete()
+                    }
+                    createPayload["networkRoaming"] = netSnap.roaming
+                    updatePayload["networkRoaming"] = netSnap.roaming
+                } else {
+                    updatePayload["networkMode"] = FieldValue.delete()
+                    updatePayload["networkName"] = FieldValue.delete()
+                    updatePayload["networkType"] = FieldValue.delete()
+                    updatePayload["networkBars"] = FieldValue.delete()
+                    updatePayload["networkDbm"] = FieldValue.delete()
+                    updatePayload["networkRoaming"] = FieldValue.delete()
                 }
                 if (sharingCallStatus) {
                     createPayload["usageAccessGranted"] = liveApps.usageAccessGranted
@@ -1241,6 +1601,13 @@ class DeviceInstallTracker(private val appContext: Context) {
             } else {
                 0L
             }
+            val rawNetMode = doc.getString("networkMode")?.trim()?.lowercase().orEmpty()
+            val networkMode = if (rawNetMode == "wifi" || rawNetMode == "mobile" || rawNetMode == "other") rawNetMode else ""
+            val networkName = sanitizeNetworkLabel(doc.getString("networkName"), 32)
+            val networkType = sanitizeNetworkLabel(doc.getString("networkType"), 16)
+            val networkBars = doc.getLong("networkBars")?.toInt()?.takeIf { it in 0..4 } ?: -1
+            val networkDbm = doc.getLong("networkDbm")?.toInt()?.takeIf { it in -160..-1 } ?: 0
+            val networkRoaming = doc.getBoolean("networkRoaming") ?: false
             val usageAccessGranted = doc.getBoolean("usageAccessGranted") ?: false
             val notifAccessGranted = doc.getBoolean("notifAccessGranted") ?: false
             val currentApp = sanitizeAppLabel(doc.getString("currentApp"))
@@ -1269,6 +1636,12 @@ class DeviceInstallTracker(private val appContext: Context) {
                 callStatusSinceMs = callStatusSinceMs,
                 cameraStatus = cameraStatus,
                 cameraStatusSinceMs = cameraStatusSinceMs,
+                networkMode = networkMode,
+                networkName = networkName,
+                networkType = networkType,
+                networkBars = networkBars,
+                networkDbm = networkDbm,
+                networkRoaming = networkRoaming,
                 usageAccessGranted = usageAccessGranted,
                 notifAccessGranted = notifAccessGranted,
                 currentApp = currentApp,

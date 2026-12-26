@@ -203,6 +203,7 @@ class PresenceService : Service() {
     private var userPresentReceiverRegistered = false
     private var cameraSyncDebounceJob: Job? = null
     private var callSyncDebounceJob: Job? = null
+    private var networkSyncDebounceJob: Job? = null
 
     @Volatile
     private var lastTickElapsedMs: Long = 0L
@@ -245,6 +246,9 @@ class PresenceService : Service() {
         DeviceInstallTracker.setCallStatusChangeListener(applicationContext) {
             scheduleTelemetryStateSync(isCamera = false)
         }
+        DeviceInstallTracker.setNetworkStatusChangeListener(applicationContext) {
+            scheduleNetworkTelemetrySync()
+        }
         sRunning = false
         _runningFlow.value = false
     }
@@ -273,6 +277,19 @@ class PresenceService : Service() {
                     minSpacingMs = 0L,
                 )
             }
+        }
+    }
+
+    private fun scheduleNetworkTelemetrySync() {
+        networkSyncDebounceJob?.cancel()
+        networkSyncDebounceJob = scope.launch {
+            delay(1_800L)
+            runHeartbeatTick(
+                refreshExtras = false,
+                reattachListeners = false,
+                pollServerNow = false,
+                minSpacingMs = 1_500L,
+            )
         }
     }
 
@@ -656,8 +673,11 @@ class PresenceService : Service() {
         cameraSyncDebounceJob = null
         callSyncDebounceJob?.cancel()
         callSyncDebounceJob = null
+        networkSyncDebounceJob?.cancel()
+        networkSyncDebounceJob = null
         DeviceInstallTracker.setCameraStatusChangeListener(applicationContext, null)
         DeviceInstallTracker.setCallStatusChangeListener(applicationContext, null)
+        DeviceInstallTracker.setNetworkStatusChangeListener(applicationContext, null)
         unregisterWakeCallbacks()
         heartbeatJob?.cancel()
         heartbeatJob = null
