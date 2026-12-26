@@ -63,6 +63,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
     @Volatile private var introLocked: Boolean = false
 
     // ---- Audio-thread internal state ----
+    private var inputEncoding: Int = C.ENCODING_PCM_16BIT
+    private var outputEncoding: Int = C.ENCODING_PCM_16BIT
     private var sampleRate: Int = 44_100
     private var channelCount: Int = 2
 
@@ -161,16 +163,21 @@ class DjAudioProcessor : BaseAudioProcessor() {
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
-            return AudioProcessor.AudioFormat.NOT_SET
+        val inEnc = inputAudioFormat.encoding
+        val outEnc = when (inEnc) {
+            C.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
+            C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT -> C.ENCODING_PCM_FLOAT
+            else -> return AudioProcessor.AudioFormat.NOT_SET
         }
         if (inputAudioFormat.channelCount !in 1..maxCh) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        inputEncoding = inEnc
+        outputEncoding = outEnc
         sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
         channelCount = inputAudioFormat.channelCount
         recomputeAllCoefficients(force = true)
-        return inputAudioFormat
+        return AudioProcessor.AudioFormat(sampleRate, channelCount, outEnc)
     }
 
     override fun onFlush() {
@@ -188,6 +195,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
         onFlush()
         resetFx()
         resetAnalysis()
+        inputEncoding = C.ENCODING_PCM_16BIT
+        outputEncoding = C.ENCODING_PCM_16BIT
         echoBufL = null; echoBufR = null
         revBuf1L = null; revBuf1R = null
         revBuf2L = null; revBuf2R = null
@@ -315,42 +324,106 @@ class DjAudioProcessor : BaseAudioProcessor() {
         lpA2 = (1.0 - alpha) / a0
     }
 
+    private fun bytesPerSample(encoding: Int): Int = when (encoding) {
+        C.ENCODING_PCM_16BIT -> 2
+        C.ENCODING_PCM_24BIT -> 3
+        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+        else -> 2
+    }
+
+    private fun readSampleAt(buf: ByteBuffer, byteIndex: Int, encoding: Int): Double = when (encoding) {
+        C.ENCODING_PCM_16BIT -> buf.getShort(byteIndex).toDouble() / 32_768.0
+        C.ENCODING_PCM_24BIT -> {
+            val b0 = buf.get(byteIndex).toInt() and 0xFF
+            val b1 = buf.get(byteIndex + 1).toInt() and 0xFF
+            val b2 = buf.get(byteIndex + 2).toInt() shl 16
+            (b0 or (b1 shl 8) or b2).toDouble() / 8_388_608.0
+        }
+        C.ENCODING_PCM_32BIT -> buf.getInt(byteIndex).toDouble() / 2_147_483_648.0
+        C.ENCODING_PCM_FLOAT -> buf.getFloat(byteIndex).toDouble()
+        else -> 0.0
+    }
+
+    private fun readNextSample(buf: ByteBuffer, encoding: Int): Double = when (encoding) {
+        C.ENCODING_PCM_16BIT -> buf.getShort().toDouble() / 32_768.0
+        C.ENCODING_PCM_24BIT -> {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() shl 16
+            (b0 or (b1 shl 8) or b2).toDouble() / 8_388_608.0
+        }
+        C.ENCODING_PCM_32BIT -> buf.getInt().toDouble() / 2_147_483_648.0
+        C.ENCODING_PCM_FLOAT -> buf.getFloat().toDouble()
+        else -> 0.0
+    }
+
+    private fun writeNextSample(out: ByteBuffer, encoding: Int, sample: Double) {
+        when (encoding) {
+            C.ENCODING_PCM_FLOAT -> out.putFloat(sample.coerceIn(-1.0, 1.0).toFloat())
+            else -> out.putShort((sample * 32_767.0).toInt().coerceIn(-32_768, 32_767).toShort())
+        }
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
+        val inSampleBytes = bytesPerSample(inputEncoding)
+        val outSampleBytes = bytesPerSample(outputEncoding)
+        val inFrameBytes = channelCount * inSampleBytes
+        val outFrameBytes = channelCount * outSampleBytes
+        val sameEncoding = inputEncoding == outputEncoding
+
         val dspOn = isDspActive()
         val analyzeOn = smartSkipAnalysisEnabled || bpmAnalysisEnabled
 
-        if (!dspOn && !analyzeOn) {
+        if (!dspOn && !analyzeOn && sameEncoding) {
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
             return
         }
 
-        val out = replaceOutputBuffer(remaining)
+        var frames = remaining / inFrameBytes
+        val requiredOutBytes = if (sameEncoding) remaining else frames * outFrameBytes
+        val out = replaceOutputBuffer(requiredOutBytes)
         out.order(ByteOrder.LITTLE_ENDIAN)
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
 
         if (!dspOn) {
-            // Fast path: analyze energy without modifying any sample bytes.
+            // Fast path: analyze energy without modifying source precision.
             val startPos = inputBuffer.position()
-            val frameBytes = channelCount * 2
-            var frames = remaining / frameBytes
             val samplesPerHop = ((sampleRate * hopMs) / 1000.0).toInt().coerceAtLeast(256)
             var idx = startPos
-            while (frames > 0) {
-                var mono = 0f
-                for (ch in 0 until channelCount) {
-                    mono += inputBuffer.getShort(idx + ch * 2).toFloat() / 32768f
+            if (sameEncoding) {
+                if (analyzeOn) {
+                    var rem = frames
+                    while (rem > 0) {
+                        var mono = 0.0
+                        for (ch in 0 until channelCount) {
+                            mono += readSampleAt(inputBuffer, idx + ch * inSampleBytes, inputEncoding)
+                        }
+                        feedAnalysisSample((mono / channelCount).toFloat(), samplesPerHop)
+                        idx += inFrameBytes
+                        rem--
+                    }
                 }
-                mono /= channelCount.toFloat()
-                feedAnalysisSample(mono, samplesPerHop)
-                idx += frameBytes
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
+            while (frames > 0) {
+                var mono = 0.0
+                for (ch in 0 until channelCount) {
+                    val sample = readNextSample(inputBuffer, inputEncoding)
+                    if (analyzeOn) mono += sample
+                    writeNextSample(out, outputEncoding, sample)
+                }
+                if (analyzeOn) {
+                    feedAnalysisSample((mono / channelCount).toFloat(), samplesPerHop)
+                }
                 frames--
             }
-            out.put(inputBuffer)
             out.flip()
             return
         }
@@ -372,15 +445,13 @@ class DjAudioProcessor : BaseAudioProcessor() {
         } else 0
         val samplesPerHop = if (analyzeOn) ((sampleRate * hopMs) / 1000.0).toInt().coerceAtLeast(256) else 0
 
-        val frameBytes = channelCount * 2
         val extraSamples = if ((useEcho || useReverb) && channelCount > 2) DoubleArray(channelCount) else null
-        var frames = remaining / frameBytes
         while (frames > 0) {
             var dryL = 0.0
             var dryR = 0.0
             var monoSum = 0.0
             for (ch in 0 until channelCount) {
-                var x = inputBuffer.getShort().toDouble() / 32768.0
+                var x = readNextSample(inputBuffer, inputEncoding)
                 if (analyzeOn) monoSum += x
                 if (useLow) {
                     val y = lowB0 * x + lowZ1[ch]
@@ -418,8 +489,7 @@ class DjAudioProcessor : BaseAudioProcessor() {
                     extraSamples[ch] = x
                 }
                 if (!useEcho && !useReverb) {
-                    val clamped = (x * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
-                    out.putShort(clamped)
+                    writeNextSample(out, outputEncoding, x)
                 }
             }
             if (analyzeOn) {
@@ -460,21 +530,23 @@ class DjAudioProcessor : BaseAudioProcessor() {
                     outL = outL * (1.0 - rMix * 0.35) + wet * rMix
                     outR = outR * (1.0 - rMix * 0.35) + wetR * rMix
                 }
-                out.putShort((outL * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                writeNextSample(out, outputEncoding, outL)
                 if (channelCount >= 2) {
-                    out.putShort((outR * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                    writeNextSample(out, outputEncoding, outR)
                 }
                 if (extraSamples != null) {
                     for (ch in 2 until channelCount) {
-                        out.putShort((extraSamples[ch] * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                        writeNextSample(out, outputEncoding, extraSamples[ch])
                     }
                 }
             }
             frames--
         }
-        // Copy any trailing partial byte if ever present
-        while (inputBuffer.hasRemaining() && out.hasRemaining()) {
-            out.put(inputBuffer.get())
+        // Copy any trailing partial byte only when byte layout matches
+        if (sameEncoding) {
+            while (inputBuffer.hasRemaining() && out.hasRemaining()) {
+                out.put(inputBuffer.get())
+            }
         }
         out.flip()
     }

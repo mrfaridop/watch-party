@@ -318,7 +318,8 @@ class ExoYoutubePlayer(context: Context) {
         val trackSelector: DefaultTrackSelector?,
         val djProcessor: DjAudioProcessor,
         val player: ExoPlayer,
-        val streams: YoutubeResolver.Streams,
+        val streams: YoutubeResolver.Streams?,
+        val driveTitle: String?,
         val sourceName: String,
         val heightsDesc: List<Int>,
         val selectedHeight: Int,
@@ -337,6 +338,7 @@ class ExoYoutubePlayer(context: Context) {
     private var standbyListener: Player.Listener? = null
     @Volatile private var standbyVideoId: String = ""
     @Volatile private var standbyStreams: YoutubeResolver.Streams? = null
+    @Volatile private var standbyDriveTitle: String? = null
     @Volatile private var standbySourceName: String = ""
     @Volatile private var standbyReady: Boolean = false
     @Volatile private var standbyHeightsDesc: List<Int> = emptyList()
@@ -415,8 +417,8 @@ class ExoYoutubePlayer(context: Context) {
                     enableAudioTrackPlaybackParams: Boolean,
                 ): AudioSink {
                     return DefaultAudioSink.Builder(context)
-                        .setEnableFloatOutput(enableFloatOutput)
-                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setEnableFloatOutput(true)
+                        .setEnableAudioTrackPlaybackParams(true)
                         .setAudioProcessors(arrayOf(djProc))
                         .build()
                 }
@@ -712,7 +714,7 @@ class ExoYoutubePlayer(context: Context) {
         if (currentTrackIsSpotify) preferredSpotifyAudioQuality else preferredYoutubeAudioQuality
 
     private fun canSwitchAudioFor(s: YoutubeResolver.Streams?): Boolean {
-        if (s == null) return true
+        if (s == null) return !GoogleDriveManager.isDriveVideoKey(currentVideoId)
         return isAdaptiveManifestStream(s) || s.audioOptions.size > 1 || s.hasAdaptivePair()
     }
 
@@ -728,12 +730,31 @@ class ExoYoutubePlayer(context: Context) {
     private fun codecNameFromMime(mime: String?): String {
         val m = mime?.lowercase().orEmpty()
         return when {
+            m.contains("flac") -> "FLAC"
+            m.contains("alac") -> "ALAC"
             m.contains("opus") -> "Opus"
             m.contains("mp4a") || m.contains("aac") -> "AAC"
-            m.contains("ac-3") || m.contains("ec-3") -> "Dolby"
+            m.contains("mpeg") || m.contains("mp3") -> "MP3"
             m.contains("vorbis") -> "Vorbis"
+            m.contains("wav") -> "WAV"
+            m.contains("raw") || m.contains("lpcm") -> "PCM"
+            m.contains("ac-3") || m.contains("ec-3") -> "Dolby"
             m.startsWith("audio/") -> "Audio"
             else -> ""
+        }
+    }
+
+    private fun inferDriveCodecLabel(fileName: String, mimeType: String?): String {
+        val fromMime = codecNameFromMime(mimeType)
+        if (fromMime.isNotBlank() && fromMime != "Audio") return fromMime
+        val lower = fileName.lowercase()
+        return when {
+            lower.endsWith(".flac") -> "FLAC"
+            lower.endsWith(".wav") -> "WAV"
+            lower.endsWith(".m4a") -> "AAC"
+            lower.endsWith(".mp3") -> "MP3"
+            lower.endsWith(".opus") || lower.endsWith(".ogg") -> "Opus"
+            else -> fromMime
         }
     }
 
@@ -922,24 +943,24 @@ class ExoYoutubePlayer(context: Context) {
 
             override fun onTracksChanged(tracks: Tracks) {
                 if (exo !== player) return
-                val s = currentStreams ?: return
 
-                // Always read the active audio track's real bitrate & codec for UI display.
-                var liveAudioKbps = 0
-                var liveAudioCodec = ""
-                for (group in tracks.groups) {
-                    if (group.type != C.TRACK_TYPE_AUDIO) continue
-                    for (i in 0 until group.length) {
-                        if (group.isTrackSelected(i)) {
-                            val fmt = group.getTrackFormat(i)
-                            if (fmt.bitrate > 0) {
-                                liveAudioKbps = ((fmt.bitrate + 500) / 1000).coerceIn(16, 512)
-                            }
-                            liveAudioCodec = codecNameFromMime(fmt.sampleMimeType ?: fmt.codecs)
-                            break
+                val isDriveNow = activeSource == "gdrive" || GoogleDriveManager.isDriveVideoKey(currentVideoId)
+                val (liveAudioKbps, liveAudioCodec) = readAudioTrackMeta(tracks, isDriveNow)
+
+                val s = currentStreams
+                if (s == null) {
+                    if (liveAudioKbps > 0) activeAudioKbps = liveAudioKbps
+                    if (liveAudioCodec.isNotBlank()) activeAudioCodec = liveAudioCodec
+                    if (isDriveNow) {
+                        val (driveHeights, driveSelectedH) = extractVideoHeights(tracks)
+                        if (driveHeights.isNotEmpty()) {
+                            availableHeights = driveHeights
+                            if (driveSelectedH > 0) activeLiveHeight = driveSelectedH
+                            onQualitiesChanged?.invoke(availableHeights, selectedHeight, activeLiveHeight)
                         }
                     }
-                    if (liveAudioKbps > 0 || liveAudioCodec.isNotBlank()) break
+                    notifyAudioQualityChanged(null)
+                    return
                 }
 
                 if (!isAdaptiveManifestStream(s)) {
@@ -1262,9 +1283,81 @@ class ExoYoutubePlayer(context: Context) {
 
     fun isManualCueWanted(): Boolean = manualDeckBPlaying || manualCuePending
 
+    private fun isSupportedPlaybackId(videoId: String?): Boolean {
+        if (videoId.isNullOrBlank()) return false
+        return videoId.length == 11 || GoogleDriveManager.isDriveVideoKey(videoId)
+    }
+
+    private fun readAudioTrackMeta(tracks: Tracks, isDriveTrack: Boolean): Pair<Int, String> {
+        var kbps = 0
+        var codec = ""
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until group.length) {
+                if (group.isTrackSelected(i)) {
+                    val fmt = group.getTrackFormat(i)
+                    if (fmt.bitrate > 0) {
+                        kbps = ((fmt.bitrate + 500) / 1000).coerceIn(16, 12_000)
+                    }
+                    val baseCodec = codecNameFromMime(fmt.sampleMimeType ?: fmt.codecs)
+                    codec = if (isDriveTrack && fmt.sampleRate > 0 && baseCodec.isNotBlank()) {
+                        val srKHz = if (fmt.sampleRate % 1000 == 0) {
+                            "${fmt.sampleRate / 1000} kHz"
+                        } else {
+                            String.format(java.util.Locale.US, "%.1f kHz", fmt.sampleRate / 1000.0)
+                        }
+                        "$baseCodec · $srKHz"
+                    } else {
+                        baseCodec
+                    }
+                    break
+                }
+            }
+            if (kbps > 0 || codec.isNotBlank()) break
+        }
+        return kbps to codec
+    }
+
+    private fun extractVideoHeights(tracks: Tracks): Pair<List<Int>, Int> {
+        val heights = LinkedHashSet<Int>()
+        var selectedH = 0
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                val h = YoutubeResolver.normalizeHeight(group.getTrackFormat(i).height)
+                if (h > 0) {
+                    heights.add(h)
+                    if (group.isTrackSelected(i)) selectedH = h
+                }
+            }
+        }
+        return heights.sortedDescending() to selectedH
+    }
+
+    private fun buildDriveMediaSource(driveId: String, title: String, token: String): MediaSource {
+        val streamUrl = GoogleDriveManager.mediaStreamUrl(driveId)
+        val httpFactory = CronetNetwork.buildHttpDataSourceFactory(
+            context = appCtx,
+            userAgent = "WatchParty/1.1.4 (Android)",
+            useWebHeaders = false,
+            cookieHeader = null,
+            extraHeaders = mapOf("Authorization" to "Bearer $token"),
+        )
+        val dsFactory = DefaultDataSource.Factory(appCtx, httpFactory)
+        val itemMeta = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist("Google Drive")
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setUri(streamUrl)
+            .setMediaMetadata(itemMeta)
+            .build()
+        return ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
+    }
+
     /** Pre-buffers Deck B immediately so the Manual Mix Deck slider responds with 0ms lag. */
     fun prepareManualDeckB(videoId: String, isSpotifyTrack: Boolean = false) {
-        if (videoId.isBlank() || videoId.length != 11 || videoId == currentVideoId) {
+        if (!isSupportedPlaybackId(videoId) || videoId == currentVideoId) {
             notifyManualMixState()
             return
         }
@@ -1280,8 +1373,10 @@ class ExoYoutubePlayer(context: Context) {
 
     /** Clears stream cache and retries resolving/buffering Deck B after a failed load. */
     fun retryManualDeckB(videoId: String, isSpotifyTrack: Boolean = false) {
-        if (videoId.isBlank() || videoId.length != 11 || videoId == currentVideoId) return
-        YoutubeResolver.invalidateCache(videoId)
+        if (!isSupportedPlaybackId(videoId) || videoId == currentVideoId) return
+        if (!GoogleDriveManager.isDriveVideoKey(videoId)) {
+            YoutubeResolver.invalidateCache(videoId)
+        }
         manualDeckBFailed = false
         clearStandbyDeck()
         prebufferNext(videoId, isSpotifyTrack)
@@ -2215,57 +2310,249 @@ class ExoYoutubePlayer(context: Context) {
         }
     }
 
-    /** Pre-warms stream resolution for the next queued video so Next/auto-advance is instant. */
+    /** Pre-warms stream/metadata resolution for the next queued video or Drive file. */
     fun preloadNext(videoId: String?) {
-        if (videoId.isNullOrBlank() || videoId.length != 11) return
-        if (videoId == currentVideoId) return
-        YoutubeResolver.preload(videoId)
+        if (!isSupportedPlaybackId(videoId) || videoId == currentVideoId) return
+        val nonNullId = videoId ?: return
+        if (GoogleDriveManager.isDriveVideoKey(nonNullId)) {
+            val fid = GoogleDriveManager.extractDriveFileId(nonNullId) ?: return
+            if (GoogleDriveManager.getAccessTokenOrNull() != null &&
+                GoogleDriveManager.getCachedFile(fid) == null
+            ) {
+                scope.launch(Dispatchers.IO) {
+                    GoogleDriveManager.fetchFileMeta(fid)
+                }
+            }
+            return
+        }
+        YoutubeResolver.preload(nonNullId)
+    }
+
+    private fun failStandbyBuffer(gen: Long, videoId: String) {
+        if (standbyGen == gen && standbyVideoId == videoId) {
+            standbyJob = null
+            standbyVideoId = ""
+            manualCuePending = false
+            manualDeckBFailed = true
+            notifyManualMixState()
+        }
+    }
+
+    private fun createStandbyPlayerListener(
+        sExo: ExoPlayer,
+        gen: Long,
+        isDrive: Boolean,
+        adaptive: Boolean,
+        prefH: Int,
+        prefAudio: Int,
+    ): Player.Listener = object : Player.Listener {
+        private var appliedAdaptiveVideo = false
+        private var appliedAdaptiveAudio = false
+
+        override fun onPlaybackStateChanged(state: Int) {
+            if (sExo !== standbyPlayer || standbyGen != gen) return
+            if (state == Player.STATE_READY) {
+                standbyReady = true
+                if (manualCuePending && standbyVideoId.isNotBlank()) {
+                    manualCuePending = false
+                    toggleManualDeckBCue(standbyVideoId, standbyIsSpotify)
+                } else if (manualMixActive && manualMixPos > 0.01f && !manualDeckBPlaying) {
+                    syncManualDeckBTempo(sExo)
+                    try {
+                        val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
+                            standbyDjProcessor!!.detectedIntroCueMs
+                        } else 0L
+                        if (cueMs > 0L && sExo.currentPosition < 200L) sExo.seekTo(cueMs)
+                        sExo.playWhenReady = true
+                        manualDeckBPlaying = true
+                        if (manualMixPos >= 0.5f && playerView?.player !== sExo) {
+                            playerView?.player = sExo
+                        }
+                    } catch (_: Throwable) {}
+                    notifyManualMixState()
+                } else {
+                    notifyManualMixState()
+                }
+            } else if (state == Player.STATE_ENDED) {
+                standbyReady = false
+                manualDeckBPlaying = false
+                if (manualDeckBCueAudible && !manualMixActive) {
+                    manualDeckBCueAudible = false
+                    manualGainA = 1.0f
+                    manualGainB = 0.0f
+                    applyVolume()
+                }
+                notifyManualMixState()
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            if (sExo !== standbyPlayer || standbyGen != gen) return
+            if (isDrive) {
+                val (kbps, codec) = readAudioTrackMeta(tracks, isDriveTrack = true)
+                if (kbps > 0) standbyAudioKbps = kbps
+                if (codec.isNotBlank()) standbyAudioCodec = codec
+                val (heights, selectedH) = extractVideoHeights(tracks)
+                if (heights.isNotEmpty()) {
+                    standbyHeightsDesc = heights
+                    if (selectedH > 0) standbyActiveHeight = selectedH
+                }
+                return
+            }
+            if (!adaptive) return
+            if (!appliedAdaptiveAudio) {
+                val hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                if (hasAudio) {
+                    appliedAdaptiveAudio = true
+                    val (kbps, codec) = applyAdaptiveAudioPreset(sExo, tracks, prefAudio)
+                    if (kbps > 0) standbyAudioKbps = kbps
+                    if (codec.isNotBlank()) standbyAudioCodec = codec
+                }
+            }
+            if (!appliedAdaptiveVideo) {
+                val hSet = LinkedHashSet<Int>()
+                for (g in tracks.groups) {
+                    if (g.type != C.TRACK_TYPE_VIDEO) continue
+                    for (i in 0 until g.length) {
+                        val h = g.getTrackFormat(i).height
+                        if (h > 0) hSet.add(YoutubeResolver.normalizeHeight(h))
+                    }
+                }
+                if (hSet.isNotEmpty()) {
+                    appliedAdaptiveVideo = true
+                    val sorted = hSet.sortedDescending()
+                    standbyHeightsDesc = sorted
+                    if (prefH > 0) {
+                        val matchedH = applyAdaptiveManualHeight(sExo, tracks, prefH)
+                        standbySelectedHeight = if (matchedH > 0) matchedH else (sorted.minByOrNull { kotlin.math.abs(it - prefH) } ?: prefH)
+                        standbyActiveHeight = standbySelectedHeight
+                    } else {
+                        standbySelectedHeight = 0
+                    }
+                }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (sExo !== standbyPlayer || standbyGen != gen) return
+            manualDeckBFailed = true
+            manualCuePending = false
+            clearStandbyDeck()
+            notifyManualMixState()
+        }
     }
 
     /**
-     * Pre-downloads & buffers the next queued song on a silent standby ExoPlayer deck
-     * ~20 seconds before crossfade/playback starts, eliminating buffering lag during crossfade.
+     * Pre-downloads & buffers the next queued song (YouTube, Spotify, or Google Drive)
+     * on a silent standby ExoPlayer deck ~20 seconds before crossfade/playback starts,
+     * eliminating buffering lag during track switches and Manual Mix / Crossfade transitions.
      */
     fun prebufferNext(videoId: String?, isSpotifyTrack: Boolean = false) {
-        if (videoId.isNullOrBlank() || videoId.length != 11) {
+        if (!isSupportedPlaybackId(videoId)) {
             clearStandbyDeck()
             return
         }
-        if (videoId == currentVideoId) return
-        if (videoId == standbyVideoId && (standbyPlayer != null || standbyJob?.isActive == true)) {
+        val nonNullId = videoId ?: return
+        if (nonNullId == currentVideoId) return
+        if (nonNullId == standbyVideoId && (standbyPlayer != null || standbyJob?.isActive == true)) {
             return
         }
         clearStandbyDeck()
-        standbyVideoId = videoId
+        standbyVideoId = nonNullId
         standbyIsSpotify = isSpotifyTrack
+        val isDrive = GoogleDriveManager.isDriveVideoKey(nonNullId)
         val gen = ++standbyGen
         standbyJob = scope.launch(Dispatchers.IO) {
             try {
                 AppSettingsStore.awaitLoaded()
                 val prefH = AppSettingsStore.getPreferredQuality(appCtx)
                 val prefAudio = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = isSpotifyTrack)
-                if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@launch
-                val streams = try {
-                    YoutubeResolver.resolveStreams(videoId)
-                } catch (_: Throwable) {
-                    null
-                }
-                if (streams == null || !streams.playable() || !streams.error.isNullOrBlank()) {
+                if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@launch
+
+                if (isDrive) {
+                    val driveId = GoogleDriveManager.extractDriveFileId(nonNullId)
+                    val token = GoogleDriveManager.getAccessTokenOrNull()
+                    val meta = if (driveId != null && token != null) {
+                        GoogleDriveManager.getCachedFile(driveId)
+                            ?: GoogleDriveManager.fetchFileMeta(driveId).getOrNull()
+                    } else null
+                    if (driveId == null || token == null || meta == null) {
+                        withContext(Dispatchers.Main) { failStandbyBuffer(gen, nonNullId) }
+                        return@launch
+                    }
+                    if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@launch
+                    val title = meta.name.ifBlank { "Google Drive Media" }
+                    val inferredCodec = inferDriveCodecLabel(title, meta.mimeType)
+                    val source = buildDriveMediaSource(driveId, title, token)
                     withContext(Dispatchers.Main) {
-                        if (standbyGen == gen && standbyVideoId == videoId) {
-                            standbyJob = null
-                            standbyVideoId = ""
-                            manualCuePending = false
-                            manualDeckBFailed = true
-                            notifyManualMixState()
+                        if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@withContext
+                        val (sTs, sExo, sDj) = createDeck(isStandby = true)
+                        if (sExo == null) {
+                            failStandbyBuffer(gen, nonNullId)
+                            return@withContext
+                        }
+                        try {
+                            sExo.trackSelectionParameters = sExo.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                .clearVideoSizeConstraints()
+                                .setForceLowestBitrate(false)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captionsEnabled)
+                                .build()
+                            val listener = createStandbyPlayerListener(
+                                sExo = sExo,
+                                gen = gen,
+                                isDrive = true,
+                                adaptive = false,
+                                prefH = prefH,
+                                prefAudio = prefAudio,
+                            )
+                            standbyTrackSelector = sTs
+                            standbyDjProcessor = sDj
+                            standbyPlayer = sExo
+                            standbyListener = listener
+                            standbyStreams = null
+                            standbyDriveTitle = title
+                            standbySourceName = "gdrive"
+                            standbyReady = false
+                            standbyHeightsDesc = emptyList()
+                            standbySelectedHeight = 0
+                            standbyActiveHeight = 0
+                            standbyAudioPreset = prefAudio
+                            standbyAudioKbps = 0
+                            standbyAudioCodec = inferredCodec
+                            standbyAudioUrl = null
+
+                            sExo.addListener(listener)
+                            sExo.volume = 0f
+                            sExo.playWhenReady = false
+                            sExo.setMediaSource(source, /* resetPosition = */ true)
+                            sExo.prepare()
+                        } catch (_: Throwable) {
+                            try { sExo.release() } catch (_: Throwable) {}
+                            if (standbyGen == gen) {
+                                manualDeckBFailed = true
+                                manualCuePending = false
+                                clearStandbyDeck()
+                                notifyManualMixState()
+                            }
                         }
                     }
                     return@launch
                 }
-                if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@launch
+
+                val streams = try {
+                    YoutubeResolver.resolveStreams(nonNullId)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (streams == null || !streams.playable() || !streams.error.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) { failStandbyBuffer(gen, nonNullId) }
+                    return@launch
+                }
+                if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@launch
 
                 withContext(Dispatchers.Main) {
-                    if (standbyGen != gen || standbyVideoId != videoId || currentVideoId == videoId) return@withContext
+                    if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@withContext
                     val (sTs, sExo, sDj) = createDeck(isStandby = true)
                     if (sExo == null) return@withContext
                     try {
@@ -2295,97 +2582,21 @@ class ExoYoutubePlayer(context: Context) {
                             option = if (!adaptive) initialOption else null,
                             audioPreset = prefAudio,
                         )
-
-                        var appliedAdaptiveVideo = false
-                        var appliedAdaptiveAudio = false
-                        val listener = object : Player.Listener {
-                            override fun onPlaybackStateChanged(state: Int) {
-                                if (sExo !== standbyPlayer || standbyGen != gen) return
-                                if (state == Player.STATE_READY) {
-                                    standbyReady = true
-                                    if (manualCuePending && standbyVideoId.isNotBlank()) {
-                                        manualCuePending = false
-                                        toggleManualDeckBCue(standbyVideoId, standbyIsSpotify)
-                                    } else if (manualMixActive && manualMixPos > 0.01f && !manualDeckBPlaying) {
-                                        syncManualDeckBTempo(sExo)
-                                        try {
-                                            val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
-                                                standbyDjProcessor!!.detectedIntroCueMs
-                                            } else 0L
-                                            if (cueMs > 0L && sExo.currentPosition < 200L) sExo.seekTo(cueMs)
-                                            sExo.playWhenReady = true
-                                            manualDeckBPlaying = true
-                                            if (manualMixPos >= 0.5f && playerView?.player !== sExo) {
-                                                playerView?.player = sExo
-                                            }
-                                        } catch (_: Throwable) {}
-                                        notifyManualMixState()
-                                    } else {
-                                        notifyManualMixState()
-                                    }
-                                } else if (state == Player.STATE_ENDED) {
-                                    standbyReady = false
-                                    manualDeckBPlaying = false
-                                    if (manualDeckBCueAudible && !manualMixActive) {
-                                        manualDeckBCueAudible = false
-                                        manualGainA = 1.0f
-                                        manualGainB = 0.0f
-                                        applyVolume()
-                                    }
-                                    notifyManualMixState()
-                                }
-                            }
-
-                            override fun onTracksChanged(tracks: Tracks) {
-                                if (sExo !== standbyPlayer || standbyGen != gen) return
-                                if (!adaptive) return
-                                if (!appliedAdaptiveAudio) {
-                                    val hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
-                                    if (hasAudio) {
-                                        appliedAdaptiveAudio = true
-                                        val (kbps, codec) = applyAdaptiveAudioPreset(sExo, tracks, prefAudio)
-                                        if (kbps > 0) standbyAudioKbps = kbps
-                                        if (codec.isNotBlank()) standbyAudioCodec = codec
-                                    }
-                                }
-                                if (!appliedAdaptiveVideo) {
-                                    val hSet = LinkedHashSet<Int>()
-                                    for (g in tracks.groups) {
-                                        if (g.type != C.TRACK_TYPE_VIDEO) continue
-                                        for (i in 0 until g.length) {
-                                            val h = g.getTrackFormat(i).height
-                                            if (h > 0) hSet.add(YoutubeResolver.normalizeHeight(h))
-                                        }
-                                    }
-                                    if (hSet.isNotEmpty()) {
-                                        appliedAdaptiveVideo = true
-                                        val sorted = hSet.sortedDescending()
-                                        standbyHeightsDesc = sorted
-                                        if (prefH > 0) {
-                                            val matchedH = applyAdaptiveManualHeight(sExo, tracks, prefH)
-                                            standbySelectedHeight = if (matchedH > 0) matchedH else (sorted.minByOrNull { kotlin.math.abs(it - prefH) } ?: prefH)
-                                            standbyActiveHeight = standbySelectedHeight
-                                        } else {
-                                            standbySelectedHeight = 0
-                                        }
-                                    }
-                                }
-                            }
-
-                            override fun onPlayerError(error: PlaybackException) {
-                                if (sExo !== standbyPlayer || standbyGen != gen) return
-                                manualDeckBFailed = true
-                                manualCuePending = false
-                                clearStandbyDeck()
-                                notifyManualMixState()
-                            }
-                        }
+                        val listener = createStandbyPlayerListener(
+                            sExo = sExo,
+                            gen = gen,
+                            isDrive = false,
+                            adaptive = adaptive,
+                            prefH = prefH,
+                            prefAudio = prefAudio,
+                        )
 
                         standbyTrackSelector = sTs
                         standbyDjProcessor = sDj
                         standbyPlayer = sExo
                         standbyListener = listener
                         standbyStreams = streams
+                        standbyDriveTitle = null
                         standbySourceName = streams.source
                         standbyReady = false
                         standbyHeightsDesc = chosenHeights
@@ -2412,15 +2623,7 @@ class ExoYoutubePlayer(context: Context) {
                     }
                 }
             } catch (_: Throwable) {
-                withContext(Dispatchers.Main) {
-                    if (standbyGen == gen && standbyVideoId == videoId) {
-                        standbyJob = null
-                        standbyVideoId = ""
-                        manualCuePending = false
-                        manualDeckBFailed = true
-                        notifyManualMixState()
-                    }
-                }
+                withContext(Dispatchers.Main) { failStandbyBuffer(gen, nonNullId) }
             }
         }
     }
@@ -2451,6 +2654,7 @@ class ExoYoutubePlayer(context: Context) {
         standbyListener = null
         standbyVideoId = ""
         standbyStreams = null
+        standbyDriveTitle = null
         standbySourceName = ""
         standbyReady = false
         standbyHeightsDesc = emptyList()
@@ -2479,7 +2683,9 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun detachStandbyForPromotion(videoId: String): PromotedStandbyDeck? {
         val sExo = standbyPlayer ?: return null
-        val sStreams = standbyStreams ?: return null
+        val isDrive = GoogleDriveManager.isDriveVideoKey(videoId)
+        val sStreams = standbyStreams
+        if (!isDrive && sStreams == null) return null
         if (standbyVideoId != videoId) return null
         if (sExo.playbackState == Player.STATE_IDLE || sExo.playbackState == Player.STATE_ENDED) {
             clearStandbyDeck()
@@ -2492,6 +2698,7 @@ class ExoYoutubePlayer(context: Context) {
             djProcessor = standbyDjProcessor ?: DjAudioProcessor().also { configureDjAnalysisFlags(it) },
             player = sExo,
             streams = sStreams,
+            driveTitle = standbyDriveTitle,
             sourceName = standbySourceName,
             heightsDesc = standbyHeightsDesc,
             selectedHeight = standbySelectedHeight,
@@ -2513,6 +2720,7 @@ class ExoYoutubePlayer(context: Context) {
         standbyListener = null
         standbyVideoId = ""
         standbyStreams = null
+        standbyDriveTitle = null
         standbySourceName = ""
         standbyReady = false
         standbyHeightsDesc = emptyList()
@@ -2566,7 +2774,7 @@ class ExoYoutubePlayer(context: Context) {
         activeAudioKbps = promoted.audioKbps
         activeAudioCodec = promoted.audioCodec
         selectedAudioOptionUrl = promoted.audioUrl
-        hasCaptionsTrack = promoted.streams.captions.isNotEmpty()
+        hasCaptionsTrack = promoted.streams?.captions?.isNotEmpty() == true
         appliedInitialTrackGen = if (promoted.heightsDesc.isNotEmpty()) gen else -1L
         appliedInitialAudioGen = if (promoted.audioKbps > 0 || promoted.audioCodec.isNotBlank()) gen else -1L
         pendingPlayState = null
@@ -2586,7 +2794,7 @@ class ExoYoutubePlayer(context: Context) {
         configureDjAnalysisFlags(mainDjProcessor)
         player = sExo
         attachMainPlayerListener(sExo)
-        applyTrackLoudnessNormalization(promoted.streams.loudnessDb)
+        applyTrackLoudnessNormalization(promoted.streams?.loudnessDb)
         applyVolume()
         applyEffectivePlaybackSpeed()
 
@@ -2613,14 +2821,18 @@ class ExoYoutubePlayer(context: Context) {
         }
 
         onActiveExoPlayerChanged?.invoke(sExo)
-        promoted.streams.title?.takeIf { it.isNotBlank() }?.let { title ->
+        val resolvedTitle = promoted.streams?.title ?: promoted.driveTitle
+        val resolvedAuthor = promoted.streams?.author ?: if (promoted.driveTitle != null) "Google Drive" else null
+        resolvedTitle?.takeIf { it.isNotBlank() }?.let { title ->
             onTitleResolved?.invoke(promoted.videoId, title)
         }
-        ActivePlayerBridge.updateMetadata(promoted.streams.title, promoted.streams.author)
+        ActivePlayerBridge.updateMetadata(resolvedTitle, resolvedAuthor)
         onCaptionsAvailabilityChanged?.invoke(hasCaptionsTrack, captionsEnabled)
         onStatus?.invoke("")
         if (promoted.heightsDesc.isNotEmpty()) {
             onQualitiesChanged?.invoke(promoted.heightsDesc, selectedHeight, activeLiveHeight)
+        } else if (promoted.streams == null) {
+            onQualitiesChanged?.invoke(emptyList(), 0, 0)
         }
         notifyAudioQualityChanged(promoted.streams)
     }
@@ -2984,8 +3196,8 @@ class ExoYoutubePlayer(context: Context) {
             return
         }
 
-        val streamUrl = GoogleDriveManager.mediaStreamUrl(driveId)
         val title = meta.name.ifBlank { "Google Drive Media" }
+        val inferredCodec = inferDriveCodecLabel(title, meta.mimeType)
 
         withContext(Dispatchers.Main) {
             if (pendingTarget != videoId || resolveGen != gen) return@withContext
@@ -3003,26 +3215,13 @@ class ExoYoutubePlayer(context: Context) {
                 availableHeights = emptyList()
                 selectedHeight = 0
                 activeLiveHeight = 0
+                activeAudioKbps = 0
+                activeAudioCodec = inferredCodec
                 hasCaptionsTrack = false
                 onCaptionsAvailabilityChanged?.invoke(false, captionsEnabled)
+                notifyAudioQualityChanged(null)
 
-                val httpFactory = CronetNetwork.buildHttpDataSourceFactory(
-                    context = appCtx,
-                    userAgent = "WatchParty/1.1.4 (Android)",
-                    useWebHeaders = false,
-                    cookieHeader = null,
-                    extraHeaders = mapOf("Authorization" to "Bearer $token"),
-                )
-                val dsFactory = DefaultDataSource.Factory(appCtx, httpFactory)
-                val itemMeta = MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist("Google Drive")
-                    .build()
-                val mediaItem = MediaItem.Builder()
-                    .setUri(streamUrl)
-                    .setMediaMetadata(itemMeta)
-                    .build()
-                val source = ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mediaItem)
+                val source = buildDriveMediaSource(driveId, title, token)
 
                 val queuedPlay = pendingPlayState
                 val queuedSeek = pendingSeekMs

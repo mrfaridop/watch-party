@@ -197,6 +197,7 @@ internal fun VideoPlayerOverlay(
     activeAudioKbps: Int,
     activeAudioCodec: String,
     isSpotifyTrack: Boolean,
+    isDriveTrack: Boolean = false,
     zoomFill: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -633,7 +634,9 @@ internal fun VideoPlayerOverlay(
                     selectedQuality = selectedQuality,
                     activeQuality = activeQuality,
                     selectedAudioQuality = selectedAudioQuality,
+                    activeAudioCodec = activeAudioCodec,
                     isSpotifyTrack = isSpotifyTrack,
+                    isDriveTrack = isDriveTrack,
                     hasQualities = availableQualities.isNotEmpty(),
                     captionsAvailable = captionsAvailable,
                     captionsEnabled = captionsEnabled,
@@ -686,6 +689,7 @@ internal fun VideoPlayerOverlay(
             activeAudioKbps = activeAudioKbps,
             activeAudioCodec = activeAudioCodec,
             isSpotifyTrack = isSpotifyTrack,
+            isDriveTrack = isDriveTrack,
             accentColor = accentColor,
             onSelect = { h ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -961,7 +965,9 @@ private fun BottomPlayerBar(
     selectedQuality: Int,
     activeQuality: Int,
     selectedAudioQuality: Int,
+    activeAudioCodec: String = "",
     isSpotifyTrack: Boolean,
+    isDriveTrack: Boolean = false,
     hasQualities: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -1018,6 +1024,12 @@ private fun BottomPlayerBar(
             ) {
                 run {
                     val qLabel = when {
+                        isDriveTrack && hasQualities ->
+                            if (selectedQuality == 0 && activeQuality > 0) "Original (${activeQuality}p)"
+                            else if (selectedQuality > 0) "${selectedQuality}p"
+                            else "Original"
+                        isDriveTrack ->
+                            activeAudioCodec.substringBefore(" ·").ifBlank { "Original" }
                         isSpotifyTrack && selectedAudioQuality != AudioQualityPreset.AUTO ->
                             AudioQualityPreset.shortLabel(selectedAudioQuality)
                         !hasQualities ->
@@ -1248,6 +1260,7 @@ internal fun QualityPickerDialog(
     activeAudioKbps: Int,
     activeAudioCodec: String,
     isSpotifyTrack: Boolean,
+    isDriveTrack: Boolean = false,
     accentColor: Color = Wa.Green,
     onSelect: (Int) -> Unit,
     onSelectAudio: (Int) -> Unit,
@@ -1257,17 +1270,25 @@ internal fun QualityPickerDialog(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetScope = rememberCoroutineScope()
     val hasVideoOptions = qualities.isNotEmpty()
-    // Default to Audio tab when a Spotify song is playing (or when no video tiers exist);
+    // Default to Audio tab when a Spotify/Drive audio song is playing (or when no video tiers exist);
     // user can still 1-tap toggle between Video & Audio inside the exact same bottom sheet.
-    var activeTab by remember(isSpotifyTrack, hasVideoOptions) {
-        mutableIntStateOf(if (isSpotifyTrack || !hasVideoOptions) 1 else 0)
+    var activeTab by remember(isSpotifyTrack, isDriveTrack, hasVideoOptions) {
+        mutableIntStateOf(if (isSpotifyTrack || (isDriveTrack && !hasVideoOptions) || !hasVideoOptions) 1 else 0)
     }
     val spotifyGreen = Color(0xFF1DB954)
     val youtubeRed = Color(0xFFFF3B30)
     val videoAccent = wp.accent
     val audioAccent = if (isSpotifyTrack) spotifyGreen else wp.accent
-    val sourceDotColor = if (isSpotifyTrack) spotifyGreen else youtubeRed
-    val audioTabTitle = if (isSpotifyTrack) "Spotify Audio" else "YouTube Audio"
+    val sourceDotColor = when {
+        isDriveTrack -> wp.accent
+        isSpotifyTrack -> spotifyGreen
+        else -> youtubeRed
+    }
+    val audioTabTitle = when {
+        isDriveTrack -> "Google Drive"
+        isSpotifyTrack -> "Spotify Audio"
+        else -> "YouTube Audio"
+    }
     val autoHint = stringResource(R.string.quality_auto_hint)
     val lowHint = stringResource(R.string.quality_low_hint)
 
@@ -1367,6 +1388,12 @@ internal fun QualityPickerDialog(
                         selectedQuality == 0 && activeQuality > 0 -> "  ·  Auto (${activeQuality}p)"
                         selectedQuality == 0 -> "  ·  Auto"
                         else -> "  ·  ${selectedQuality}p"
+                    }
+                } else if (isDriveTrack) {
+                    buildString {
+                        append("  ·  Original")
+                        if (activeAudioCodec.isNotBlank()) append(" · $activeAudioCodec")
+                        if (activeAudioKbps > 0) append(" ($activeAudioKbps kbps)")
                     }
                 } else {
                     val presetName = AudioQualityPreset.shortLabel(selectedAudioQuality)
@@ -1580,18 +1607,23 @@ internal fun QualityPickerDialog(
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            text = if (isSpotifyTrack) "Spotify Song Audio" else "YouTube Song Audio",
+                            text = when {
+                                isDriveTrack -> "Google Drive Original File"
+                                isSpotifyTrack -> "Spotify Song Audio"
+                                else -> "YouTube Song Audio"
+                            },
                             color = wp.ink,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.SansSerif,
                         )
                         Spacer(Modifier.weight(1f))
-                        if (activeAudioKbps > 0) {
-                            val liveText = if (activeAudioCodec.isNotBlank()) {
-                                "Live: $activeAudioKbps kbps · $activeAudioCodec"
-                            } else {
-                                "Live: $activeAudioKbps kbps"
+                        if (activeAudioKbps > 0 || (isDriveTrack && activeAudioCodec.isNotBlank())) {
+                            val liveText = when {
+                                activeAudioKbps > 0 && activeAudioCodec.isNotBlank() ->
+                                    "Live: $activeAudioKbps kbps · $activeAudioCodec"
+                                activeAudioKbps > 0 -> "Live: $activeAudioKbps kbps"
+                                else -> "Live: $activeAudioCodec"
                             }
                             Text(
                                 text = liveText,
@@ -1604,56 +1636,107 @@ internal fun QualityPickerDialog(
                     }
                     HorizontalDivider(color = wp.line.copy(alpha = 0.5f))
 
-                    audioRows.forEachIndexed { idx, row ->
-                        val isSelected = row.preset == selectedAudioQuality
+                    if (isDriveTrack) {
+                        val codecBase = activeAudioCodec.substringBefore(" ·")
+                        val driveTitle = if (codecBase.isNotBlank()) "Original $codecBase" else "Original Quality"
+                        val driveTag = when {
+                            activeAudioKbps > 0 -> "Direct · $activeAudioKbps kbps"
+                            else -> "Direct · No Compression"
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isSelected) audioAccent.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { closeWith { onSelectAudio(row.preset) } }
-                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                                .background(audioAccent.copy(alpha = 0.14f))
+                                .clickable { closeWith {} }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = "Selected",
-                                        tint = audioAccent,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Selected",
+                                    tint = audioAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = row.title,
-                                        color = if (isSelected) audioAccent else wp.ink,
+                                        text = driveTitle,
+                                        color = audioAccent,
                                         fontSize = 15.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.SansSerif,
                                     )
-                                    if (row.tag.isNotBlank()) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = row.tag,
-                                            color = wp.muted,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = FontFamily.SansSerif,
-                                        )
-                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = driveTag,
+                                        color = wp.muted,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.SansSerif,
+                                    )
                                 }
                                 Text(
-                                    text = row.subtitle,
+                                    text = "Raw file streamed directly from Google Drive (32-bit Float pipeline)",
                                     color = wp.muted,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.SansSerif,
                                 )
                             }
                         }
-                        if (idx == 0) {
-                            HorizontalDivider(color = wp.line.copy(alpha = 0.5f))
+                    } else {
+                        audioRows.forEachIndexed { idx, row ->
+                            val isSelected = row.preset == selectedAudioQuality
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isSelected) audioAccent.copy(alpha = 0.14f) else Color.Transparent)
+                                    .clickable { closeWith { onSelectAudio(row.preset) } }
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "Selected",
+                                            tint = audioAccent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = row.title,
+                                            color = if (isSelected) audioAccent else wp.ink,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontFamily = FontFamily.SansSerif,
+                                        )
+                                        if (row.tag.isNotBlank()) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = row.tag,
+                                                color = wp.muted,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = FontFamily.SansSerif,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = row.subtitle,
+                                        color = wp.muted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.SansSerif,
+                                    )
+                                }
+                            }
+                            if (idx == 0) {
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.5f))
+                            }
                         }
                     }
                 }
@@ -1805,6 +1888,7 @@ internal fun FullscreenPlayerScreen(
     activeAudioKbps: Int,
     activeAudioCodec: String,
     isSpotifyTrack: Boolean,
+    isDriveTrack: Boolean = false,
     zoomFill: Boolean,
     captionsAvailable: Boolean,
     captionsEnabled: Boolean,
@@ -1908,6 +1992,7 @@ internal fun FullscreenPlayerScreen(
                 activeAudioKbps = activeAudioKbps,
                 activeAudioCodec = activeAudioCodec,
                 isSpotifyTrack = isSpotifyTrack,
+                isDriveTrack = isDriveTrack,
                 zoomFill = zoomFill,
                 captionsAvailable = captionsAvailable,
                 captionsEnabled = captionsEnabled,

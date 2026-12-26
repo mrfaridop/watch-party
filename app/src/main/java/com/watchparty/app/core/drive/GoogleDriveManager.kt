@@ -184,6 +184,11 @@ object GoogleDriveManager {
         return metaCache[fid]?.name?.takeIf { it.isNotBlank() }
     }
 
+    fun getCachedFile(fileIdOrKey: String): DriveFileItem? {
+        val fid = extractDriveFileId(fileIdOrKey) ?: return null
+        return metaCache[fid]
+    }
+
     fun clearSession(sessionExpired: Boolean = false) {
         accessToken = null
         _state.update {
