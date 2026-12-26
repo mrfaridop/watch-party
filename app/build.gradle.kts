@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 145
-        versionName = "1.1.29"
+        versionCode = 146
+        versionName = "1.1.30"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.29 (Build 145): Added live 1min 10s duration timers on On Call, Busy, and Cam On pills in Admin Devices, fixed Make Admin button wrapping with FlowRow, and improved instant background call/camera status sync.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.30 (Build 146): Fixes removed devices not re-registering in Admin Dashboard on check-in and permanently deletes group rooms from Firestore and local storage so removed groups do not reappear on sync.")
     }
 
     val unifiedKeystoreB64 = (

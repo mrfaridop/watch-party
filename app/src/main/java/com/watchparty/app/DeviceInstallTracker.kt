@@ -28,6 +28,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.watchparty.app.core.keepalive.LiveAppMonitorService
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -958,6 +959,75 @@ class DeviceInstallTracker(private val appContext: Context) {
             return "${uidClean}_${deviceKey}".take(64)
         }
 
+        private suspend fun upsertDeviceInstallRecord(
+            docRef: DocumentReference,
+            createPayload: Map<String, Any>,
+            updatePayload: Map<String, Any>,
+            baseCreatePayload: Map<String, Any>,
+            baseUpdatePayload: Map<String, Any>,
+            hasOptionalTelemetry: Boolean,
+        ) {
+            // Always try update() first: avoids an unnecessary pre-read and prevents
+            // stale offline cache from misreporting an existing document as missing
+            // (which would violate firstSeenAt immutability on set()).
+            val docDefinitelyMissing = try {
+                docRef.update(updatePayload).await()
+                return
+            } catch (fe: FirebaseFirestoreException) {
+                if (
+                    fe.code != FirebaseFirestoreException.Code.NOT_FOUND &&
+                    fe.code != FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    throw fe
+                }
+                fe.code == FirebaseFirestoreException.Code.NOT_FOUND
+            }
+
+            // When a device record was deleted, Firestore evaluates allow update on null resource
+            // and returns PERMISSION_DENIED (not NOT_FOUND). Try full createPayload before trimmed
+            // updates so removed devices immediately re-register under allow create, while existing
+            // docs blocked by older rules reject set() on firstSeenAt and fall back to trimmed updates.
+            val noTimerCreatePayload = HashMap(createPayload).apply {
+                remove("callStatusSinceMs")
+                remove("cameraStatusSinceMs")
+            }
+            val noTimerUpdatePayload = HashMap(updatePayload).apply {
+                remove("callStatusSinceMs")
+                remove("cameraStatusSinceMs")
+            }
+            val attempts = buildList<Pair<Boolean, Map<String, Any>>> {
+                add(true to createPayload)
+                if (!docDefinitelyMissing && noTimerUpdatePayload.size != updatePayload.size) {
+                    add(false to noTimerUpdatePayload)
+                }
+                if (noTimerCreatePayload.size != createPayload.size) {
+                    add(true to noTimerCreatePayload)
+                }
+                if (hasOptionalTelemetry) {
+                    if (!docDefinitelyMissing) {
+                        add(false to baseUpdatePayload)
+                    }
+                    add(true to baseCreatePayload)
+                }
+            }
+            var lastError: FirebaseFirestoreException? = null
+            for ((isCreate, payload) in attempts) {
+                try {
+                    if (isCreate) docRef.set(payload).await() else docRef.update(payload).await()
+                    return
+                } catch (err: FirebaseFirestoreException) {
+                    if (
+                        err.code != FirebaseFirestoreException.Code.NOT_FOUND &&
+                        err.code != FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        throw err
+                    }
+                    lastError = err
+                }
+            }
+            if (lastError != null) throw lastError
+        }
+
         suspend fun checkInNow(
             appContext: Context,
             firestore: FirebaseFirestore,
@@ -1114,57 +1184,14 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["appsUpdatedAtMs"] = FieldValue.delete()
                 }
 
-                // Always try update() first: avoids an unnecessary pre-read and prevents
-                // stale offline cache from misreporting an existing document as missing
-                // (which would violate firstSeenAt immutability on set()).
-                try {
-                    docRef.update(updatePayload).await()
-                } catch (fe: FirebaseFirestoreException) {
-                    if (
-                        fe.code == FirebaseFirestoreException.Code.NOT_FOUND ||
-                        fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                    ) {
-                        val noTimerUpdatePayload = HashMap(updatePayload).apply {
-                            remove("callStatusSinceMs")
-                            remove("cameraStatusSinceMs")
-                        }
-                        val noTimerCreatePayload = HashMap(createPayload).apply {
-                            remove("callStatusSinceMs")
-                            remove("cameraStatusSinceMs")
-                        }
-                        try {
-                            if (fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
-                                noTimerUpdatePayload.size != updatePayload.size
-                            ) {
-                                docRef.update(noTimerUpdatePayload).await()
-                            } else {
-                                docRef.set(createPayload).await()
-                            }
-                        } catch (setErr: FirebaseFirestoreException) {
-                            if (hasOptionalTelemetry && setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                                // Live Firestore rules may not allow optional telemetry fields yet: keep check-ins alive.
-                                Log.w(TAG, "Optional telemetry rejected by rules; retrying check-in without them")
-                                try {
-                                    docRef.update(baseUpdatePayload).await()
-                                } catch (retryErr: FirebaseFirestoreException) {
-                                    if (retryErr.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                                        docRef.set(baseCreatePayload).await()
-                                    } else {
-                                        throw retryErr
-                                    }
-                                }
-                            } else if (setErr.code == FirebaseFirestoreException.Code.NOT_FOUND &&
-                                noTimerCreatePayload.size != createPayload.size
-                            ) {
-                                docRef.set(noTimerCreatePayload).await()
-                            } else {
-                                throw setErr
-                            }
-                        }
-                    } else {
-                        throw fe
-                    }
-                }
+                upsertDeviceInstallRecord(
+                    docRef = docRef,
+                    createPayload = createPayload,
+                    updatePayload = updatePayload,
+                    baseCreatePayload = baseCreatePayload,
+                    baseUpdatePayload = baseUpdatePayload,
+                    hasOptionalTelemetry = hasOptionalTelemetry,
+                )
                 AppSettingsStore.recordCheckin(appContext, localNow, sig)
                 true
             } catch (ce: CancellationException) {

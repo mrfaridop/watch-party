@@ -1645,7 +1645,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteGroupRoom(roomCode: String) {
-        com.watchparty.app.core.sync.GroupRoomManager.deleteGroupLocal(appContext, roomCode)
+        com.watchparty.app.core.sync.GroupRoomManager.deleteGroup(appContext, roomCode)
     }
 
     fun sendReaction(emoji: String) {
