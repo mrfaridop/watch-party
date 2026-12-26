@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 144
-        versionName = "1.1.28"
+        versionCode = 145
+        versionName = "1.1.29"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.28 (Build 144): Automatically enables read-only link sharing on played or queued Google Drive files so friends can stream without signing in, and fixes YouTube initial load and 3.2s sync timing so tracks no longer restart after 2-3 seconds.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.29 (Build 145): Added live 1min 10s duration timers on On Call, Busy, and Cam On pills in Admin Devices, fixed Make Admin button wrapping with FlowRow, and improved instant background call/camera status sync.")
     }
 
     val unifiedKeystoreB64 = (

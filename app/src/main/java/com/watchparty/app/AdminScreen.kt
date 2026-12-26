@@ -338,6 +338,20 @@ fun AdminScreen(
     LaunchedEffect(devicesState.lastLoadedAtMs) {
         nowTs = ServerClock.nowMs()
     }
+    val hasActiveCallOrCam = remember(devicesState.devices, callStatusTarget) {
+        callStatusTarget != null || devicesState.devices.any {
+            it.callStatus == "sim" || it.callStatus == "voip" || it.cameraStatus == "on"
+        }
+    }
+    var liveTimerNowMs by remember { mutableLongStateOf(ServerClock.nowMs()) }
+    LaunchedEffect(hasActiveCallOrCam, devicesState.lastLoadedAtMs) {
+        liveTimerNowMs = ServerClock.nowMs()
+        if (!hasActiveCallOrCam) return@LaunchedEffect
+        while (true) {
+            delay(1_000L)
+            liveTimerNowMs = ServerClock.nowMs()
+        }
+    }
     val blockedUids = remember(adminState.blockedUsers) { adminState.blockedUsers.map { it.uid }.toSet() }
     val coAdminUids = remember(adminState.coAdmins) { adminState.coAdmins.map { it.uid }.toSet() }
     val latestBuildCode = maxOf(updateState.currentVersionCode, updateState.latestRelease?.versionCode ?: 0)
@@ -559,6 +573,7 @@ fun AdminScreen(
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
                         },
+                        liveTimerNowMs = liveTimerNowMs,
                     )
 
                     2 -> Column(
@@ -800,6 +815,12 @@ fun AdminScreen(
             "voip" -> "Busy"
             else -> "Free"
         }
+        val callDur = if (freshDev.callStatus == "sim" || freshDev.callStatus == "voip") {
+            formatLiveStatusDuration(freshDev.callStatusSinceMs, liveTimerNowMs)
+        } else {
+            ""
+        }
+        val statusBadgeLabel = if (callDur.isNotEmpty()) "$statusLabel · $callDur" else statusLabel
         val isOwnTarget = freshDev.uid == googleAccount.uid
         val usageGranted = if (isOwnTarget) {
             DeviceInstallTracker.hasUsageAccessPermission(context)
@@ -892,7 +913,7 @@ fun AdminScreen(
                             }
                         }
                     }
-                    MiniBadge(text = statusLabel, color = statusColor)
+                    MiniBadge(text = statusBadgeLabel, color = statusColor)
                 }
             },
             text = {
@@ -921,15 +942,25 @@ fun AdminScreen(
                                 color = camTint,
                                 modifier = Modifier.size(14.dp),
                             )
+                            val camDur = if (camOn) formatLiveStatusDuration(freshDev.cameraStatusSinceMs, liveTimerNowMs) else ""
+                            val camBadgeLabel = when {
+                                camOn && camDur.isNotEmpty() -> "Cam On · $camDur"
+                                camOn -> "Cam On"
+                                else -> "Cam Off"
+                            }
                             Text(
-                                text = if (camOn) "Camera is currently ON" else "Camera is OFF",
+                                text = when {
+                                    camOn && camDur.isNotEmpty() -> "Camera is currently ON ($camDur)"
+                                    camOn -> "Camera is currently ON"
+                                    else -> "Camera is OFF"
+                                },
                                 color = wp.ink,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f),
                             )
                             MiniBadge(
-                                text = if (camOn) "Cam On" else "Cam Off",
+                                text = camBadgeLabel,
                                 color = camTint,
                             )
                         }
@@ -1704,6 +1735,7 @@ private fun AdminDevicesTab(
     onCallStatusClick: (InstalledDeviceInfo) -> Unit,
     onMicClick: (InstalledDeviceInfo) -> Unit,
     onCleanDuplicates: () -> Unit,
+    liveTimerNowMs: Long = nowTs,
 ) {
     val context = LocalContext.current
     val wp = LocalWpColors.current
@@ -2113,36 +2145,42 @@ private fun AdminDevicesTab(
                     }
 
                     if (isOwnerEmail || !isSelf) {
-                        Row(
+                        val isTalkingWithDev = liveTalkState.active && liveTalkState.peerUid == dev.uid
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            val isTalkingWithDev = liveTalkState.active && liveTalkState.peerUid == dev.uid
-                            if (isOwnerEmail) {
-                                MiniBadge("Primary Owner", greenInk)
+                            if (isOwnerEmail || !isSelf) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (isOwnerEmail) {
+                                        MiniBadge("Primary Owner", greenInk)
+                                    }
+                                    if (!isSelf) {
+                                        MiniCallStatusBadge(
+                                            callStatus = dev.callStatus,
+                                            sinceMs = dev.callStatusSinceMs,
+                                            nowMs = liveTimerNowMs,
+                                            onClick = { onCallStatusClick(dev) },
+                                        )
+                                        MiniCameraStatusBadge(
+                                            cameraStatus = dev.cameraStatus,
+                                            sinceMs = dev.cameraStatusSinceMs,
+                                            nowMs = liveTimerNowMs,
+                                            onClick = { onCallStatusClick(dev) },
+                                        )
+                                    }
+                                }
                             }
                             if (!isSelf) {
-                                if (isOwnerEmail) {
-                                    Spacer(Modifier.width(4.dp))
-                                } else {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .then(if (isOwnerEmail) Modifier.weight(1f) else Modifier)
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, if (isOwnerEmail) Alignment.End else Alignment.Start),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    MiniCallStatusBadge(
-                                        callStatus = dev.callStatus,
-                                        onClick = { onCallStatusClick(dev) },
-                                    )
-                                    MiniCameraStatusBadge(
-                                        cameraStatus = dev.cameraStatus,
-                                        onClick = { onCallStatusClick(dev) },
-                                    )
                                     MiniMicButton(
                                         active = isTalkingWithDev,
                                         enabled = !busy,
@@ -3025,9 +3063,24 @@ private fun MiniMicButton(
     }
 }
 
+private fun formatLiveStatusDuration(sinceMs: Long, nowMs: Long): String {
+    if (sinceMs <= 0L) return ""
+    val totalSec = ((nowMs - sinceMs) / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        hrs > 0L -> "${hrs}h ${mins}min ${secs}s"
+        mins > 0L -> "${mins}min ${secs}s"
+        else -> "${secs}s"
+    }
+}
+
 @Composable
 private fun MiniCallStatusBadge(
     callStatus: String,
+    sinceMs: Long = 0L,
+    nowMs: Long = 0L,
     onClick: () -> Unit = {},
 ) {
     if (callStatus != "sim" && callStatus != "voip" && callStatus != "idle") return
@@ -3036,11 +3089,13 @@ private fun MiniCallStatusBadge(
         "voip" -> Color(0xFFFFB74D)
         else -> Color(0xFF25D366)
     }
-    val label = when (callStatus) {
+    val baseLabel = when (callStatus) {
         "sim" -> "On Call"
         "voip" -> "Busy"
         else -> "Free"
     }
+    val dur = if (callStatus == "sim" || callStatus == "voip") formatLiveStatusDuration(sinceMs, nowMs) else ""
+    val label = if (dur.isNotEmpty()) "$baseLabel · $dur" else baseLabel
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -3063,6 +3118,7 @@ private fun MiniCallStatusBadge(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -3113,12 +3169,19 @@ private fun CameraStatusVectorIcon(
 @Composable
 private fun MiniCameraStatusBadge(
     cameraStatus: String,
+    sinceMs: Long = 0L,
+    nowMs: Long = 0L,
     onClick: () -> Unit = {},
 ) {
     if (cameraStatus != "on" && cameraStatus != "off") return
     val active = cameraStatus == "on"
     val tint = if (active) Color(0xFFFF6B6B) else Color(0xFF94A3B8)
-    val label = if (active) "Cam On" else "Cam Off"
+    val dur = if (active) formatLiveStatusDuration(sinceMs, nowMs) else ""
+    val label = when {
+        active && dur.isNotEmpty() -> "Cam On · $dur"
+        active -> "Cam On"
+        else -> "Cam Off"
+    }
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -3140,6 +3203,7 @@ private fun MiniCameraStatusBadge(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }

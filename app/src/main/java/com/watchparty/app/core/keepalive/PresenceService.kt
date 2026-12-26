@@ -202,6 +202,7 @@ class PresenceService : Service() {
     private var networkRegisteredAtMs: Long = 0L
     private var userPresentReceiverRegistered = false
     private var cameraSyncDebounceJob: Job? = null
+    private var callSyncDebounceJob: Job? = null
 
     @Volatile
     private var lastTickElapsedMs: Long = 0L
@@ -239,21 +240,40 @@ class PresenceService : Service() {
         DeviceHeartbeatWorker.schedulePeriodic(this)
         registerWakeCallbacks()
         DeviceInstallTracker.setCameraStatusChangeListener(applicationContext) {
-            if (AppSettingsStore.shareCallStatusEnabledFlow.value) {
-                cameraSyncDebounceJob?.cancel()
-                cameraSyncDebounceJob = scope.launch {
-                    delay(350L)
-                    runHeartbeatTick(
-                        refreshExtras = false,
-                        reattachListeners = false,
-                        pollServerNow = false,
-                        minSpacingMs = 2_000L,
-                    )
-                }
-            }
+            scheduleTelemetryStateSync(isCamera = true)
+        }
+        DeviceInstallTracker.setCallStatusChangeListener(applicationContext) {
+            scheduleTelemetryStateSync(isCamera = false)
         }
         sRunning = false
         _runningFlow.value = false
+    }
+
+    private fun scheduleTelemetryStateSync(isCamera: Boolean) {
+        if (!AppSettingsStore.shareCallStatusEnabledFlow.value) return
+        if (isCamera) {
+            cameraSyncDebounceJob?.cancel()
+            cameraSyncDebounceJob = scope.launch {
+                delay(350L)
+                runHeartbeatTick(
+                    refreshExtras = false,
+                    reattachListeners = false,
+                    pollServerNow = false,
+                    minSpacingMs = 0L,
+                )
+            }
+        } else {
+            callSyncDebounceJob?.cancel()
+            callSyncDebounceJob = scope.launch {
+                delay(350L)
+                runHeartbeatTick(
+                    refreshExtras = false,
+                    reattachListeners = false,
+                    pollServerNow = false,
+                    minSpacingMs = 0L,
+                )
+            }
+        }
     }
 
     private fun registerWakeCallbacks() {
@@ -634,7 +654,10 @@ class PresenceService : Service() {
         _runningFlow.value = false
         cameraSyncDebounceJob?.cancel()
         cameraSyncDebounceJob = null
+        callSyncDebounceJob?.cancel()
+        callSyncDebounceJob = null
         DeviceInstallTracker.setCameraStatusChangeListener(applicationContext, null)
+        DeviceInstallTracker.setCallStatusChangeListener(applicationContext, null)
         unregisterWakeCallbacks()
         heartbeatJob?.cancel()
         heartbeatJob = null

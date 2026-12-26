@@ -66,7 +66,9 @@ data class InstalledDeviceInfo(
     val bluetoothBatteryPercent: Int = -1,
     val bluetoothName: String = "",
     val callStatus: String = "",
+    val callStatusSinceMs: Long = 0L,
     val cameraStatus: String = "",
+    val cameraStatusSinceMs: Long = 0L,
     val usageAccessGranted: Boolean = false,
     val notifAccessGranted: Boolean = false,
     val currentApp: String = "",
@@ -143,6 +145,101 @@ class DeviceInstallTracker(private val appContext: Context) {
         @Volatile private var onCameraStatusChangedListener: ((String) -> Unit)? = null
         private var cameraMonitorThread: HandlerThread? = null
 
+        private const val TELEMETRY_CLOCK_PREFS = "wp_live_telemetry_clocks"
+        private val telemetryClockLock = Any()
+        private val callMonitorLock = Any()
+        @Volatile private var callMonitorRegistered = false
+        @Volatile private var lastKnownCallStatus = ""
+        @Volatile private var onCallStatusChangedListener: ((String) -> Unit)? = null
+        private var audioModeChangedListener: Any? = null
+
+        fun setCallStatusChangeListener(
+            context: Context,
+            listener: ((String) -> Unit)?,
+        ) {
+            onCallStatusChangedListener = listener
+            if (listener != null) {
+                registerCallStatusMonitor(context)
+            }
+        }
+
+        fun registerCallStatusMonitor(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            if (callMonitorRegistered) return
+            val appCtx = context.applicationContext ?: return
+            synchronized(callMonitorLock) {
+                if (callMonitorRegistered) return
+                try {
+                    val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    if (am == null) {
+                        callMonitorRegistered = true
+                        return
+                    }
+                    lastKnownCallStatus = mapAudioModeToCallStatus(am.mode)
+                    val modeListener = AudioManager.OnModeChangedListener { mode ->
+                        if (!AppSettingsStore.shareCallStatusEnabledFlow.value) return@OnModeChangedListener
+                        val next = mapAudioModeToCallStatus(mode)
+                        val prev = lastKnownCallStatus
+                        lastKnownCallStatus = next
+                        if (prev != next) {
+                            onCallStatusChangedListener?.invoke(next)
+                        }
+                    }
+                    am.addOnModeChangedListener(ContextCompat.getMainExecutor(appCtx), modeListener)
+                    audioModeChangedListener = modeListener
+                    callMonitorRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Call mode monitor skipped: ${t.message}")
+                    callMonitorRegistered = true
+                }
+            }
+        }
+
+        private fun mapAudioModeToCallStatus(mode: Int): String = when (mode) {
+            AudioManager.MODE_IN_CALL,
+            AudioManager.MODE_RINGTONE,
+            -> "sim"
+            AudioManager.MODE_IN_COMMUNICATION -> {
+                if (com.watchparty.app.core.voice.AdminLiveTalkManager.state.value.active) {
+                    "idle"
+                } else {
+                    "voip"
+                }
+            }
+            else -> "idle"
+        }
+
+        private fun resolveActiveSinceMs(
+            appContext: Context,
+            key: String,
+            currentState: String,
+            isActive: Boolean,
+            nowMs: Long,
+        ): Long {
+            synchronized(telemetryClockLock) {
+                val prefs = runCatching {
+                    appContext.getSharedPreferences(TELEMETRY_CLOCK_PREFS, Context.MODE_PRIVATE)
+                }.getOrNull() ?: return if (isActive) nowMs.coerceAtLeast(1L) else 0L
+                val prevState = prefs.getString("${key}_state", "").orEmpty()
+                val prevSince = prefs.getLong("${key}_since", 0L)
+                if (!isActive) {
+                    if (prevState.isNotEmpty() || prevSince > 0L) {
+                        prefs.edit().remove("${key}_state").remove("${key}_since").apply()
+                    }
+                    return 0L
+                }
+                if (prevState == currentState && prevSince > 0L && prevSince <= nowMs + 60_000L) {
+                    return prevSince
+                }
+                val stamped = nowMs.coerceAtLeast(1L)
+                prefs.edit()
+                    .putString("${key}_state", currentState)
+                    .putLong("${key}_since", stamped)
+                    .apply()
+                return stamped
+            }
+        }
+
         fun setCameraStatusChangeListener(
             context: Context,
             listener: ((String) -> Unit)?,
@@ -199,7 +296,7 @@ class DeviceInstallTracker(private val appContext: Context) {
             val next = if (busyCameraIds.isNotEmpty()) "on" else "off"
             val prev = lastKnownCameraStatus
             lastKnownCameraStatus = next
-            if (prev.isNotEmpty() && prev != next) {
+            if (prev != next && (prev.isNotEmpty() || next == "on")) {
                 onCameraStatusChangedListener?.invoke(next)
             }
         }
@@ -209,7 +306,10 @@ class DeviceInstallTracker(private val appContext: Context) {
             registerCameraStatusMonitor(appContext)
             if (!hasCameraHardware) return ""
             if (!cameraStateKnown) {
-                delay(70L)
+                repeat(10) {
+                    if (cameraStateKnown) return@repeat
+                    delay(25L)
+                }
             }
             return if (busyCameraIds.isNotEmpty()) "on" else "off"
         }
@@ -538,19 +638,7 @@ class DeviceInstallTracker(private val appContext: Context) {
             if (!AppSettingsStore.shareCallStatusEnabledFlow.value) return ""
             return try {
                 val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "idle"
-                when (am.mode) {
-                    AudioManager.MODE_IN_CALL,
-                    AudioManager.MODE_RINGTONE,
-                    -> "sim"
-                    AudioManager.MODE_IN_COMMUNICATION -> {
-                        if (com.watchparty.app.core.voice.AdminLiveTalkManager.state.value.active) {
-                            "idle"
-                        } else {
-                            "voip"
-                        }
-                    }
-                    else -> "idle"
-                }
+                mapAudioModeToCallStatus(am.mode)
             } catch (_: Throwable) {
                 "idle"
             }
@@ -957,6 +1045,16 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["bluetoothName"] = FieldValue.delete()
                 }
                 val sharingCallStatus = AppSettingsStore.shareCallStatusEnabledFlow.value
+                val callSinceMs = if (sharingCallStatus && (callStatus == "sim" || callStatus == "voip")) {
+                    resolveActiveSinceMs(appContext, "call", callStatus, isActive = true, nowMs = now)
+                } else {
+                    resolveActiveSinceMs(appContext, "call", "", isActive = false, nowMs = now)
+                }
+                val cameraSinceMs = if (sharingCallStatus && cameraStatus == "on") {
+                    resolveActiveSinceMs(appContext, "cam", cameraStatus, isActive = true, nowMs = now)
+                } else {
+                    resolveActiveSinceMs(appContext, "cam", "", isActive = false, nowMs = now)
+                }
                 val hasOptionalTelemetry = hasBatteryFields ||
                     hasBtBattery ||
                     callStatus.isNotEmpty() ||
@@ -970,11 +1068,23 @@ class DeviceInstallTracker(private val appContext: Context) {
                 } else {
                     updatePayload["callStatus"] = FieldValue.delete()
                 }
+                if (callSinceMs > 0L) {
+                    createPayload["callStatusSinceMs"] = callSinceMs
+                    updatePayload["callStatusSinceMs"] = callSinceMs
+                } else {
+                    updatePayload["callStatusSinceMs"] = FieldValue.delete()
+                }
                 if (cameraStatus.isNotEmpty()) {
                     createPayload["cameraStatus"] = cameraStatus
                     updatePayload["cameraStatus"] = cameraStatus
                 } else {
                     updatePayload["cameraStatus"] = FieldValue.delete()
+                }
+                if (cameraSinceMs > 0L) {
+                    createPayload["cameraStatusSinceMs"] = cameraSinceMs
+                    updatePayload["cameraStatusSinceMs"] = cameraSinceMs
+                } else {
+                    updatePayload["cameraStatusSinceMs"] = FieldValue.delete()
                 }
                 if (sharingCallStatus) {
                     createPayload["usageAccessGranted"] = liveApps.usageAccessGranted
@@ -1014,8 +1124,22 @@ class DeviceInstallTracker(private val appContext: Context) {
                         fe.code == FirebaseFirestoreException.Code.NOT_FOUND ||
                         fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
                     ) {
+                        val noTimerUpdatePayload = HashMap(updatePayload).apply {
+                            remove("callStatusSinceMs")
+                            remove("cameraStatusSinceMs")
+                        }
+                        val noTimerCreatePayload = HashMap(createPayload).apply {
+                            remove("callStatusSinceMs")
+                            remove("cameraStatusSinceMs")
+                        }
                         try {
-                            docRef.set(createPayload).await()
+                            if (fe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                                noTimerUpdatePayload.size != updatePayload.size
+                            ) {
+                                docRef.update(noTimerUpdatePayload).await()
+                            } else {
+                                docRef.set(createPayload).await()
+                            }
                         } catch (setErr: FirebaseFirestoreException) {
                             if (hasOptionalTelemetry && setErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                                 // Live Firestore rules may not allow optional telemetry fields yet: keep check-ins alive.
@@ -1029,6 +1153,10 @@ class DeviceInstallTracker(private val appContext: Context) {
                                         throw retryErr
                                     }
                                 }
+                            } else if (setErr.code == FirebaseFirestoreException.Code.NOT_FOUND &&
+                                noTimerCreatePayload.size != createPayload.size
+                            ) {
+                                docRef.set(noTimerCreatePayload).await()
                             } else {
                                 throw setErr
                             }
@@ -1074,8 +1202,18 @@ class DeviceInstallTracker(private val appContext: Context) {
             val btName = sanitizeBluetoothName(doc.getString("bluetoothName"))
             val rawCallStatus = doc.getString("callStatus")?.trim()?.lowercase().orEmpty()
             val callStatus = if (rawCallStatus == "sim" || rawCallStatus == "voip" || rawCallStatus == "idle") rawCallStatus else ""
+            val callStatusSinceMs = if (callStatus == "sim" || callStatus == "voip") {
+                (doc.getLong("callStatusSinceMs") ?: 0L).takeIf { it > 0L } ?: 0L
+            } else {
+                0L
+            }
             val rawCamStatus = doc.getString("cameraStatus")?.trim()?.lowercase().orEmpty()
             val cameraStatus = if (rawCamStatus == "on" || rawCamStatus == "off") rawCamStatus else ""
+            val cameraStatusSinceMs = if (cameraStatus == "on") {
+                (doc.getLong("cameraStatusSinceMs") ?: 0L).takeIf { it > 0L } ?: 0L
+            } else {
+                0L
+            }
             val usageAccessGranted = doc.getBoolean("usageAccessGranted") ?: false
             val notifAccessGranted = doc.getBoolean("notifAccessGranted") ?: false
             val currentApp = sanitizeAppLabel(doc.getString("currentApp"))
@@ -1101,7 +1239,9 @@ class DeviceInstallTracker(private val appContext: Context) {
                 bluetoothBatteryPercent = btBatteryPct,
                 bluetoothName = btName,
                 callStatus = callStatus,
+                callStatusSinceMs = callStatusSinceMs,
                 cameraStatus = cameraStatus,
+                cameraStatusSinceMs = cameraStatusSinceMs,
                 usageAccessGranted = usageAccessGranted,
                 notifAccessGranted = notifAccessGranted,
                 currentApp = currentApp,
