@@ -110,6 +110,10 @@ class RoomClient(
     private val onChatCleared: (Long) -> Unit = {},
     private val onMusicVolume: (Float) -> Unit = {},
     private val onCrossfade: (Int, Int, Int) -> Unit = { _, _, _ -> },
+    private val onAudioPrefs: (autoDuck: Boolean, volumeNorm: Boolean, bluetoothMic: Boolean) -> Unit = { _, _, _ -> },
+    private val initialAutoDuck: Boolean = false,
+    private val initialVolumeNorm: Boolean = false,
+    private val initialBluetoothMic: Boolean = true,
     private val onControl: (ChatControlEvent, senderUid: String, senderClientId: String, mine: Boolean) -> Unit = { _, _, _, _ -> },
     private val onMessageAcked: (msgId: String, status: MessageStatus) -> Unit = { _, _ -> },
     private val isGroupRoom: Boolean = false,
@@ -181,6 +185,9 @@ class RoomClient(
     private var lastClockSeenCrossfadeSeq: Long = -1L
 
     @Volatile
+    private var lastClockSeenAudioPrefsSeq: Long = -1L
+
+    @Volatile
     private var lastClockSeenClearedAt: Long = -1L
 
     private val seenControlDocIds = HashSet<String>()
@@ -219,6 +226,7 @@ class RoomClient(
     private var lastHandledVolumeSeq = 0L
     private var lastHandledLiveVolumeSeq = 0L
     private var lastHandledCrossfadeSeq = 0L
+    private var lastHandledAudioPrefsSeq = 0L
     private var lastHandledQueueSeq = 0L
     private var lastFastQueueGraceUntilMs = 0L
     private var lastEmittedQueue: List<String> = emptyList()
@@ -251,6 +259,7 @@ class RoomClient(
     private var pendingQueue: List<String>? = null
     private var pendingVolume: Float? = null
     private var pendingCrossfade: Triple<Int, Int, Int>? = null
+    private var pendingAudioPrefs: Triple<Boolean, Boolean, Boolean>? = null
     private val pendingChats = ArrayDeque<PendingChat>()
     private val pendingVoiceNotes = ArrayDeque<PendingVoiceNote>()
 
@@ -354,6 +363,7 @@ class RoomClient(
         val queue: List<String>?
         val vol: Float?
         val cf: Triple<Int, Int, Int>?
+        val ap: Triple<Boolean, Boolean, Boolean>?
         val chats: List<PendingChat>
         val voiceNotes: List<PendingVoiceNote>
         synchronized(pendingLock) {
@@ -365,6 +375,8 @@ class RoomClient(
             pendingVolume = null
             cf = pendingCrossfade
             pendingCrossfade = null
+            ap = pendingAudioPrefs
+            pendingAudioPrefs = null
             chats = pendingChats.toList()
             pendingChats.clear()
             voiceNotes = pendingVoiceNotes.toList()
@@ -374,6 +386,7 @@ class RoomClient(
         queue?.let { sendQueue(it) }
         vol?.let { sendMusicVolume(it) }
         cf?.let { (mode, sec, style) -> sendCrossfade(mode, sec, style) }
+        ap?.let { (ad, vn, bm) -> sendAudioPrefs(ad, vn, bm) }
         val uid = auth.currentUser?.uid
         if (!uid.isNullOrBlank()) {
             chats.forEach { deliverChat(it.msgId, it.text, it.ts, uid) }
@@ -414,6 +427,11 @@ class RoomClient(
             "crossfadeStyle" to DjMixStyle.BASS_SWAP,
             "crossfadeSeq" to 0L,
             "crossfadeBy" to "",
+            "autoDuckEnabled" to initialAutoDuck,
+            "volumeNormalizationEnabled" to initialVolumeNorm,
+            "bluetoothMicEnabled" to initialBluetoothMic,
+            "audioPrefsSeq" to 0L,
+            "audioPrefsBy" to "",
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -506,10 +524,21 @@ class RoomClient(
         val crossfadeBy = snap.getString("crossfadeBy").orEmpty()
         bumpSeqAbove(crossfadeSeq)
 
+        val hasAudioPrefs = snap.contains("autoDuckEnabled") ||
+            snap.contains("volumeNormalizationEnabled") ||
+            snap.contains("bluetoothMicEnabled")
+        val remoteAutoDuck = snap.getBoolean("autoDuckEnabled") ?: initialAutoDuck
+        val remoteVolumeNorm = snap.getBoolean("volumeNormalizationEnabled") ?: initialVolumeNorm
+        val remoteBluetoothMic = snap.getBoolean("bluetoothMicEnabled") ?: initialBluetoothMic
+        val audioPrefsSeq = snap.getLong("audioPrefsSeq") ?: 0L
+        val audioPrefsBy = snap.getString("audioPrefsBy").orEmpty()
+        bumpSeqAbove(audioPrefsSeq)
+
         val now = System.currentTimeMillis()
         val unrelatedUnchanged =
             (lastClockSeenVolumeSeq == -1L || volumeSeq == lastClockSeenVolumeSeq) &&
                 (lastClockSeenCrossfadeSeq == -1L || crossfadeSeq == lastClockSeenCrossfadeSeq) &&
+                (lastClockSeenAudioPrefsSeq == -1L || audioPrefsSeq == lastClockSeenAudioPrefsSeq) &&
                 (lastClockSeenClearedAt == -1L || clearedAt == lastClockSeenClearedAt)
         if (actionBy == clientId &&
             serverUpdatedMs != null &&
@@ -526,6 +555,7 @@ class RoomClient(
         }
         lastClockSeenVolumeSeq = volumeSeq
         lastClockSeenCrossfadeSeq = crossfadeSeq
+        lastClockSeenAudioPrefsSeq = audioPrefsSeq
         lastClockSeenClearedAt = clearedAt
         val refNow = serverNowMs()
         val actionKey = "$actionSeq:$actionBy:$action"
@@ -536,6 +566,7 @@ class RoomClient(
         var initialAdjT = 0.0
         var shouldEmitVolume = false
         var shouldEmitCrossfade = false
+        var shouldEmitAudioPrefs = false
         var reactionEvent: ReactionEvent? = null
         var playerCmdToEmit: PlayerCmd? = null
 
@@ -568,6 +599,10 @@ class RoomClient(
                     lastHandledCrossfadeSeq = crossfadeSeq
                     shouldEmitCrossfade = true
                 }
+                if (hasAudioPrefs && audioPrefsSeq > 0L && audioPrefsSeq >= lastHandledAudioPrefsSeq) {
+                    lastHandledAudioPrefsSeq = audioPrefsSeq
+                    shouldEmitAudioPrefs = true
+                }
                 if (handledFastActionKeys.isEmpty()) {
                     lastHandledActionKey = actionKey
                     if (videoId.isNotBlank() && actionBy != clientId) {
@@ -593,6 +628,12 @@ class RoomClient(
                     lastHandledCrossfadeSeq = crossfadeSeq
                     if (crossfadeBy != clientId) {
                         shouldEmitCrossfade = true
+                    }
+                }
+                if (hasAudioPrefs && audioPrefsSeq > lastHandledAudioPrefsSeq) {
+                    lastHandledAudioPrefsSeq = audioPrefsSeq
+                    if (audioPrefsBy != clientId) {
+                        shouldEmitAudioPrefs = true
                     }
                 }
 
@@ -658,6 +699,9 @@ class RoomClient(
         }
         if (shouldEmitCrossfade) {
             postMain { onCrossfade(remoteCfMode, remoteCfSec, remoteCfStyle) }
+        }
+        if (shouldEmitAudioPrefs) {
+            postMain { onAudioPrefs(remoteAutoDuck, remoteVolumeNorm, remoteBluetoothMic) }
         }
         if (isInitial) {
             if (shouldEmitInitialVideo) {
@@ -1271,6 +1315,37 @@ class RoomClient(
         }
     }
 
+    fun sendAudioPrefs(autoDuck: Boolean, volumeNorm: Boolean, bluetoothMic: Boolean) {
+        if (!running) return
+        if (!roomReady) {
+            synchronized(pendingLock) { pendingAudioPrefs = Triple(autoDuck, volumeNorm, bluetoothMic) }
+            return
+        }
+        val seq = nextSeq()
+        synchronized(stateLock) {
+            lastHandledAudioPrefsSeq = maxOf(lastHandledAudioPrefsSeq, seq)
+        }
+        onFastPacket(AgoraDataSyncCodec.encodeAudioPrefs(autoDuck, volumeNorm, bluetoothMic, seq, clientId))
+        scope.launch {
+            try {
+                roomWriteMutex.withLock {
+                    roomRef.update(
+                        mapOf(
+                            "autoDuckEnabled" to autoDuck,
+                            "volumeNormalizationEnabled" to volumeNorm,
+                            "bluetoothMicEnabled" to bluetoothMic,
+                            "audioPrefsSeq" to seq,
+                            "audioPrefsBy" to clientId,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            } catch (t: Throwable) {
+                logFirestoreError(t, FirestoreOperationType.UPDATE, "rooms/$cleanRoomCode")
+            }
+        }
+    }
+
     /**
      * Applies an ultra-low-latency Agora DataStream packet on the receiver while deduplicating
      * against the slower authoritative Firestore snapshot carrying the same `seq` or `id`.
@@ -1366,6 +1441,16 @@ class RoomClient(
                     lastHandledCrossfadeSeq = packet.seq
                 }
                 postMain { onCrossfade(packet.mode, packet.seconds, packet.style) }
+            }
+
+            is AgoraDataPacket.AudioPrefs -> {
+                if (packet.by == clientId) return
+                bumpSeqAbove(packet.seq)
+                synchronized(stateLock) {
+                    if (packet.seq <= lastHandledAudioPrefsSeq) return
+                    lastHandledAudioPrefsSeq = packet.seq
+                }
+                postMain { onAudioPrefs(packet.autoDuck, packet.volumeNorm, packet.bluetoothMic) }
             }
 
             is AgoraDataPacket.Reaction -> {

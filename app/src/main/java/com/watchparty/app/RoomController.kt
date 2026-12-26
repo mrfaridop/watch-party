@@ -123,9 +123,45 @@ class RoomPlaybackController(
     fun nowMs(): Long = SystemClock.elapsedRealtime()
 
     fun setVolumeNormalization(enabled: Boolean) {
+        if (volumeNormalizationEnabled == enabled) return
         volumeNormalizationEnabled = enabled
         AppSettingsStore.setVolumeNormalizationEnabled(appContext, enabled)
         player.setVolumeNormalizationEnabled(enabled)
+        sendCurrentAudioPrefs()
+    }
+
+    fun setAutoDuckPref(enabled: Boolean) {
+        if (voiceManager.autoDuckEnabled == enabled) return
+        voiceManager.setAutoDuck(enabled)
+        sendCurrentAudioPrefs()
+    }
+
+    fun setBluetoothMicPref(enabled: Boolean) {
+        if (voiceManager.bluetoothMicEnabled == enabled) return
+        voiceManager.setBluetoothMic(enabled)
+        sendCurrentAudioPrefs()
+    }
+
+    private fun sendCurrentAudioPrefs() {
+        vm.sendAudioPrefs(
+            autoDuck = voiceManager.autoDuckEnabled,
+            volumeNorm = volumeNormalizationEnabled,
+            bluetoothMic = voiceManager.bluetoothMicEnabled,
+        )
+    }
+
+    fun applySyncedAudioPrefs(autoDuck: Boolean, volumeNorm: Boolean, bluetoothMic: Boolean) {
+        if (voiceManager.autoDuckEnabled != autoDuck) {
+            voiceManager.setAutoDuck(autoDuck)
+        }
+        if (volumeNormalizationEnabled != volumeNorm) {
+            volumeNormalizationEnabled = volumeNorm
+            AppSettingsStore.setVolumeNormalizationEnabled(appContext, volumeNorm)
+            player.setVolumeNormalizationEnabled(volumeNorm)
+        }
+        if (voiceManager.bluetoothMicEnabled != bluetoothMic) {
+            voiceManager.setBluetoothMic(bluetoothMic)
+        }
     }
 
     fun setCrossfadeModePref(mode: Int) {
@@ -620,6 +656,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     val spotifyVideoIds by vm.spotifyVideoIds.collectAsState()
     val syncedMusicVolume by vm.musicVolume.collectAsState()
     val syncedCrossfade by vm.roomCrossfade.collectAsState()
+    val syncedAudioPrefs by vm.roomAudioPrefs.collectAsState()
     val videoHistory by vm.videoHistory.collectAsState()
     val isSpotifyTrack = currentVideoId.isNotBlank() && currentVideoId in spotifyVideoIds
 
@@ -637,6 +674,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         }
     }
 
+    LaunchedEffect(syncedAudioPrefs) {
+        syncedAudioPrefs?.let { (autoDuck, volumeNorm, bluetoothMic) ->
+            controller.applySyncedAudioPrefs(autoDuck, volumeNorm, bluetoothMic)
+        }
+    }
+
     LaunchedEffect(peers) {
         controller.voiceManager.onPeersUpdated(peers)
     }
@@ -650,6 +693,15 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
         val t = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() }
         if (t != null) {
             ActivePlayerBridge.updateMetadata(t, "Watch Party")
+        }
+    }
+
+    LaunchedEffect(controller) {
+        AppSettingsStore.volumeNormalizationEnabledFlow.collect { enabled ->
+            if (controller.volumeNormalizationEnabled != enabled) {
+                controller.volumeNormalizationEnabled = enabled
+                player.setVolumeNormalizationEnabled(enabled)
+            }
         }
     }
 

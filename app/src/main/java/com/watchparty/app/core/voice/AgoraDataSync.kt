@@ -44,6 +44,14 @@ sealed interface AgoraDataPacket {
         val by: String,
     ) : AgoraDataPacket
 
+    data class AudioPrefs(
+        val autoDuck: Boolean,
+        val volumeNorm: Boolean,
+        val bluetoothMic: Boolean,
+        val seq: Long,
+        val by: String,
+    ) : AgoraDataPacket
+
     data class Reaction(
         val id: String,
         val emoji: String,
@@ -149,6 +157,21 @@ object AgoraDataSyncCodec {
         put("m", CrossfadeMode.coerce(mode))
         put("s", CrossfadeMode.clampSeconds(seconds))
         put("st", DjMixStyle.coerce(style))
+        put("seq", seq)
+        put("by", by)
+    }.toString()
+
+    fun encodeAudioPrefs(
+        autoDuck: Boolean,
+        volumeNorm: Boolean,
+        bluetoothMic: Boolean,
+        seq: Long,
+        by: String,
+    ): String = JSONObject().apply {
+        put("t", "ap")
+        put("ad", if (autoDuck) 1 else 0)
+        put("vn", if (volumeNorm) 1 else 0)
+        put("bm", if (bluetoothMic) 1 else 0)
         put("seq", seq)
         put("by", by)
     }.toString()
@@ -262,6 +285,18 @@ object AgoraDataSyncCodec {
                         mode = CrossfadeMode.coerce(obj.optInt("m", CrossfadeMode.AUTOMATIC)),
                         seconds = CrossfadeMode.clampSeconds(obj.optInt("s", CrossfadeMode.DEFAULT_MANUAL_SECONDS)),
                         style = DjMixStyle.coerce(obj.optInt("st", DjMixStyle.BASS_SWAP)),
+                        seq = seq,
+                        by = by,
+                    )
+                }
+
+                "ap" -> {
+                    val seq = obj.optLong("seq", 0L)
+                    if (seq <= 0L) return null
+                    AgoraDataPacket.AudioPrefs(
+                        autoDuck = obj.optInt("ad", 0) == 1,
+                        volumeNorm = obj.optInt("vn", 0) == 1,
+                        bluetoothMic = obj.optInt("bm", 1) == 1,
                         seq = seq,
                         by = by,
                     )

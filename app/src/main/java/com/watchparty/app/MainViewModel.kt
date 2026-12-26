@@ -135,6 +135,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _roomCrossfade = MutableStateFlow<Triple<Int, Int, Int>?>(null)
     val roomCrossfade: StateFlow<Triple<Int, Int, Int>?> = _roomCrossfade.asStateFlow()
 
+    /** Synced Audio Mixer toggle preferences (autoDuck, volumeNorm, bluetoothMic) shared between devices. */
+    private val _roomAudioPrefs = MutableStateFlow<Triple<Boolean, Boolean, Boolean>?>(null)
+    val roomAudioPrefs: StateFlow<Triple<Boolean, Boolean, Boolean>?> = _roomAudioPrefs.asStateFlow()
+
     /** Message ID currently resolving a tapped song-history pill in chat, if any. */
     private val _loadingHistoryMsgId = MutableStateFlow<String?>(null)
     val loadingHistoryMsgId: StateFlow<String?> = _loadingHistoryMsgId.asStateFlow()
@@ -681,6 +685,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _spotifyVideoIds.value = emptySet()
         _musicVolume.value = 1.0f
         _roomCrossfade.value = null
+        _roomAudioPrefs.value = null
         _connection.value = "Connecting…"
 
         val resolvedIsGroup = isGroup || groupRooms.value.any { it.roomCode.equals(cleanCode, ignoreCase = true) }
@@ -738,6 +743,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     DjMixStyle.coerce(style),
                 )
             },
+            onAudioPrefs = { autoDuck, volumeNorm, bluetoothMic ->
+                _roomAudioPrefs.value = Triple(autoDuck, volumeNorm, bluetoothMic)
+            },
+            initialAutoDuck = AppSettingsStore.getAutoDuckEnabled(getApplication()),
+            initialVolumeNorm = AppSettingsStore.getVolumeNormalizationEnabled(getApplication()),
+            initialBluetoothMic = AppSettingsStore.getBluetoothMicEnabled(getApplication()),
             onControl = { event, senderUid, _, mine ->
                 handleControlEvent(cleanCode, event, senderUid, mine)
             },
@@ -1279,6 +1290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _relatedVideos.value = emptyList()
         _musicVolume.value = 1.0f
         _roomCrossfade.value = null
+        _roomAudioPrefs.value = null
         _connection.value = "Offline"
     }
 
@@ -1412,6 +1424,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is AgoraDataPacket.Queue,
             is AgoraDataPacket.Volume,
             is AgoraDataPacket.Crossfade,
+            is AgoraDataPacket.AudioPrefs,
             is AgoraDataPacket.Reaction -> client?.applyRemoteFastPacket(pkt)
 
             is AgoraDataPacket.Typing -> {
@@ -2528,6 +2541,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val clampedStyle = DjMixStyle.coerce(style)
         _roomCrossfade.value = Triple(clampedMode, clampedSec, clampedStyle)
         client?.sendCrossfade(clampedMode, clampedSec, clampedStyle)
+    }
+
+    fun sendAudioPrefs(autoDuck: Boolean, volumeNorm: Boolean, bluetoothMic: Boolean) {
+        _roomAudioPrefs.value = Triple(autoDuck, volumeNorm, bluetoothMic)
+        client?.sendAudioPrefs(autoDuck, volumeNorm, bluetoothMic)
     }
 
     fun refresh() {

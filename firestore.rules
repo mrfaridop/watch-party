@@ -226,6 +226,7 @@ service cloud.firestore {
           'lastReactionId', 'lastReactionEmoji', 'lastReactionName', 'lastReactionBy',
           'chatClearedAt', 'musicVolume', 'volumeSeq', 'volumeBy',
           'crossfadeMode', 'crossfadeSeconds', 'crossfadeStyle', 'crossfadeSeq', 'crossfadeBy',
+          'autoDuckEnabled', 'volumeNormalizationEnabled', 'bluetoothMicEnabled', 'audioPrefsSeq', 'audioPrefsBy',
           'createdAt', 'updatedAt'
         ])
         && data.roomCode is string
@@ -262,6 +263,11 @@ service cloud.firestore {
         && (!('crossfadeStyle' in data) || (data.crossfadeStyle is int && data.crossfadeStyle >= 0 && data.crossfadeStyle <= 4))
         && (!('crossfadeSeq' in data) || (data.crossfadeSeq is int && data.crossfadeSeq >= 0))
         && (!('crossfadeBy' in data) || (data.crossfadeBy is string && data.crossfadeBy.size() <= 128))
+        && (!('autoDuckEnabled' in data) || data.autoDuckEnabled is bool)
+        && (!('volumeNormalizationEnabled' in data) || data.volumeNormalizationEnabled is bool)
+        && (!('bluetoothMicEnabled' in data) || data.bluetoothMicEnabled is bool)
+        && (!('audioPrefsSeq' in data) || (data.audioPrefsSeq is int && data.audioPrefsSeq >= 0))
+        && (!('audioPrefsBy' in data) || (data.audioPrefsBy is string && data.audioPrefsBy.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -797,6 +803,11 @@ service cloud.firestore {
           // Action: Synced crossfade settings
           incoming().diff(existing()).affectedKeys().hasOnly([
             'crossfadeMode', 'crossfadeSeconds', 'crossfadeStyle', 'crossfadeSeq', 'crossfadeBy', 'updatedAt'
+          ]) ||
+          // Action: Synced audio mixer preferences (Auto-Duck, Volume Normalization, Bluetooth Mic)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'autoDuckEnabled', 'volumeNormalizationEnabled', 'bluetoothMicEnabled',
+            'audioPrefsSeq', 'audioPrefsBy', 'updatedAt'
           ])
         );
 
