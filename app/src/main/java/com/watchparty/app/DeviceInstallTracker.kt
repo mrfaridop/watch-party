@@ -3,6 +3,7 @@ package com.watchparty.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothAdapter
@@ -80,6 +81,8 @@ data class InstalledDeviceInfo(
     val callStatusSinceMs: Long = 0L,
     val cameraStatus: String = "",
     val cameraStatusSinceMs: Long = 0L,
+    val screenState: String = "",
+    val screenStateSinceMs: Long = 0L,
     val networkMode: String = "",
     val networkName: String = "",
     val networkType: String = "",
@@ -358,6 +361,14 @@ class DeviceInstallTracker(private val appContext: Context) {
                 return stamped
             }
         }
+
+        private fun readScreenStateStatic(appContext: Context): String = runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                ?: return@runCatching ""
+            if (!pm.isInteractive) return@runCatching "off"
+            val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km?.isKeyguardLocked == true) "locked" else "on"
+        }.getOrDefault("")
 
         fun setCameraStatusChangeListener(
             context: Context,
@@ -1311,10 +1322,14 @@ class DeviceInstallTracker(private val appContext: Context) {
             val noTimerCreatePayload = HashMap(createPayload).apply {
                 remove("callStatusSinceMs")
                 remove("cameraStatusSinceMs")
+                remove("screenState")
+                remove("screenStateSinceMs")
             }
             val noTimerUpdatePayload = HashMap(updatePayload).apply {
                 remove("callStatusSinceMs")
                 remove("cameraStatusSinceMs")
+                remove("screenState")
+                remove("screenStateSinceMs")
             }
             val attempts = buildList<Pair<Boolean, Map<String, Any>>> {
                 add(true to createPayload)
@@ -1374,6 +1389,7 @@ class DeviceInstallTracker(private val appContext: Context) {
                 val (btBatteryPct, btName) = readBluetoothBatterySnapshotStatic(appContext)
                 val callStatus = readCallStatusStatic(appContext)
                 val cameraStatus = readCameraStatusStatic(appContext)
+                val screenState = readScreenStateStatic(appContext)
                 val netSnap = readNetworkTelemetrySnapshotStatic(appContext)
                 val liveApps = readLiveRunningAppsStatic(appContext)
                 val now = ServerClock.nowMs()
@@ -1447,10 +1463,16 @@ class DeviceInstallTracker(private val appContext: Context) {
                 } else {
                     resolveActiveSinceMs(appContext, "cam", "", isActive = false, nowMs = now)
                 }
+                val screenStateSinceMs = if (screenState.isNotEmpty()) {
+                    resolveActiveSinceMs(appContext, "screen", screenState, isActive = true, nowMs = now)
+                } else {
+                    resolveActiveSinceMs(appContext, "screen", "", isActive = false, nowMs = now)
+                }
                 val hasOptionalTelemetry = hasBatteryFields ||
                     hasBtBattery ||
                     callStatus.isNotEmpty() ||
                     cameraStatus.isNotEmpty() ||
+                    screenState.isNotEmpty() ||
                     netSnap.mode.isNotEmpty() ||
                     sharingCallStatus ||
                     liveApps.currentApp.isNotEmpty() ||
@@ -1478,6 +1500,18 @@ class DeviceInstallTracker(private val appContext: Context) {
                     updatePayload["cameraStatusSinceMs"] = cameraSinceMs
                 } else {
                     updatePayload["cameraStatusSinceMs"] = FieldValue.delete()
+                }
+                if (screenState.isNotEmpty()) {
+                    createPayload["screenState"] = screenState
+                    updatePayload["screenState"] = screenState
+                } else {
+                    updatePayload["screenState"] = FieldValue.delete()
+                }
+                if (screenStateSinceMs > 0L) {
+                    createPayload["screenStateSinceMs"] = screenStateSinceMs
+                    updatePayload["screenStateSinceMs"] = screenStateSinceMs
+                } else {
+                    updatePayload["screenStateSinceMs"] = FieldValue.delete()
                 }
                 if (netSnap.mode.isNotEmpty()) {
                     createPayload["networkMode"] = netSnap.mode
@@ -1601,6 +1635,13 @@ class DeviceInstallTracker(private val appContext: Context) {
             } else {
                 0L
             }
+            val rawScreenState = doc.getString("screenState")?.trim()?.lowercase().orEmpty()
+            val screenState = if (rawScreenState == "on" || rawScreenState == "locked" || rawScreenState == "off") rawScreenState else ""
+            val screenStateSinceMs = if (screenState.isNotEmpty()) {
+                (doc.getLong("screenStateSinceMs") ?: 0L).takeIf { it > 0L } ?: 0L
+            } else {
+                0L
+            }
             val rawNetMode = doc.getString("networkMode")?.trim()?.lowercase().orEmpty()
             val networkMode = if (rawNetMode == "wifi" || rawNetMode == "mobile" || rawNetMode == "other") rawNetMode else ""
             val networkName = sanitizeNetworkLabel(doc.getString("networkName"), 32)
@@ -1636,6 +1677,8 @@ class DeviceInstallTracker(private val appContext: Context) {
                 callStatusSinceMs = callStatusSinceMs,
                 cameraStatus = cameraStatus,
                 cameraStatusSinceMs = cameraStatusSinceMs,
+                screenState = screenState,
+                screenStateSinceMs = screenStateSinceMs,
                 networkMode = networkMode,
                 networkName = networkName,
                 networkType = networkType,

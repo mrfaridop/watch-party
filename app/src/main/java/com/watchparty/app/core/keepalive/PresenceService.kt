@@ -204,6 +204,7 @@ class PresenceService : Service() {
     private var cameraSyncDebounceJob: Job? = null
     private var callSyncDebounceJob: Job? = null
     private var networkSyncDebounceJob: Job? = null
+    private var screenSyncDebounceJob: Job? = null
 
     @Volatile
     private var lastTickElapsedMs: Long = 0L
@@ -219,12 +220,14 @@ class PresenceService : Service() {
                 action == Intent.ACTION_SCREEN_ON ||
                 action == Intent.ACTION_SCREEN_OFF
             ) {
-                scope.launch {
+                screenSyncDebounceJob?.cancel()
+                screenSyncDebounceJob = scope.launch {
+                    delay(400L)
                     runHeartbeatTick(
                         refreshExtras = false,
                         reattachListeners = (action != Intent.ACTION_SCREEN_OFF),
                         pollServerNow = (action != Intent.ACTION_SCREEN_OFF),
-                        minSpacingMs = WAKE_EVENT_DEBOUNCE_MS,
+                        minSpacingMs = 0L,
                     )
                 }
             }

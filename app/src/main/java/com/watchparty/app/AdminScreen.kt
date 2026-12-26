@@ -341,7 +341,10 @@ fun AdminScreen(
     }
     val hasActiveCallOrCam = remember(devicesState.devices, callStatusTarget) {
         callStatusTarget != null || devicesState.devices.any {
-            it.callStatus == "sim" || it.callStatus == "voip" || it.cameraStatus == "on"
+            it.callStatus == "sim" ||
+                it.callStatus == "voip" ||
+                it.cameraStatus == "on" ||
+                (it.screenState.isNotEmpty() && it.screenStateSinceMs > 0L)
         }
     }
     var liveTimerNowMs by remember { mutableLongStateOf(ServerClock.nowMs()) }
@@ -967,6 +970,60 @@ fun AdminScreen(
                                 text = camBadgeLabel,
                                 color = camTint,
                             )
+                        }
+                    }
+                    if (freshDev.screenState.isNotEmpty()) {
+                        val sState = freshDev.screenState
+                        val sTint = when (sState) {
+                            "on" -> greenInk
+                            "locked" -> wp.amber
+                            else -> Color(0xFF94A3B8)
+                        }
+                        val sDur = formatLiveStatusDuration(freshDev.screenStateSinceMs, liveTimerNowMs)
+                        val sTag = when (sState) {
+                            "on" -> "LIVE"
+                            "locked" -> "LOCKED"
+                            else -> "OFF"
+                        }
+                        val sHeadline = when (sState) {
+                            "on" -> if (sDur.isNotEmpty()) "Screen On · $sDur" else "Screen On"
+                            "locked" -> if (sDur.isNotEmpty()) "Locked · $sDur" else "Locked"
+                            else -> if (sDur.isNotEmpty()) "Screen Off · $sDur" else "Screen Off"
+                        }
+                        val sDetail = when (sState) {
+                            "on" -> "Display: Awake · Keyguard: Unlocked"
+                            "locked" -> "Display: Awake · Keyguard: Locked"
+                            else -> "Display: Asleep · Keyguard: Locked"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(sTint.copy(alpha = if (sState == "off") 0.10f else 0.16f))
+                                .border(1.dp, sTint.copy(alpha = if (sState == "off") 0.28f else 0.48f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ScreenStatusVectorIcon(
+                                state = sState,
+                                color = sTint,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sHeadline,
+                                    color = wp.ink,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = sDetail,
+                                    color = wp.muted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            MiniBadge(text = sTag, color = sTint)
                         }
                     }
                     if (usageGranted) {
@@ -2302,6 +2359,12 @@ private fun AdminDevicesTab(
                                             nowMs = liveTimerNowMs,
                                             onClick = { onCallStatusClick(dev) },
                                         )
+                                        MiniScreenStatusBadge(
+                                            screenState = dev.screenState,
+                                            sinceMs = dev.screenStateSinceMs,
+                                            nowMs = liveTimerNowMs,
+                                            onClick = { onCallStatusClick(dev) },
+                                        )
                                     }
                                 }
                             }
@@ -3324,6 +3387,106 @@ private fun MiniCameraStatusBadge(
     ) {
         CameraStatusVectorIcon(
             active = active,
+            color = tint,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun ScreenStatusVectorIcon(
+    state: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (size.minDimension * 0.13f).coerceAtLeast(1.2f)
+        if (state == "locked") {
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(w * 0.18f, h * 0.44f),
+                size = androidx.compose.ui.geometry.Size(w * 0.64f, h * 0.46f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.12f, w * 0.12f),
+                style = Stroke(width = strokeW),
+            )
+            drawArc(
+                color = color,
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = Offset(w * 0.28f, h * 0.12f),
+                size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.56f),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+            )
+        } else {
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(w * 0.22f, h * 0.08f),
+                size = androidx.compose.ui.geometry.Size(w * 0.56f, h * 0.84f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.12f, w * 0.12f),
+                style = Stroke(width = strokeW),
+            )
+            if (state == "on") {
+                drawCircle(
+                    color = color,
+                    radius = (size.minDimension * 0.07f).coerceAtLeast(0.8f),
+                    center = Offset(w * 0.50f, h * 0.77f),
+                )
+            } else {
+                drawLine(
+                    color = color,
+                    start = Offset(w * 0.12f, h * 0.88f),
+                    end = Offset(w * 0.88f, h * 0.12f),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniScreenStatusBadge(
+    screenState: String,
+    sinceMs: Long = 0L,
+    nowMs: Long = 0L,
+    onClick: () -> Unit = {},
+) {
+    if (screenState != "on" && screenState != "locked" && screenState != "off") return
+    val tint = when (screenState) {
+        "on" -> Color(0xFF4ADE80)
+        "locked" -> Color(0xFFFBBF24)
+        else -> Color(0xFF94A3B8)
+    }
+    val baseLabel = when (screenState) {
+        "on" -> "Screen On"
+        "locked" -> "Locked"
+        else -> "Screen Off"
+    }
+    val dur = formatLiveStatusDuration(sinceMs, nowMs)
+    val label = if (dur.isNotEmpty()) "$baseLabel · $dur" else baseLabel
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = if (screenState == "off") 0.12f else 0.18f))
+            .border(1.dp, tint.copy(alpha = if (screenState == "off") 0.34f else 0.48f), RoundedCornerShape(999.dp))
+            .hyperClickable(enabled = true, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ScreenStatusVectorIcon(
+            state = screenState,
             color = tint,
             modifier = Modifier.size(12.dp),
         )

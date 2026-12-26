@@ -405,6 +405,7 @@ service cloud.firestore {
           'androidVersion', 'appVersionName', 'appVersionCode',
           'batteryPercent', 'isCharging', 'bluetoothBatteryPercent', 'bluetoothName',
           'callStatus', 'callStatusSinceMs', 'callApp', 'cameraStatus', 'cameraStatusSinceMs',
+          'screenState', 'screenStateSinceMs',
           'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
           'appsUpdatedAtMs', 'refreshAppsAtMs',
           'networkMode', 'networkName', 'networkType', 'networkBars',
@@ -444,6 +445,8 @@ service cloud.firestore {
         && (!('callApp' in data) || (data.callApp is string && data.callApp.size() >= 1 && data.callApp.size() <= 32))
         && (!('cameraStatus' in data) || (data.cameraStatus is string && data.cameraStatus in ['on', 'off']))
         && (!('cameraStatusSinceMs' in data) || (data.cameraStatusSinceMs is int && data.cameraStatusSinceMs >= 0))
+        && (!('screenState' in data) || (data.screenState is string && data.screenState in ['on', 'locked', 'off']))
+        && (!('screenStateSinceMs' in data) || (data.screenStateSinceMs is int && data.screenStateSinceMs >= 0))
         && (!('usageAccessGranted' in data) || (data.usageAccessGranted is bool))
         && (!('notifAccessGranted' in data) || (data.notifAccessGranted is bool))
         && (!('currentApp' in data) || (data.currentApp is string && data.currentApp.size() >= 1 && data.currentApp.size() <= 40))
@@ -1071,6 +1074,7 @@ service cloud.firestore {
               'appVersionName', 'appVersionCode', 'batteryPercent', 'isCharging',
               'bluetoothBatteryPercent', 'bluetoothName',
               'callStatus', 'callStatusSinceMs', 'callApp', 'cameraStatus', 'cameraStatusSinceMs',
+              'screenState', 'screenStateSinceMs',
               'usageAccessGranted', 'notifAccessGranted', 'currentApp', 'runningApps',
               'appsUpdatedAtMs',
               'networkMode', 'networkName', 'networkType', 'networkBars',

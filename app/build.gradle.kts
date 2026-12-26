@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 147
-        versionName = "1.1.31"
+        versionCode = 148
+        versionName = "1.1.32"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.31 (Build 147): Adds Option A Network Telemetry Pills in Admin Dashboard showing active Wi-Fi/SIM carrier name, 4G/5G network type, 1-4 signal strength bars, roaming status, and live tap details without extra user permission popups.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.32 (Build 148): Adds Screen On / Locked / Screen Off status pill with live duration timer and tap detail banner in Admin Dashboard (no extra permissions or popups), debounced screen state sync in PresenceService, and matching Firestore rules.")
     }
 
     val unifiedKeystoreB64 = (
