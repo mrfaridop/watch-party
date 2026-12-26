@@ -3,6 +3,8 @@ package com.watchparty.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -59,9 +61,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,22 +82,118 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
 
-enum class BrowseProvider { YOUTUBE, SPOTIFY }
+enum class BrowseProvider { YOUTUBE, YOUTUBE_MUSIC, SPOTIFY }
 enum class SpotifyBrowseMode { WEB, QUICK_SYNC }
 
 private val BROWSE_PLAYLIST_REGEX = Regex("[?&]list=([A-Za-z0-9_-]{10,})")
+private val BROWSE_VL_PLAYLIST_REGEX = Regex("/browse/VL([A-Za-z0-9_-]{10,})")
+private val YTM_ACCENT = Color(0xFFFF1E42)
+private val YTM_ACCENT_LIGHT = Color(0xFFD50032)
 private val SPOTIFY_GREEN = Color(0xFF1DB954)
+private const val YT_HOME_URL = "https://m.youtube.com"
+private const val YTM_HOME_URL = "https://music.youtube.com/"
 private const val SPOTIFY_HOME_URL = "https://open.spotify.com/"
 private const val SPOTIFY_LOGIN_URL = "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+private const val RESUME_WEBVIEW_MEDIA_GUARD_JS = "window.__wpBrowseInactive = false;"
+private const val PAUSE_WEBVIEW_MEDIA_JS = """
+(function(){
+  window.__wpBrowseInactive = true;
+  if (!window.__wpMediaGuard) {
+    window.__wpMediaGuard = true;
+    document.addEventListener('play', function(ev) {
+      if (window.__wpBrowseInactive && ev && ev.target && typeof ev.target.pause === 'function') {
+        try { ev.target.pause(); } catch(_){}
+      }
+    }, true);
+  }
+  try {
+    var mp = document.getElementById('movie_player');
+    if (mp && typeof mp.pauseVideo === 'function') mp.pauseVideo();
+  } catch(_){}
+  document.querySelectorAll('video,audio').forEach(function(e){
+    try { e.pause(); } catch(_){}
+  });
+})();
+"""
+
+private const val YTM_STATE_EXTRACT_JS = """
+(function(){
+  try {
+    var vid = '';
+    var listId = '';
+    var href = location.href || '';
+    var mV = href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+    var urlHasVideo = !!mV;
+    if (mV) vid = mV[1];
+    var mL = href.match(/[?&]list=([A-Za-z0-9_-]{10,})/) || href.match(/\/browse\/VL([A-Za-z0-9_-]{10,})/);
+    if (mL) listId = mL[1];
+
+    if (!vid) {
+      try {
+        var mp = document.getElementById('movie_player');
+        if (mp && typeof mp.getVideoData === 'function') {
+          var vd = mp.getVideoData();
+          if (vd && typeof vd.video_id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(vd.video_id)) {
+            vid = vd.video_id;
+          }
+        }
+      } catch(_){}
+    }
+    if (!vid) {
+      try {
+        var pEl = document.querySelector('ytmusic-player');
+        var api = pEl && (pEl.playerApi || pEl.playerApi_);
+        if (api && typeof api.getVideoData === 'function') {
+          var vd2 = api.getVideoData();
+          if (vd2 && typeof vd2.video_id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(vd2.video_id)) {
+            vid = vd2.video_id;
+          }
+        }
+      } catch(_){}
+    }
+    if (!vid) {
+      var bar = document.querySelector('ytmusic-player-bar, #movie_player');
+      if (bar) {
+        var a = bar.querySelector('a[href*="v="]');
+        if (a && a.href) {
+          var ma = a.href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+          if (ma) vid = ma[1];
+        }
+        if (!vid) {
+          var img = bar.querySelector('img[src*="/vi/"]');
+          if (img && img.src) {
+            var mi = img.src.match(/\/vi\/([A-Za-z0-9_-]{11})\//);
+            if (mi) vid = mi[1];
+          }
+        }
+      }
+    }
+    if (!listId && /^\/browse\/MPREb_/.test(location.pathname || '')) {
+      var al = document.querySelector('ytmusic-responsive-header-renderer a[href*="list="], ytmusic-detail-header-renderer a[href*="list="], a[href*="playlist?list=OLAK"], a[href*="list=OLAK"]');
+      if (al && al.href) {
+        var ml = al.href.match(/[?&]list=([A-Za-z0-9_-]{10,})/);
+        if (ml) listId = ml[1];
+      }
+    }
+    return JSON.stringify({ videoId: vid, playlistId: listId, urlHasVideo: urlHasVideo });
+  } catch (e) {
+    return JSON.stringify({ videoId: '', playlistId: '', urlHasVideo: false });
+  }
+})();
+"""
 
 private fun extractBrowsePlaylistId(url: String): String? =
     BROWSE_PLAYLIST_REGEX.find(url)?.groupValues?.getOrNull(1)
+        ?: BROWSE_VL_PLAYLIST_REGEX.find(url)?.groupValues?.getOrNull(1)
 
 private fun buildCleanMobileUa(context: Context): String {
     val raw = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
@@ -274,6 +375,22 @@ class BrowseWebHolder(private val context: Context) {
     var ytLoadError by mutableStateOf<String?>(null)
         private set
 
+    // YouTube Music state
+    var detectedYtmVideoId by mutableStateOf<String?>(null)
+        private set
+    var detectedYtmPlaylistId by mutableStateOf<String?>(null)
+        private set
+    var ytmUrlHasVideo by mutableStateOf(false)
+        private set
+    var ytmCanGoBack by mutableStateOf(false)
+        private set
+    var ytmFirstVisualReady by mutableStateOf(false)
+        private set
+    var ytmLoadProgress by mutableIntStateOf(0)
+        private set
+    var ytmLoadError by mutableStateOf<String?>(null)
+        private set
+
     // Spotify WebView state
     var detectedSpotifyLink by mutableStateOf<ParsedSpotifyLink?>(null)
         private set
@@ -302,6 +419,7 @@ class BrowseWebHolder(private val context: Context) {
         get() = when {
             popupWebView != null -> true
             provider == BrowseProvider.YOUTUBE -> ytCanGoBack
+            provider == BrowseProvider.YOUTUBE_MUSIC -> ytmCanGoBack
             provider == BrowseProvider.SPOTIFY && spotifyMode == SpotifyBrowseMode.WEB -> spCanGoBack
             else -> false
         }
@@ -311,10 +429,19 @@ class BrowseWebHolder(private val context: Context) {
 
     private var isActive = false
     private var ytStartedLoad = false
+    private var ytmStartedLoad = false
     private var spStartedLoad = false
     private var destroyed = false
 
-    val youtubeWebView: WebView = WebView(context).apply {
+    private fun createYoutubeFamilyWebView(
+        targetProvider: BrowseProvider,
+        label: String,
+        onProgress: (Int) -> Unit,
+        onFirstReady: () -> Unit,
+        onError: (String?) -> Unit,
+        onUrlUpdated: (WebView?, String?) -> Unit,
+        onPageFinishedExtra: () -> Unit = {},
+    ): WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -342,9 +469,9 @@ class BrowseWebHolder(private val context: Context) {
 
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                ytLoadProgress = newProgress
-                if (newProgress >= 55 && !ytFirstVisualReady) {
-                    ytFirstVisualReady = true
+                onProgress(newProgress)
+                if (newProgress >= 55) {
+                    onFirstReady()
                 }
             }
         }
@@ -352,28 +479,25 @@ class BrowseWebHolder(private val context: Context) {
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                ytLoadError = null
+                onError(null)
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
-                ytFirstVisualReady = true
+                onFirstReady()
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                detectedVideoId = url?.let { extractVideoId(it) }
-                detectedPlaylistId = url?.let { extractBrowsePlaylistId(it) }
-                ytCanGoBack = view?.canGoBack() == true
+                onUrlUpdated(view, url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                ytFirstVisualReady = true
-                ytLoadProgress = 100
-                detectedVideoId = url?.let { extractVideoId(it) }
-                detectedPlaylistId = url?.let { extractBrowsePlaylistId(it) }
-                ytCanGoBack = view?.canGoBack() == true
+                onFirstReady()
+                onProgress(100)
+                onUrlUpdated(view, url)
+                onPageFinishedExtra()
                 try {
                     cookieManager.flush()
                     if (url != null && url.contains("youtube.com", ignoreCase = true) &&
@@ -383,7 +507,7 @@ class BrowseWebHolder(private val context: Context) {
                     }
                 } catch (_: Throwable) {
                 }
-                if ((!isActive || provider != BrowseProvider.YOUTUBE) && !destroyed) {
+                if ((!isActive || provider != targetProvider) && !destroyed) {
                     pauseWebViewMedia(this@apply)
                     try {
                         view?.onPause()
@@ -399,9 +523,9 @@ class BrowseWebHolder(private val context: Context) {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    ytFirstVisualReady = true
-                    ytLoadProgress = 0
-                    ytLoadError = "Couldn't load YouTube. Check your connection and tap Retry."
+                    onFirstReady()
+                    onProgress(0)
+                    onError("Couldn't load $label. Check your connection and tap Retry.")
                 }
             }
 
@@ -412,9 +536,9 @@ class BrowseWebHolder(private val context: Context) {
             ) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
-                    ytFirstVisualReady = true
-                    ytLoadProgress = 0
-                    ytLoadError = "YouTube page error (${errorResponse?.statusCode}). Tap Retry."
+                    onFirstReady()
+                    onProgress(0)
+                    onError("$label page error (${errorResponse?.statusCode}). Tap Retry.")
                 }
             }
 
@@ -431,10 +555,43 @@ class BrowseWebHolder(private val context: Context) {
                     }
                     return true
                 }
-                return scheme != "https"
+                if (scheme != "https") return true
+                val host = uri.host?.lowercase().orEmpty()
+                return host == "play.google.com" || host == "apps.apple.com"
             }
         }
     }
+
+    val youtubeWebView: WebView = createYoutubeFamilyWebView(
+        targetProvider = BrowseProvider.YOUTUBE,
+        label = "YouTube",
+        onProgress = { ytLoadProgress = it },
+        onFirstReady = { if (!ytFirstVisualReady) ytFirstVisualReady = true },
+        onError = { ytLoadError = it },
+        onUrlUpdated = { view, url ->
+            detectedVideoId = url?.let { extractVideoId(it) }
+            detectedPlaylistId = url?.let { extractBrowsePlaylistId(it) }
+            ytCanGoBack = view?.canGoBack() == true
+        },
+    )
+
+    val ytMusicWebView: WebView = createYoutubeFamilyWebView(
+        targetProvider = BrowseProvider.YOUTUBE_MUSIC,
+        label = "YouTube Music",
+        onProgress = { ytmLoadProgress = it },
+        onFirstReady = { if (!ytmFirstVisualReady) ytmFirstVisualReady = true },
+        onError = { ytmLoadError = it },
+        onUrlUpdated = { view, url ->
+            val urlVid = url?.let { extractVideoId(it) }
+            val urlList = url?.let { extractBrowsePlaylistId(it) }
+            ytmUrlHasVideo = urlVid != null
+            if (urlVid != null) detectedYtmVideoId = urlVid
+            detectedYtmPlaylistId = urlList
+            ytmCanGoBack = view?.canGoBack() == true
+            pollYtMusicDomState()
+        },
+        onPageFinishedExtra = { pollYtMusicDomState() },
+    )
 
     val spotifyWebView: WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -754,12 +911,14 @@ class BrowseWebHolder(private val context: Context) {
         if (destroyed || provider == target) return
         provider = target
         syncActiveWebViews()
+        resumeActiveMediaGuardIfNeeded()
     }
 
     fun switchSpotifyMode(target: SpotifyBrowseMode) {
         if (destroyed || spotifyMode == target) return
         spotifyMode = target
         syncActiveWebViews()
+        resumeActiveMediaGuardIfNeeded()
     }
 
     fun toggleSpotifyDesktopMode() {
@@ -803,47 +962,53 @@ class BrowseWebHolder(private val context: Context) {
         }
     }
 
+    private inline fun syncSingleWebView(
+        wv: WebView,
+        visible: Boolean,
+        startedLoad: Boolean,
+        preload: () -> Unit,
+    ) {
+        if (visible) {
+            preload()
+            try {
+                wv.onResume()
+                wv.resumeTimers()
+            } catch (_: Throwable) {
+            }
+        } else if (startedLoad) {
+            pauseWebViewMedia(wv)
+            try {
+                wv.onPause()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun syncActiveWebViews() {
         if (destroyed) return
         val ytVisible = isActive && provider == BrowseProvider.YOUTUBE
+        val ytmVisible = isActive && provider == BrowseProvider.YOUTUBE_MUSIC
         val spVisible = isActive && provider == BrowseProvider.SPOTIFY && spotifyMode == SpotifyBrowseMode.WEB
 
-        if (ytVisible) {
-            preloadIfNeeded()
-            try {
-                youtubeWebView.onResume()
-                youtubeWebView.resumeTimers()
-            } catch (_: Throwable) {
-            }
-        } else if (ytStartedLoad) {
-            pauseWebViewMedia(youtubeWebView)
-            try {
-                youtubeWebView.onPause()
-            } catch (_: Throwable) {
-            }
-        }
-
-        if (spVisible) {
-            preloadSpotifyIfNeeded()
-            try {
-                spotifyWebView.onResume()
-                spotifyWebView.resumeTimers()
-            } catch (_: Throwable) {
-            }
-        } else if (spStartedLoad) {
-            pauseWebViewMedia(spotifyWebView)
-            try {
-                spotifyWebView.onPause()
-            } catch (_: Throwable) {
-            }
-        }
+        syncSingleWebView(youtubeWebView, ytVisible, ytStartedLoad) { preloadIfNeeded() }
+        syncSingleWebView(ytMusicWebView, ytmVisible, ytmStartedLoad) { preloadYtMusicIfNeeded() }
+        syncSingleWebView(spotifyWebView, spVisible, spStartedLoad) { preloadSpotifyIfNeeded() }
     }
 
     fun preloadIfNeeded() {
         if (destroyed || ytStartedLoad) return
         ytStartedLoad = true
         try {
-            youtubeWebView.loadUrl("https://m.youtube.com")
+            youtubeWebView.loadUrl(YT_HOME_URL)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun preloadYtMusicIfNeeded() {
+        if (destroyed || ytmStartedLoad) return
+        ytmStartedLoad = true
+        try {
+            ytMusicWebView.loadUrl(YTM_HOME_URL)
         } catch (_: Throwable) {
         }
     }
@@ -860,24 +1025,26 @@ class BrowseWebHolder(private val context: Context) {
     fun onEnterBrowse() {
         isActive = true
         syncActiveWebViews()
+        resumeActiveMediaGuardIfNeeded()
     }
 
     fun onLeaveBrowse() {
         isActive = false
         if (destroyed) return
-        if (ytStartedLoad) {
+        pauseWebView(youtubeWebView, ytStartedLoad)
+        pauseWebView(ytMusicWebView, ytmStartedLoad)
+        pauseWebView(spotifyWebView, spStartedLoad)
+    }
+
+    fun pauseYoutubeMedia() {
+        if (!destroyed && ytStartedLoad) {
             pauseWebViewMedia(youtubeWebView)
-            try {
-                youtubeWebView.onPause()
-            } catch (_: Throwable) {
-            }
         }
-        if (spStartedLoad) {
-            pauseWebViewMedia(spotifyWebView)
-            try {
-                spotifyWebView.onPause()
-            } catch (_: Throwable) {
-            }
+    }
+
+    fun pauseYoutubeMusicMedia() {
+        if (!destroyed && ytmStartedLoad) {
+            pauseWebViewMedia(ytMusicWebView)
         }
     }
 
@@ -887,13 +1054,79 @@ class BrowseWebHolder(private val context: Context) {
         }
     }
 
-    private fun pauseWebViewMedia(wv: WebView) {
+    fun pauseAllMedia() {
+        pauseYoutubeMedia()
+        pauseYoutubeMusicMedia()
+        pauseSpotifyMedia()
+    }
+
+    fun pollYtMusicDomState() {
+        if (destroyed || !isActive || provider != BrowseProvider.YOUTUBE_MUSIC || !ytmStartedLoad) return
         try {
-            wv.evaluateJavascript(
-                "document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});",
-                null,
-            )
+            ytMusicWebView.evaluateJavascript(YTM_STATE_EXTRACT_JS) { raw ->
+                if (destroyed) return@evaluateJavascript
+                try {
+                    val unwrapped = JSONTokener(raw).nextValue() as? String ?: return@evaluateJavascript
+                    val obj = JSONObject(unwrapped)
+                    val vid = obj.optString("videoId").trim().takeIf { it.length == 11 }
+                    val listId = obj.optString("playlistId").trim().takeIf { it.length >= 10 }
+                    val urlHasVid = obj.optBoolean("urlHasVideo", false)
+                    detectedYtmVideoId = vid
+                    detectedYtmPlaylistId = listId
+                    ytmUrlHasVideo = urlHasVid
+                    ytmCanGoBack = ytMusicWebView.canGoBack()
+                } catch (_: Throwable) {
+                }
+            }
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun resumeActiveMediaGuardIfNeeded() {
+        if (destroyed || !isActive) return
+        val activeView = when (provider) {
+            BrowseProvider.YOUTUBE -> if (ytStartedLoad) youtubeWebView else null
+            BrowseProvider.YOUTUBE_MUSIC -> if (ytmStartedLoad) ytMusicWebView else null
+            BrowseProvider.SPOTIFY -> if (spotifyMode == SpotifyBrowseMode.WEB && spStartedLoad) spotifyWebView else null
+        } ?: return
+        try {
+            activeView.evaluateJavascript(RESUME_WEBVIEW_MEDIA_GUARD_JS, null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun shouldWebViewStayPaused(wv: WebView): Boolean =
+        !isActive || when (wv) {
+            youtubeWebView -> provider != BrowseProvider.YOUTUBE
+            ytMusicWebView -> provider != BrowseProvider.YOUTUBE_MUSIC
+            spotifyWebView -> provider != BrowseProvider.SPOTIFY || spotifyMode != SpotifyBrowseMode.WEB
+            else -> true
+        }
+
+    private fun pauseWebView(wv: WebView, startedLoad: Boolean) {
+        if (destroyed || !startedLoad) return
+        pauseWebViewMedia(wv, callWebViewOnPauseAfter = true)
+    }
+
+    private fun pauseWebViewMedia(wv: WebView, callWebViewOnPauseAfter: Boolean = false) {
+        var pausedNative = false
+        fun invokeNativePauseIfInactive() {
+            if (pausedNative || destroyed || !callWebViewOnPauseAfter || !shouldWebViewStayPaused(wv)) return
+            pausedNative = true
+            try {
+                wv.onPause()
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            wv.evaluateJavascript(PAUSE_WEBVIEW_MEDIA_JS) {
+                invokeNativePauseIfInactive()
+            }
+            if (callWebViewOnPauseAfter) {
+                Handler(Looper.getMainLooper()).postDelayed({ invokeNativePauseIfInactive() }, 120L)
+            }
+        } catch (_: Throwable) {
+            invokeNativePauseIfInactive()
         }
     }
 
@@ -950,9 +1183,23 @@ class BrowseWebHolder(private val context: Context) {
         try {
             val cur = youtubeWebView.url
             if (cur.isNullOrBlank() || cur == "about:blank") {
-                youtubeWebView.loadUrl("https://m.youtube.com")
+                youtubeWebView.loadUrl(YT_HOME_URL)
             } else {
                 youtubeWebView.reload()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun reloadYoutubeMusic() {
+        if (destroyed) return
+        ytmLoadError = null
+        try {
+            val cur = ytMusicWebView.url
+            if (cur.isNullOrBlank() || cur == "about:blank") {
+                ytMusicWebView.loadUrl(YTM_HOME_URL)
+            } else {
+                ytMusicWebView.reload()
             }
         } catch (_: Throwable) {
         }
@@ -987,6 +1234,9 @@ class BrowseWebHolder(private val context: Context) {
             provider == BrowseProvider.YOUTUBE && youtubeWebView.canGoBack() -> {
                 youtubeWebView.goBack()
             }
+            provider == BrowseProvider.YOUTUBE_MUSIC && ytMusicWebView.canGoBack() -> {
+                ytMusicWebView.goBack()
+            }
             provider == BrowseProvider.SPOTIFY && spotifyMode == SpotifyBrowseMode.WEB && spotifyWebView.canGoBack() -> {
                 spotifyWebView.goBack()
             }
@@ -997,7 +1247,7 @@ class BrowseWebHolder(private val context: Context) {
         if (destroyed) return
         destroyed = true
         closePopup()
-        listOf(youtubeWebView, spotifyWebView).forEach { wv ->
+        listOf(youtubeWebView, ytMusicWebView, spotifyWebView).forEach { wv ->
             try {
                 wv.stopLoading()
                 wv.onPause()
@@ -1013,6 +1263,7 @@ class BrowseWebHolder(private val context: Context) {
 @Composable
 fun BrowseScreen(
     holder: BrowseWebHolder,
+    isVisible: Boolean = true,
     onLoadVideo: (String) -> Unit,
     onAddToQueue: (String) -> Unit,
     onLoadPlaylist: (playlistId: String, seedVideoId: String?) -> Unit,
@@ -1027,8 +1278,50 @@ fun BrowseScreen(
     onAddSearchSongToQueue: (MusicSearchResult) -> Unit,
 ) {
     val wp = LocalWpColors.current
-    LaunchedEffect(holder) {
-        holder.onEnterBrowse()
+    val context = LocalContext.current
+    val latestIsVisible by rememberUpdatedState(isVisible)
+
+    LaunchedEffect(holder, isVisible) {
+        if (isVisible) {
+            holder.onEnterBrowse()
+        } else {
+            holder.onLeaveBrowse()
+        }
+    }
+
+    LaunchedEffect(holder, isVisible, holder.provider, holder.ytmFirstVisualReady) {
+        if (isVisible && holder.provider == BrowseProvider.YOUTUBE_MUSIC && holder.ytmFirstVisualReady) {
+            while (true) {
+                holder.pollYtMusicDomState()
+                delay(750L)
+            }
+        }
+    }
+
+    val lifecycleOwner = remember(context) {
+        (context.findActivity() as? LifecycleOwner) ?: (context as? LifecycleOwner)
+    }
+    DisposableEffect(lifecycleOwner, holder) {
+        val owner = lifecycleOwner
+        if (owner == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> holder.onLeaveBrowse()
+                    Lifecycle.Event.ON_RESUME -> {
+                        if (latestIsVisible) {
+                            holder.onEnterBrowse()
+                        } else {
+                            holder.onLeaveBrowse()
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
     }
 
     DisposableEffect(holder) {
@@ -1048,171 +1341,241 @@ fun BrowseScreen(
             onSelect = { holder.switchProvider(it) },
         )
 
-        if (holder.provider == BrowseProvider.SPOTIFY) {
-            SpotifyWebToolbar(
-                mode = holder.spotifyMode,
-                desktopMode = holder.spotifyDesktopMode,
-                isOnAuthPage = holder.spotifyCurrentUrl.contains("accounts.spotify.com", ignoreCase = true) ||
-                    holder.spotifyCurrentUrl.contains("accounts.google.com", ignoreCase = true),
-                onSelectMode = { holder.switchSpotifyMode(it) },
-                onTapLogin = { holder.openSpotifyLogin() },
-                onToggleDesktop = { holder.toggleSpotifyDesktopMode() },
-            )
-
-            if (holder.spotifyMode == SpotifyBrowseMode.QUICK_SYNC) {
-                SpotifyBrowsePanel(
-                    onLoadSpotifyLink = { sp -> onLoadSpotifyLink(sp, emptyList(), null) },
-                    onAddSpotifyLinkToQueue = { sp -> onAddSpotifyLinkToQueue(sp, emptyList(), null) },
-                    onLoadSpotifyTrack = onLoadSpotifyTrack,
-                    onAddSpotifyTrackToQueue = onAddSpotifyTrackToQueue,
-                    onLoadSearchSong = onLoadSearchSong,
-                    onAddSearchSongToQueue = onAddSearchSongToQueue,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+        when (holder.provider) {
+            BrowseProvider.SPOTIFY -> {
+                SpotifyWebToolbar(
+                    mode = holder.spotifyMode,
+                    desktopMode = holder.spotifyDesktopMode,
+                    isOnAuthPage = holder.spotifyCurrentUrl.contains("accounts.spotify.com", ignoreCase = true) ||
+                        holder.spotifyCurrentUrl.contains("accounts.google.com", ignoreCase = true),
+                    onSelectMode = { holder.switchSpotifyMode(it) },
+                    onTapLogin = { holder.openSpotifyLogin() },
+                    onToggleDesktop = { holder.toggleSpotifyDesktopMode() },
                 )
-            } else {
-                SpotifyWebPanel(
-                    holder = holder,
-                    onLoadSpotifyLink = onLoadSpotifyLink,
-                    onAddSpotifyLinkToQueue = onAddSpotifyLinkToQueue,
-                    onLoadSpotifyTrackList = onLoadSpotifyTrackList,
-                    onAddSpotifyTrackListToQueue = onAddSpotifyTrackListToQueue,
+
+                if (holder.spotifyMode == SpotifyBrowseMode.QUICK_SYNC) {
+                    SpotifyBrowsePanel(
+                        onLoadSpotifyLink = { sp -> onLoadSpotifyLink(sp, emptyList(), null) },
+                        onAddSpotifyLinkToQueue = { sp -> onAddSpotifyLinkToQueue(sp, emptyList(), null) },
+                        onLoadSpotifyTrack = onLoadSpotifyTrack,
+                        onAddSpotifyTrackToQueue = onAddSpotifyTrackToQueue,
+                        onLoadSearchSong = onLoadSearchSong,
+                        onAddSearchSongToQueue = onAddSearchSongToQueue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                } else {
+                    SpotifyWebPanel(
+                        holder = holder,
+                        onLoadSpotifyLink = onLoadSpotifyLink,
+                        onAddSpotifyLinkToQueue = onAddSpotifyLinkToQueue,
+                        onLoadSpotifyTrackList = onLoadSpotifyTrackList,
+                        onAddSpotifyTrackListToQueue = onAddSpotifyTrackListToQueue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+
+            BrowseProvider.YOUTUBE -> {
+                YoutubeFamilyWebPanel(
+                    webView = holder.youtubeWebView,
+                    firstVisualReady = holder.ytFirstVisualReady,
+                    loadProgress = holder.ytLoadProgress,
+                    loadError = holder.ytLoadError,
+                    detectedVideoId = holder.detectedVideoId,
+                    detectedPlaylistId = holder.detectedPlaylistId,
+                    playlistSeedVideoId = holder.detectedVideoId,
+                    accentColor = wp.accent,
+                    loadingLabel = "Opening YouTube…",
+                    singleItemTitle = "Play this in Party",
+                    onRetry = { holder.reloadYoutube() },
+                    onPauseMedia = { holder.pauseYoutubeMedia() },
+                    onLoadVideo = onLoadVideo,
+                    onAddToQueue = onAddToQueue,
+                    onLoadPlaylist = onLoadPlaylist,
+                    onAddPlaylistToQueue = onAddPlaylistToQueue,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                 )
             }
-        } else {
+
+            BrowseProvider.YOUTUBE_MUSIC -> {
+                val ytmBannerAccent = YTM_ACCENT
+                val ytmSeed = if (holder.ytmUrlHasVideo) holder.detectedYtmVideoId else null
+                YoutubeFamilyWebPanel(
+                    webView = holder.ytMusicWebView,
+                    firstVisualReady = holder.ytmFirstVisualReady,
+                    loadProgress = holder.ytmLoadProgress,
+                    loadError = holder.ytmLoadError,
+                    detectedVideoId = holder.detectedYtmVideoId,
+                    detectedPlaylistId = holder.detectedYtmPlaylistId,
+                    playlistSeedVideoId = ytmSeed,
+                    accentColor = ytmBannerAccent,
+                    loadingLabel = "Opening YouTube Music…",
+                    singleItemTitle = "Play song in Party",
+                    onRetry = { holder.reloadYoutubeMusic() },
+                    onPauseMedia = { holder.pauseYoutubeMusicMedia() },
+                    onLoadVideo = onLoadVideo,
+                    onAddToQueue = onAddToQueue,
+                    onLoadPlaylist = onLoadPlaylist,
+                    onAddPlaylistToQueue = onAddPlaylistToQueue,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YoutubeFamilyWebPanel(
+    webView: WebView,
+    firstVisualReady: Boolean,
+    loadProgress: Int,
+    loadError: String?,
+    detectedVideoId: String?,
+    detectedPlaylistId: String?,
+    playlistSeedVideoId: String?,
+    accentColor: Color,
+    loadingLabel: String,
+    singleItemTitle: String,
+    onRetry: () -> Unit,
+    onPauseMedia: () -> Unit,
+    onLoadVideo: (String) -> Unit,
+    onAddToQueue: (String) -> Unit,
+    onLoadPlaylist: (playlistId: String, seedVideoId: String?) -> Unit,
+    onAddPlaylistToQueue: (playlistId: String, seedVideoId: String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val wp = LocalWpColors.current
+    Box(
+        modifier = modifier.background(wp.bg),
+    ) {
+        key(webView) {
+            AndroidView(
+                factory = {
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView
+                },
+                onRelease = { v ->
+                    (v.parent as? ViewGroup)?.removeView(v)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (!firstVisualReady) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(wp.bg),
+                    .fillMaxSize()
+                    .background(wp.bg)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                AndroidView(
-                    factory = {
-                        val v = holder.youtubeWebView
-                        (v.parent as? ViewGroup)?.removeView(v)
-                        v
-                    },
-                    onRelease = { v ->
-                        (v.parent as? ViewGroup)?.removeView(v)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                if (!holder.ytFirstVisualReady) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(wp.bg)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(
-                                color = wp.accent,
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(34.dp),
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "Opening YouTube…",
-                                color = wp.muted,
-                                fontSize = 13.sp,
-                                fontFamily = FontFamily.SansSerif,
-                            )
-                        }
-                    }
-                }
-
-                val errMsg = holder.ytLoadError
-                if (errMsg != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(wp.bg)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                        ) {
-                            Text(
-                                text = errMsg,
-                                color = wp.ink,
-                                fontSize = 13.sp,
-                                fontFamily = FontFamily.SansSerif,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            GradientButton(
-                                text = "Retry",
-                                enabled = true,
-                                onClick = { holder.reloadYoutube() },
-                                dark = wp.isDark,
-                                modifier = Modifier.width(120.dp),
-                                height = 40.dp,
-                            )
-                        }
-                    }
-                }
-
-                if (holder.ytLoadProgress in 1..99 && errMsg == null) {
-                    val animYtProg by animateFloatAsState(
-                        targetValue = holder.ytLoadProgress / 100f,
-                        animationSpec = tween(180),
-                        label = "ytLoadProgress",
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(
+                        color = accentColor,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp),
                     )
-                    LinearProgressIndicator(
-                        progress = { animYtProg },
-                        color = wp.accent,
-                        trackColor = Color.Transparent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp)
-                            .align(Alignment.TopCenter),
-                    )
-                }
-
-                val id = holder.detectedVideoId
-                val playlistId = holder.detectedPlaylistId
-                if ((id != null || playlistId != null) && errMsg == null) {
-                    BrowseActionBanner(
-                        accentColor = wp.accent,
-                        title = if (playlistId != null) "Play playlist in Party" else "Play this in Party",
-                        subtitle = if (playlistId != null) {
-                            "Loads full playlist to shared queue"
-                        } else {
-                            "Synced ExoPlayer on both phones"
-                        },
-                        onLoad = {
-                            if (playlistId != null) {
-                                onLoadPlaylist(playlistId, id)
-                            } else if (id != null) {
-                                onLoadVideo(id)
-                            }
-                        },
-                        onAdd = {
-                            if (playlistId != null) {
-                                onAddPlaylistToQueue(playlistId, id)
-                            } else if (id != null) {
-                                onAddToQueue(id)
-                            }
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = loadingLabel,
+                        color = wp.muted,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.SansSerif,
                     )
                 }
             }
+        }
+
+        if (loadError != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(wp.bg)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Text(
+                        text = loadError,
+                        color = wp.ink,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.SansSerif,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    GradientButton(
+                        text = "Retry",
+                        enabled = true,
+                        onClick = onRetry,
+                        dark = wp.isDark,
+                        modifier = Modifier.width(120.dp),
+                        height = 40.dp,
+                    )
+                }
+            }
+        }
+
+        if (loadProgress in 1..99 && loadError == null) {
+            val animProg by animateFloatAsState(
+                targetValue = loadProgress / 100f,
+                animationSpec = tween(180),
+                label = "ytFamilyLoadProgress",
+            )
+            LinearProgressIndicator(
+                progress = { animProg },
+                color = accentColor,
+                trackColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .align(Alignment.TopCenter),
+            )
+        }
+
+        if ((detectedVideoId != null || detectedPlaylistId != null) && loadError == null) {
+            BrowseActionBanner(
+                accentColor = accentColor,
+                title = if (detectedPlaylistId != null) "Play playlist in Party" else singleItemTitle,
+                subtitle = if (detectedPlaylistId != null) {
+                    "Loads full playlist to shared queue"
+                } else {
+                    "Synced ExoPlayer on both phones"
+                },
+                onLoad = {
+                    onPauseMedia()
+                    if (detectedPlaylistId != null) {
+                        onLoadPlaylist(detectedPlaylistId, playlistSeedVideoId)
+                    } else if (detectedVideoId != null) {
+                        onLoadVideo(detectedVideoId)
+                    }
+                },
+                onAdd = {
+                    if (detectedPlaylistId != null) {
+                        onAddPlaylistToQueue(detectedPlaylistId, playlistSeedVideoId)
+                    } else if (detectedVideoId != null) {
+                        onAddToQueue(detectedVideoId)
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -1458,7 +1821,7 @@ private fun SpotifyWebPanel(
                 title = bannerTitle,
                 subtitle = bannerSub,
                 onLoad = {
-                    holder.pauseSpotifyMedia()
+                    holder.pauseAllMedia()
                     holder.extractSpotifyDomTracks { dom ->
                         if (isLiked) {
                             onLoadSpotifyTrackList(
@@ -2117,8 +2480,8 @@ private fun BrowseProviderBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(wp.header)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ProviderOptionChip(
@@ -2126,14 +2489,21 @@ private fun BrowseProviderBar(
             selected = selected == BrowseProvider.YOUTUBE,
             accent = wp.accent,
             onClick = { onSelect(BrowseProvider.YOUTUBE) },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(0.95f),
         )
         ProviderOptionChip(
-            label = "Spotify · Free Sync",
+            label = "YouTube Music",
+            selected = selected == BrowseProvider.YOUTUBE_MUSIC,
+            accent = if (wp.isDark) YTM_ACCENT else YTM_ACCENT_LIGHT,
+            onClick = { onSelect(BrowseProvider.YOUTUBE_MUSIC) },
+            modifier = Modifier.weight(1.2f),
+        )
+        ProviderOptionChip(
+            label = "Spotify",
             selected = selected == BrowseProvider.SPOTIFY,
             accent = if (wp.isDark) SPOTIFY_GREEN else Color(0xFF0E7A36),
             onClick = { onSelect(BrowseProvider.SPOTIFY) },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(0.95f),
         )
     }
 }
@@ -2156,7 +2526,8 @@ private fun ProviderOptionChip(
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

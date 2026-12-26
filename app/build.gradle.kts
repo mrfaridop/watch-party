@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 141
-        versionName = "1.1.25"
+        versionCode = 142
+        versionName = "1.1.26"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.25 (Build 141): Synced Audio Mixer toggles (Auto-Duck, Volume Normalization, and Bluetooth Mic alongside Crossfade) across both devices in real time via Agora DataStream and Firestore while keeping Friend Voice volume local.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.26 (Build 142): Added YouTube Music as a dedicated Browse tab (YouTube, YouTube Music, Spotify) with automatic song/album/playlist detection and synced ExoPlayer playback, plus auto-pausing Browse WebViews immediately when loading into ExoPlayer or switching tabs.")
     }
 
     val unifiedKeystoreB64 = (

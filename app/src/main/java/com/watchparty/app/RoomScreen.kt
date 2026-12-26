@@ -965,6 +965,7 @@ fun RoomScreen(
                     ) {
                         BrowseScreen(
                             holder = browseHolder,
+                            isVisible = isBrowseVisible && !inPipMode && !controller.isFullscreen,
                             onLoadVideo = { id ->
                                 vm.markYoutubeVideo(id)
                                 vm.loadVideo(id)
