@@ -75,6 +75,11 @@ sealed interface AgoraDataPacket {
         val seq: Long,
         val by: String,
     ) : AgoraDataPacket
+
+    data class VoiceQuality(
+        val mode: String,
+        val by: String,
+    ) : AgoraDataPacket
 }
 
 object AgoraDataSyncCodec {
@@ -224,6 +229,21 @@ object AgoraDataSyncCodec {
         }.toString()
     }
 
+    fun encodeVoiceQuality(
+        mode: String,
+        by: String,
+    ): String {
+        val clean = when (mode.trim().lowercase()) {
+            "saver", "hd", "studio" -> mode.trim().lowercase()
+            else -> "auto"
+        }
+        return JSONObject().apply {
+            put("t", "vq")
+            put("m", clean)
+            put("by", by)
+        }.toString()
+    }
+
     fun decode(raw: String, localClientId: String): AgoraDataPacket? {
         if (raw.isBlank() || raw.length > 2048) return null
         return try {
@@ -319,6 +339,17 @@ object AgoraDataSyncCodec {
                     isTyping = obj.optInt("on", 0) == 1,
                     by = by,
                 )
+
+                "vq" -> {
+                    val m = when (obj.optString("m", "auto").trim().lowercase()) {
+                        "saver", "hd", "studio" -> obj.optString("m", "auto").trim().lowercase()
+                        else -> "auto"
+                    }
+                    AgoraDataPacket.VoiceQuality(
+                        mode = m,
+                        by = by,
+                    )
+                }
 
                 "dj" -> {
                     val op = obj.optString("op", "").trim()

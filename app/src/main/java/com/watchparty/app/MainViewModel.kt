@@ -170,6 +170,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var fastDataSender: ((String) -> Boolean)? = null
     private var fastPingMsProvider: (() -> Int)? = null
     var onRemoteDjPacket: ((AgoraDataPacket.Dj) -> Unit)? = null
+    var onRemoteVoiceQualityPacket: ((String) -> Unit)? = null
     private val fastSeqFallback = AtomicLong(System.currentTimeMillis() * 10L)
     private var lastLiveVolumeFastAtMs = 0L
     private var nameSyncJob: Job? = null
@@ -1442,6 +1443,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 client?.bumpFastSeqAbove(pkt.seq)
                 bumpFastFallbackAbove(pkt.seq)
                 onRemoteDjPacket?.invoke(pkt)
+            }
+
+            is AgoraDataPacket.VoiceQuality -> {
+                onRemoteVoiceQualityPacket?.invoke(pkt.mode)
             }
         }
     }

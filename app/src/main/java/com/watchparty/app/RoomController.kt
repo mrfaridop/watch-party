@@ -56,6 +56,7 @@ class RoomPlaybackController(
             pingMsProvider = { voiceManager.voicePingMs ?: 60 },
         )
         vm.onRemoteDjPacket = { pkt -> handleRemoteDjPacket(pkt) }
+        vm.onRemoteVoiceQualityPacket = { mode -> voiceManager.applyRemoteVoiceQualityMode(mode) }
     }
     internal val progress = PlayerProgressState()
 

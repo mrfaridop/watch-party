@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.watchparty.app.core.voice.AdaptiveVoiceQualityController
+import com.watchparty.app.core.voice.AgoraDataSyncCodec
 import com.watchparty.app.core.voice.VoiceQualityTier
 import io.agora.rtc2.ChannelMediaOptions
 import io.agora.rtc2.Constants
@@ -95,6 +96,12 @@ class VoiceCallManager(
         private set
     var voicePingMs by mutableStateOf<Int?>(null)
         private set
+    var voicePacketLossPct by mutableStateOf(0)
+        private set
+    var voiceQualityMode by mutableStateOf("auto")
+        private set
+    var voiceQualityTier by mutableStateOf(VoiceQualityTier.SAVER)
+        private set
     var pausedForExternalCall by mutableStateOf(false)
         private set
     var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
@@ -108,12 +115,18 @@ class VoiceCallManager(
     private var agoraActive: Boolean = false
     @Volatile
     private var agoraConnecting: Boolean = false
+    @Volatile
+    private var agoraReconnecting: Boolean = false
+    @Volatile
+    private var lastForceBtA2dp: Boolean? = null
+    @Volatile
+    private var lastSpeakerRoute: Boolean? = null
     private var agoraTokenJob: Job? = null
     private var agoraPrefetchJob: Job? = null
     private var reconnectJob: Job? = null
     private var reconnectAttempt: Int = 0
     private val maxAutoReconnectAttempts = 4
-    private val qualityController = AdaptiveVoiceQualityController(VoiceQualityTier.BALANCED)
+    private val qualityController = AdaptiveVoiceQualityController(VoiceQualityTier.SAVER)
     private var remoteSpeechWatchdogJob: Job? = null
     private var audioDeviceDebounceJob: Job? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -180,13 +193,38 @@ class VoiceCallManager(
         if (enabled) startVoiceMode() else stopVoiceMode()
     }
 
+    private fun runOnAgoraThread(
+        expectedGen: Long = agoraGeneration,
+        action: (RtcEngine) -> Unit,
+    ) {
+        try {
+            agoraLifecycleExecutor.execute {
+                val eng = agoraEngine ?: return@execute
+                if (agoraGeneration != expectedGen) return@execute
+                try {
+                    action(eng)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun applyLocalMicState(engine: RtcEngine? = agoraEngine) {
         val micActive = !selfMuted && !pausedForExternalCall
-        try {
+        if (engine != null && Thread.currentThread().name == "wp-agora-lifecycle") {
+            try {
+                // Release Android AudioRecord when muted so the OS mic privacy dot turns off.
+                engine.enableLocalAudio(micActive)
+                engine.muteLocalAudioStream(!micActive)
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        runOnAgoraThread { eng ->
             // Release Android AudioRecord when muted so the OS mic privacy dot turns off.
-            engine?.enableLocalAudio(micActive)
-            engine?.muteLocalAudioStream(!micActive)
-        } catch (_: Throwable) {
+            eng.enableLocalAudio(micActive)
+            eng.muteLocalAudioStream(!micActive)
         }
     }
 
@@ -223,25 +261,39 @@ class VoiceCallManager(
         if (bluetoothMicEnabled == enabled) return
         bluetoothMicEnabled = enabled
         AppSettingsStore.setBluetoothMicEnabled(appCtx, enabled)
-        refreshAudioRouting()
+        refreshAudioRouting(forceReapplyMic = true)
     }
 
-    fun refreshAudioRouting() {
+    fun refreshAudioRouting(forceReapplyMic: Boolean = false) {
         val btConnected = hasBluetoothAudioOutputDevice()
         bluetoothHeadsetConnected = btConnected
         if (!voiceEnabled || (!agoraActive && !agoraConnecting)) return
         val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
-        try {
-            agoraEngine?.setParameters(
-                if (btConnected && !bluetoothMicEnabled) {
-                    "{\"che.audio.force_bluetooth_a2dp\":true}"
-                } else {
-                    "{\"che.audio.force_bluetooth_a2dp\":false}"
-                },
-            )
-            agoraEngine?.setEnableSpeakerphone(useSpeaker)
-            applyLocalMicState()
-        } catch (_: Throwable) {
+        val forceA2dp = btConnected && !bluetoothMicEnabled
+        val updateA2dp = forceA2dp != lastForceBtA2dp
+        val updateSpeaker = useSpeaker != lastSpeakerRoute
+        if (updateA2dp || updateSpeaker || forceReapplyMic) {
+            lastForceBtA2dp = forceA2dp
+            lastSpeakerRoute = useSpeaker
+            val micActive = !selfMuted && !pausedForExternalCall
+            runOnAgoraThread { eng ->
+                if (updateA2dp) {
+                    eng.setParameters(
+                        if (forceA2dp) {
+                            "{\"che.audio.force_bluetooth_a2dp\":true}"
+                        } else {
+                            "{\"che.audio.force_bluetooth_a2dp\":false}"
+                        },
+                    )
+                }
+                if (updateSpeaker) {
+                    eng.setEnableSpeakerphone(useSpeaker)
+                }
+                if (forceReapplyMic) {
+                    eng.enableLocalAudio(micActive)
+                    eng.muteLocalAudioStream(!micActive)
+                }
+            }
         }
         applyRemoteVoiceGain()
         updateMusicDuckState()
@@ -294,7 +346,7 @@ class VoiceCallManager(
             return
         }
 
-        if (!agoraActive) return
+        if (!agoraActive || agoraReconnecting) return
         if (remoteAgoraUid != 0) {
             voiceStatus = VoiceStatus.CONNECTED
             statusMessage = if (pausedForExternalCall) {
@@ -320,12 +372,18 @@ class VoiceCallManager(
         agoraTokenJob?.cancel()
         reconnectJob?.cancel(); reconnectJob = null
         reconnectAttempt = 0
-        qualityController.reset(VoiceQualityTier.BALANCED)
+        voiceQualityMode = "auto"
+        voiceQualityTier = VoiceQualityTier.SAVER
+        qualityController.reset(VoiceQualityTier.SAVER)
         agoraActive = false
         agoraConnecting = false
+        agoraReconnecting = false
+        lastForceBtA2dp = null
+        lastSpeakerRoute = null
         agoraDataStreamId = -1
         remoteAgoraUid = 0
         voicePingMs = null
+        voicePacketLossPct = 0
         remoteSpeaking = false
         remoteAudioLevel = 0f
 
@@ -350,12 +408,18 @@ class VoiceCallManager(
         agoraTokenJob?.cancel()
         reconnectJob?.cancel(); reconnectJob = null
         reconnectAttempt = 0
-        qualityController.reset(VoiceQualityTier.BALANCED)
+        voiceQualityMode = "auto"
+        voiceQualityTier = VoiceQualityTier.SAVER
+        qualityController.reset(VoiceQualityTier.SAVER)
         agoraActive = false
         agoraConnecting = true
+        agoraReconnecting = false
+        lastForceBtA2dp = null
+        lastSpeakerRoute = null
         agoraDataStreamId = -1
         remoteAgoraUid = 0
         voicePingMs = null
+        voicePacketLossPct = 0
         remoteSpeaking = false
         remoteAudioLevel = 0f
         pausedForExternalCall = isExternalPhoneCallActive()
@@ -400,6 +464,7 @@ class VoiceCallManager(
         stopSystemCallbacks()
         agoraDataStreamId = -1
         voicePingMs = null
+        voicePacketLossPct = 0
         remoteSpeaking = false
         remoteAudioLevel = 0f
         voiceStatus = VoiceStatus.WAITING_FRIEND
@@ -483,6 +548,7 @@ class VoiceCallManager(
         voiceStatus = VoiceStatus.ERROR
         statusMessage = message
         voicePingMs = null
+        voicePacketLossPct = 0
         remoteSpeaking = false
         remoteAudioLevel = 0f
         VoiceForegroundService.stop(appCtx)
@@ -503,6 +569,7 @@ class VoiceCallManager(
         voiceStatus = VoiceStatus.OFF
         statusMessage = ""
         voicePingMs = null
+        voicePacketLossPct = 0
         remoteSpeaking = false
         remoteAudioLevel = 0f
         if (stopForegroundService) {
@@ -542,6 +609,7 @@ class VoiceCallManager(
                         reconnectJob?.cancel(); reconnectJob = null
                         reconnectAttempt = 0
                         agoraConnecting = false
+                        agoraReconnecting = false
                         agoraActive = true
                         try {
                             agoraLifecycleExecutor.execute {
@@ -608,6 +676,8 @@ class VoiceCallManager(
                         if (!voiceEnabled || gen != agoraGeneration) return@post
                         if (remoteAgoraUid == uid) {
                             remoteAgoraUid = 0
+                            voicePingMs = null
+        voicePacketLossPct = 0
                             remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
                             remoteSpeaking = false
                             remoteAudioLevel = 0f
@@ -655,6 +725,7 @@ class VoiceCallManager(
                     if (uid != 0) return
                     mainHandler.post {
                         if (!voiceEnabled || gen != agoraGeneration || !agoraActive) return@post
+                        if (voiceQualityMode != "auto") return@post
                         val next = qualityController.onNetworkQuality(txQuality, rxQuality)
                         if (next != null) {
                             applyAdaptiveQualityTier(next)
@@ -670,6 +741,8 @@ class VoiceCallManager(
                         if (rtt > 0) {
                             voicePingMs = rtt.coerceIn(1, 2000)
                         }
+                        voicePacketLossPct = maxOf(s.txPacketLossRate, s.rxPacketLossRate).coerceIn(0, 100)
+                        if (voiceQualityMode != "auto") return@post
                         val next = qualityController.onRtcStats(rtt, s.txPacketLossRate, s.rxPacketLossRate)
                         if (next != null) {
                             applyAdaptiveQualityTier(next)
@@ -687,9 +760,8 @@ class VoiceCallManager(
                                 forceRefresh = true,
                             )
                             if (fresh != null && voiceEnabled && gen == agoraGeneration) {
-                                try {
-                                    agoraEngine?.renewToken(fresh.token)
-                                } catch (_: Throwable) {
+                                runOnAgoraThread(expectedGen = gen) { eng ->
+                                    eng.renewToken(fresh.token)
                                 }
                             }
                         }
@@ -701,6 +773,9 @@ class VoiceCallManager(
                         if (!voiceEnabled || gen != agoraGeneration) return@post
                         when (state) {
                             Constants.CONNECTION_STATE_RECONNECTING -> {
+                                agoraReconnecting = true
+                                voicePingMs = null
+        voicePacketLossPct = 0
                                 clearRemoteSpeaking()
                                 voiceStatus = VoiceStatus.CONNECTING
                                 statusMessage = "Reconnecting Agora HD…"
@@ -708,6 +783,7 @@ class VoiceCallManager(
                             Constants.CONNECTION_STATE_CONNECTED -> {
                                 reconnectJob?.cancel(); reconnectJob = null
                                 reconnectAttempt = 0
+                                agoraReconnecting = false
                                 applyLocalMicState()
                                 if (remoteAgoraUid != 0) {
                                     voiceStatus = VoiceStatus.CONNECTED
@@ -715,6 +791,9 @@ class VoiceCallManager(
                                 }
                             }
                             Constants.CONNECTION_STATE_FAILED -> {
+                                agoraReconnecting = false
+                                voicePingMs = null
+        voicePacketLossPct = 0
                                 scheduleAutoReconnect("Connection failed", forceRefreshToken = true)
                             }
                         }
@@ -769,7 +848,7 @@ class VoiceCallManager(
                 "{\"che.audio.enable.aec\":true}",
                 "{\"che.audio.enable.agc\":true}",
                 "{\"che.audio.opus.fec\":true}",
-                "{\"che.audio.opus.dtx\":true}",
+                "{\"che.audio.opus.dtx\":false}",
             )) {
                 try {
                     engine.setParameters(param)
@@ -779,8 +858,11 @@ class VoiceCallManager(
             engine.enableAudioVolumeIndication(250, 3, true)
             val btConnected = hasBluetoothAudioOutputDevice()
             val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
+            val forceA2dp = btConnected && !bluetoothMicEnabled
+            lastForceBtA2dp = forceA2dp
+            lastSpeakerRoute = useSpeaker
             engine.setParameters(
-                if (btConnected && !bluetoothMicEnabled) {
+                if (forceA2dp) {
                     "{\"che.audio.force_bluetooth_a2dp\":true}"
                 } else {
                     "{\"che.audio.force_bluetooth_a2dp\":false}"
@@ -844,6 +926,9 @@ class VoiceCallManager(
         }
         agoraActive = false
         agoraConnecting = false
+        agoraReconnecting = false
+        lastForceBtA2dp = null
+        lastSpeakerRoute = null
         agoraDataStreamId = -1
         remoteAgoraUid = 0
         val engineToStop = agoraEngine
@@ -901,13 +986,13 @@ class VoiceCallManager(
 
     private fun desiredAgoraPlaybackVolume(): Int {
         val boost = if (voiceBoostEnabled) 1.18f else 1.0f
-        return (voiceGain * 110f * boost).toInt().coerceIn(20, 260)
+        return (voiceGain * 110f * boost).toInt().coerceIn(20, 200)
     }
 
     private fun applyRemoteVoiceGain() {
-        try {
-            agoraEngine?.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
-        } catch (_: Throwable) {
+        val vol = desiredAgoraPlaybackVolume()
+        runOnAgoraThread { eng ->
+            eng.adjustPlaybackSignalVolume(vol)
         }
     }
 
@@ -943,11 +1028,53 @@ class VoiceCallManager(
         onMusicDuckChanged(factor)
     }
 
+    private fun normalizeVoiceQualityMode(raw: String): String = when (raw.trim().lowercase()) {
+        "saver", "hd", "studio" -> raw.trim().lowercase()
+        else -> "auto"
+    }
+
+    private fun tierForVoiceQualityMode(mode: String): VoiceQualityTier? = when (mode) {
+        "saver" -> VoiceQualityTier.SAVER
+        "hd" -> VoiceQualityTier.BALANCED
+        "studio" -> VoiceQualityTier.STUDIO
+        else -> null
+    }
+
+    fun selectVoiceQualityMode(mode: String) {
+        val clean = normalizeVoiceQualityMode(mode)
+        applyVoiceQualityModeInternal(clean)
+        // Immediate 0 ms enqueue over live Agora DataStream (~15–60 ms real network delivery).
+        sendDataStreamMessage(AgoraDataSyncCodec.encodeVoiceQuality(clean, myClientId))
+    }
+
+    fun applyRemoteVoiceQualityMode(mode: String) {
+        val clean = normalizeVoiceQualityMode(mode)
+        mainHandler.post {
+            if (!voiceEnabled) return@post
+            applyVoiceQualityModeInternal(clean)
+        }
+    }
+
+    private fun applyVoiceQualityModeInternal(clean: String) {
+        voiceQualityMode = clean
+        val lockedTier = tierForVoiceQualityMode(clean)
+        if (lockedTier != null) {
+            qualityController.reset(lockedTier)
+            applyAdaptiveQualityTier(lockedTier)
+        } else {
+            // Returning to Auto: keep current tier smoothly and resume adaptive switching (12s cooldown).
+            qualityController.reset(voiceQualityTier)
+            if (voiceStatus == VoiceStatus.CONNECTED && !pausedForExternalCall) {
+                statusMessage = formatConnectedStatus()
+            }
+        }
+    }
+
     private fun applyAdaptiveQualityTier(tier: VoiceQualityTier) {
-        try {
-            agoraEngine?.setAudioProfile(tier.agoraProfile)
-            Log.i(TAG, "Adaptive voice quality -> ${tier.label} (~${tier.approxKbps} kbps)")
-        } catch (_: Throwable) {
+        voiceQualityTier = tier
+        runOnAgoraThread { eng ->
+            eng.setAudioProfile(tier.agoraProfile)
+            Log.i(TAG, "Voice quality -> ${tier.label} (~${tier.approxKbps} kbps, mode=$voiceQualityMode)")
         }
         if (voiceStatus == VoiceStatus.CONNECTED && !pausedForExternalCall) {
             statusMessage = formatConnectedStatus()

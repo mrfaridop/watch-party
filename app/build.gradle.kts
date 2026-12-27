@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 148
-        versionName = "1.1.32"
+        versionCode = 149
+        versionName = "1.1.33"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.32 (Build 148): Adds Screen On / Locked / Screen Off status pill with live duration timer and tap detail banner in Admin Dashboard (no extra permissions or popups), debounced screen state sync in PresenceService, and matching Firestore rules.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.33 (Build 149): Fixes voice breakup (Opus DTX disabled, 18->48->96 kbps adaptive startup with 12s cooldown & RTT check, serialized Agora thread calls, routing dedup, reconnect guards, 200 gain cap, live AdminLiveTalk BT mic sync) and adds instant synced Auto/Manual bitrate picker (18/48/96 kbps) with high-loss warning chip in Audio & Voice sheet.")
     }
 
     val unifiedKeystoreB64 = (

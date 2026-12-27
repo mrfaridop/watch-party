@@ -19,13 +19,14 @@ enum class VoiceQualityTier(
  * with asymmetric hysteresis: fast downgrade on drops, slow upgrade once stable.
  */
 class AdaptiveVoiceQualityController(
-    initialTier: VoiceQualityTier = VoiceQualityTier.BALANCED,
+    initialTier: VoiceQualityTier = VoiceQualityTier.SAVER,
 ) {
     @Volatile
     var currentTier: VoiceQualityTier = initialTier
         private set
 
     private var lastChangeElapsedMs: Long = 0L
+    private var lastEvaluateElapsedMs: Long = 0L
     private var strongStreak: Int = 0
     private var weakStreak: Int = 0
     private var lastTxQuality: Int = Constants.QUALITY_UNKNOWN
@@ -34,14 +35,16 @@ class AdaptiveVoiceQualityController(
     private var lastLossPct: Int = 0
 
     companion object {
-        private const val MIN_SWITCH_COOLDOWN_MS = 8_000L
+        private const val MIN_SWITCH_COOLDOWN_MS = 12_000L
+        private const val MIN_EVALUATE_INTERVAL_MS = 1_500L
         private const val UPGRADE_REQUIRED_STREAK = 4
         private const val DOWNGRADE_REQUIRED_STREAK = 2
     }
 
-    fun reset(tier: VoiceQualityTier = VoiceQualityTier.BALANCED) {
+    fun reset(tier: VoiceQualityTier = VoiceQualityTier.SAVER) {
         currentTier = tier
         lastChangeElapsedMs = SystemClock.elapsedRealtime()
+        lastEvaluateElapsedMs = 0L
         strongStreak = 0
         weakStreak = 0
         lastTxQuality = Constants.QUALITY_UNKNOWN
@@ -84,6 +87,13 @@ class AdaptiveVoiceQualityController(
             return null
         }
 
+        // Prevent onNetworkQuality + onRtcStats from double-counting the same telemetry tick.
+        val now = SystemClock.elapsedRealtime()
+        if (lastEvaluateElapsedMs > 0L && (now - lastEvaluateElapsedMs) < MIN_EVALUATE_INTERVAL_MS) {
+            return null
+        }
+        lastEvaluateElapsedMs = now
+
         // Noticeable congestion: step down cleanly after 2 weak readings.
         val weak = (worstQ == Constants.QUALITY_POOR) || loss >= 5 || rtt >= 280
         if (weak) {
@@ -104,8 +114,8 @@ class AdaptiveVoiceQualityController(
 
         // Good enough to leave SAVER -> BALANCED.
         val good = (worstQ in 1..Constants.QUALITY_GOOD) && loss <= 3 && (rtt == 0 || rtt <= 220)
-        // Excellent network: allow BALANCED -> STUDIO (96 kbps) regardless of Wi-Fi or SIM data.
-        val excellent = (worstQ == Constants.QUALITY_EXCELLENT) && loss <= 1 && (rtt == 0 || rtt <= 120)
+        // Excellent network: require a real RTT sample (1..120 ms) before upgrading to STUDIO (96 kbps).
+        val excellent = (worstQ == Constants.QUALITY_EXCELLENT) && loss <= 1 && (rtt in 1..120)
 
         weakStreak = 0
         if (currentTier == VoiceQualityTier.SAVER && good) {

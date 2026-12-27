@@ -1169,6 +1169,11 @@ fun RoomScreen(
             remoteAudioLevel = voiceManager.remoteAudioLevel,
             remoteVoiceName = voiceManager.remoteVoiceName,
             voicePingMs = voiceManager.voicePingMs,
+            voicePacketLossPct = voiceManager.voicePacketLossPct,
+            voiceQualityMode = voiceManager.voiceQualityMode,
+            voiceQualityKbps = voiceManager.voiceQualityTier.approxKbps,
+            voiceQualityLabel = voiceManager.voiceQualityTier.label,
+            onSelectVoiceQualityMode = { voiceManager.selectVoiceQualityMode(it) },
             bluetoothHeadsetConnected = voiceManager.bluetoothHeadsetConnected,
             bluetoothMicEnabled = voiceManager.bluetoothMicEnabled,
             onMusicVolumeChange = {

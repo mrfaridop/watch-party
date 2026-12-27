@@ -173,6 +173,11 @@ internal fun AudioMixerBottomSheet(
     remoteAudioLevel: Float,
     remoteVoiceName: String,
     voicePingMs: Int? = null,
+    voicePacketLossPct: Int = 0,
+    voiceQualityMode: String = "auto",
+    voiceQualityKbps: Int = 18,
+    voiceQualityLabel: String = "Saver",
+    onSelectVoiceQualityMode: (String) -> Unit = {},
     bluetoothHeadsetConnected: Boolean,
     bluetoothMicEnabled: Boolean,
     onMusicVolumeChange: (Float) -> Unit,
@@ -225,6 +230,20 @@ internal fun AudioMixerBottomSheet(
     val friendLabel = remoteVoiceName.ifBlank { "Friend" }
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     var showingCrossfade by remember { mutableStateOf(false) }
+    var showingQualityPicker by remember { mutableStateOf(false) }
+    val qualityTint = when (voiceQualityKbps) {
+        96 -> Color(0xFF4ADE80)
+        48 -> Color(0xFF60A5FA)
+        else -> Color(0xFFFBBF24)
+    }
+    val qualityModeTag = if (voiceQualityMode == "auto") "Auto" else "Lock"
+    val qualityShortChip = "${voiceQualityKbps}k · $qualityModeTag"
+    val qualityFullChip = "$voiceQualityKbps kbps $voiceQualityLabel · $qualityModeTag" +
+        if (showingQualityPicker) " ▴" else " ▾"
+    val showHighLossWarning = isLive &&
+        voiceQualityMode != "auto" &&
+        voiceQualityKbps >= 48 &&
+        voicePacketLossPct >= 15
 
     val switchColors = SwitchDefaults.colors(
         checkedThumbColor = Color.White,
@@ -334,9 +353,10 @@ internal fun AudioMixerBottomSheet(
                                     .clip(CircleShape)
                                     .background(accent.copy(alpha = 0.16f))
                                     .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .clickable { showingQualityPicker = !showingQualityPicker }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 LiveVoiceWaveform(
                                     active = remoteSpeaking,
@@ -353,6 +373,17 @@ internal fun AudioMixerBottomSheet(
                                     color = accent,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = qualityShortChip,
+                                    color = qualityTint,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(qualityTint.copy(alpha = 0.18f))
+                                        .border(1.dp, qualityTint.copy(alpha = 0.48f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
                                 )
                             }
                         }
@@ -472,6 +503,39 @@ internal fun AudioMixerBottomSheet(
                                     color = if (isLive && voicePingMs != null) (if (wp.isDark) Wa.Green else Wa.GreenDark) else wp.muted,
                                     fontSize = 11.sp,
                                 )
+                                if (isLive) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = qualityFullChip,
+                                        color = qualityTint,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(qualityTint.copy(alpha = 0.18f))
+                                            .border(1.dp, qualityTint.copy(alpha = 0.50f), CircleShape)
+                                            .clickable { showingQualityPicker = !showingQualityPicker }
+                                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                    )
+                                    if (showHighLossWarning) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "High loss (${voicePacketLossPct}%) · Tap for Auto",
+                                            color = Color(0xFFFBBF24),
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFFBBF24).copy(alpha = 0.18f))
+                                                .border(1.dp, Color(0xFFFBBF24).copy(alpha = 0.55f), CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onSelectVoiceQualityMode("auto")
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                        )
+                                    }
+                                }
                             }
                             Text(
                                 text = "$voicePct%",
@@ -493,6 +557,119 @@ internal fun AudioMixerBottomSheet(
                                 inactiveTrackColor = wp.ink.copy(alpha = 0.16f),
                             ),
                         )
+                        AnimatedVisibility(
+                            visible = isLive && showingQualityPicker,
+                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                        ) {
+                            val autoGreen = if (wp.isDark) Color(0xFF4ADE80) else Wa.GreenDark
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(wp.ink.copy(alpha = if (dark) 0.06f else 0.04f))
+                                    .border(1.dp, wp.ink.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "VOICE QUALITY MODE",
+                                        color = wp.muted,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "Hide",
+                                        color = accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { showingQualityPicker = false }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                data class QualityOption(
+                                    val mode: String,
+                                    val title: String,
+                                    val subtitle: String,
+                                    val badge: String,
+                                    val tint: Color,
+                                )
+                                val options = listOf(
+                                    QualityOption("auto", "Auto Switch", "18 → 48 → 96 kbps (12s cooldown)", "AUTO", autoGreen),
+                                    QualityOption("saver", "Saver · Lock 18 kbps", "Lowest data, max stability", "18 kbps", Color(0xFFFBBF24)),
+                                    QualityOption("hd", "HD · Lock 48 kbps", "Fixed balanced voice clarity", "48 kbps", Color(0xFF60A5FA)),
+                                    QualityOption("studio", "Studio · Lock 96 kbps", "Fixed max quality (ignores network)", "96 kbps", Color(0xFF4ADE80)),
+                                )
+                                options.forEach { opt ->
+                                    val selected = voiceQualityMode == opt.mode
+                                    val rowTint = if (opt.mode == "auto") autoGreen else opt.tint
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (selected) rowTint.copy(alpha = 0.16f)
+                                                else wp.ink.copy(alpha = if (dark) 0.04f else 0.02f),
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (selected) rowTint.copy(alpha = 0.58f)
+                                                else wp.ink.copy(alpha = 0.10f),
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectVoiceQualityMode(opt.mode)
+                                            }
+                                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = opt.title,
+                                                color = wp.ink,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = opt.subtitle,
+                                                color = wp.muted,
+                                                fontSize = 10.5.sp,
+                                            )
+                                        }
+                                        Text(
+                                            text = opt.badge,
+                                            color = opt.tint,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(opt.tint.copy(alpha = 0.18f))
+                                                .border(1.dp, opt.tint.copy(alpha = 0.48f), CircleShape)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (voiceQualityMode == "auto") {
+                                        "Auto active · Live: $voiceQualityKbps kbps $voiceQualityLabel · Synced live with friend"
+                                    } else {
+                                        "Locked at $voiceQualityKbps kbps $voiceQualityLabel · Synced live with friend"
+                                    },
+                                    color = wp.muted,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
                     }
 
                     // Minimal Preferences Card
