@@ -1210,9 +1210,7 @@ object AdminLiveTalkManager {
             engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
             try {
-                // Keep AI NS disabled (Balance mode 0) by default so re-including the .so for
-                // optional room-call Voice Lab never activates aggressive mode-1 clipping here.
-                engine.setAINSMode(false, 0)
+                engine.setAINSMode(true, 1)
             } catch (_: Throwable) {
             }
             for (param in arrayOf(

@@ -172,12 +172,6 @@ object AppSettingsStore {
     private val KEY_AUTO_DUCK_ENABLED = booleanPreferencesKey("voice_auto_duck_enabled")
     private val KEY_VOLUME_NORMALIZATION_ENABLED = booleanPreferencesKey("volume_normalization_enabled")
     private val KEY_BLUETOOTH_MIC_ENABLED = booleanPreferencesKey("voice_auto_bluetooth_mic_enabled")
-    private val KEY_VOICE_AINS_ENABLED = booleanPreferencesKey("voice_ains_enabled")
-    private val KEY_VOICE_RAW_MIC_ENABLED = booleanPreferencesKey("voice_raw_mic_enabled")
-    private val KEY_VOICE_CHATROOM_SCENARIO = booleanPreferencesKey("voice_chatroom_scenario")
-    private val KEY_VOICE_MIC_GAIN_PERCENT = intPreferencesKey("voice_mic_gain_percent")
-    private val KEY_VOICE_AEC_ENABLED = booleanPreferencesKey("voice_aec_enabled")
-    private val KEY_VOICE_AGC_ENABLED = booleanPreferencesKey("voice_agc_enabled")
     private val KEY_CROSSFADE_MODE = intPreferencesKey("crossfade_mode")
     private val KEY_CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
     private val KEY_DJ_MIX_STYLE = intPreferencesKey("dj_mix_style")
@@ -230,24 +224,6 @@ object AppSettingsStore {
 
     private val _bluetoothMicEnabled = MutableStateFlow(true)
     val bluetoothMicEnabledFlow: StateFlow<Boolean> = _bluetoothMicEnabled.asStateFlow()
-
-    private val _voiceAinsEnabled = MutableStateFlow(false)
-    val voiceAinsEnabledFlow: StateFlow<Boolean> = _voiceAinsEnabled.asStateFlow()
-
-    private val _voiceRawMicEnabled = MutableStateFlow(false)
-    val voiceRawMicEnabledFlow: StateFlow<Boolean> = _voiceRawMicEnabled.asStateFlow()
-
-    private val _voiceChatroomScenario = MutableStateFlow(false)
-    val voiceChatroomScenarioFlow: StateFlow<Boolean> = _voiceChatroomScenario.asStateFlow()
-
-    private val _voiceMicGainPercent = MutableStateFlow(100)
-    val voiceMicGainPercentFlow: StateFlow<Int> = _voiceMicGainPercent.asStateFlow()
-
-    private val _voiceAecEnabled = MutableStateFlow(true)
-    val voiceAecEnabledFlow: StateFlow<Boolean> = _voiceAecEnabled.asStateFlow()
-
-    private val _voiceAgcEnabled = MutableStateFlow(true)
-    val voiceAgcEnabledFlow: StateFlow<Boolean> = _voiceAgcEnabled.asStateFlow()
 
     private val _crossfadeMode = MutableStateFlow(CrossfadeMode.AUTOMATIC)
     val crossfadeModeFlow: StateFlow<Int> = _crossfadeMode.asStateFlow()
@@ -331,12 +307,6 @@ object AppSettingsStore {
                             _autoDuckEnabled.value = prefs[KEY_AUTO_DUCK_ENABLED] ?: true
                             _volumeNormalizationEnabled.value = prefs[KEY_VOLUME_NORMALIZATION_ENABLED] ?: false
                             _bluetoothMicEnabled.value = prefs[KEY_BLUETOOTH_MIC_ENABLED] ?: true
-                            _voiceAinsEnabled.value = prefs[KEY_VOICE_AINS_ENABLED] ?: false
-                            _voiceRawMicEnabled.value = prefs[KEY_VOICE_RAW_MIC_ENABLED] ?: false
-                            _voiceChatroomScenario.value = prefs[KEY_VOICE_CHATROOM_SCENARIO] ?: false
-                            _voiceMicGainPercent.value = (prefs[KEY_VOICE_MIC_GAIN_PERCENT] ?: 100).coerceIn(50, 200)
-                            _voiceAecEnabled.value = prefs[KEY_VOICE_AEC_ENABLED] ?: true
-                            _voiceAgcEnabled.value = prefs[KEY_VOICE_AGC_ENABLED] ?: true
                             _crossfadeMode.value = CrossfadeMode.coerce(
                                 prefs[KEY_CROSSFADE_MODE] ?: CrossfadeMode.AUTOMATIC,
                             )
@@ -530,109 +500,6 @@ object AppSettingsStore {
                 app.watchPartyDataStore.edit { prefs ->
                     prefs[KEY_BLUETOOTH_MIC_ENABLED] = enabled
                 }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getVoiceAinsEnabled(context: Context): Boolean {
-        init(context)
-        return _voiceAinsEnabled.value
-    }
-
-    fun setVoiceAinsEnabled(context: Context, enabled: Boolean) {
-        init(context)
-        _voiceAinsEnabled.value = enabled
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs -> prefs[KEY_VOICE_AINS_ENABLED] = enabled }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getVoiceRawMicEnabled(context: Context): Boolean {
-        init(context)
-        return _voiceRawMicEnabled.value
-    }
-
-    fun setVoiceRawMicEnabled(context: Context, enabled: Boolean) {
-        init(context)
-        _voiceRawMicEnabled.value = enabled
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs -> prefs[KEY_VOICE_RAW_MIC_ENABLED] = enabled }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getVoiceChatroomScenario(context: Context): Boolean {
-        init(context)
-        return _voiceChatroomScenario.value
-    }
-
-    fun setVoiceChatroomScenario(context: Context, enabled: Boolean) {
-        init(context)
-        _voiceChatroomScenario.value = enabled
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs -> prefs[KEY_VOICE_CHATROOM_SCENARIO] = enabled }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getVoiceMicGainPercent(context: Context): Int {
-        init(context)
-        return _voiceMicGainPercent.value
-    }
-
-    fun setVoiceMicGainPercent(context: Context, percent: Int) {
-        init(context)
-        val clamped = percent.coerceIn(50, 200)
-        _voiceMicGainPercent.value = clamped
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs -> prefs[KEY_VOICE_MIC_GAIN_PERCENT] = clamped }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getVoiceAecEnabled(context: Context): Boolean {
-        init(context)
-        return _voiceAecEnabled.value
-    }
-
-    fun setVoiceAecEnabled(context: Context, enabled: Boolean) {
-        init(context)
-        _voiceAecEnabled.value = enabled
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs -> prefs[KEY_VOICE_AEC_ENABLED] = enabled }
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    fun getVoiceAgcEnabled(context: Context): Boolean {
-        init(context)
-        return _voiceAgcEnabled.value
-    }
-
-    fun setVoiceAgcEnabled(context: Context, enabled: Boolean) {
-        init(context)
-        _voiceAgcEnabled.value = enabled
-        val app = appContext ?: context.applicationContext
-        scope.launch {
-            try {
-                app.watchPartyDataStore.edit { prefs -> prefs[KEY_VOICE_AGC_ENABLED] = enabled }
             } catch (_: Throwable) {
             }
         }

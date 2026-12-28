@@ -57,17 +57,6 @@ class RoomPlaybackController(
         )
         vm.onRemoteDjPacket = { pkt -> handleRemoteDjPacket(pkt) }
         vm.onRemoteVoiceQualityPacket = { mode -> voiceManager.applyRemoteVoiceQualityMode(mode) }
-        vm.onRemoteVoiceEqPacket = { enabled -> voiceManager.applyRemoteStudioVoiceEq(enabled) }
-        vm.onRemoteVoiceLabPacket = { pkt ->
-            voiceManager.applyRemoteVoiceLab(
-                ains = pkt.ains,
-                raw = pkt.raw,
-                chatroom = pkt.chatroom,
-                gainPct = pkt.micGainPercent,
-                aec = pkt.aec,
-                agc = pkt.agc,
-            )
-        }
     }
     internal val progress = PlayerProgressState()
 
