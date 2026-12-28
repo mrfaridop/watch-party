@@ -1158,6 +1158,8 @@ fun RoomScreen(
             voiceMuted = voiceManager.selfMuted,
             voiceGain = voiceManager.voiceGain,
             autoDuckEnabled = voiceManager.autoDuckEnabled,
+            studioVoiceEqEnabled = voiceManager.studioVoiceEqEnabled,
+            onToggleStudioVoiceEq = { voiceManager.selectStudioVoiceEq(it) },
             volumeNormalizationEnabled = controller.volumeNormalizationEnabled,
             crossfadeMode = controller.crossfadeMode,
             crossfadeSeconds = controller.crossfadeSeconds,

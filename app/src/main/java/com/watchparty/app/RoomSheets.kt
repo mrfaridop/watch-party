@@ -162,6 +162,8 @@ internal fun AudioMixerBottomSheet(
     voiceMuted: Boolean,
     voiceGain: Float,
     autoDuckEnabled: Boolean,
+    studioVoiceEqEnabled: Boolean = false,
+    onToggleStudioVoiceEq: (Boolean) -> Unit = {},
     volumeNormalizationEnabled: Boolean,
     crossfadeMode: Int,
     crossfadeSeconds: Int,
@@ -678,6 +680,33 @@ internal fun AudioMixerBottomSheet(
                             .fillMaxWidth()
                             .iosGlassSurface(RoundedCornerShape(22.dp), dark = dark),
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleStudioVoiceEq(!studioVoiceEqEnabled) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Studio Voice EQ",
+                                    color = wp.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Warm, crisp podcast mic tone · Synced",
+                                    color = wp.muted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                            Switch(
+                                checked = studioVoiceEqEnabled,
+                                onCheckedChange = onToggleStudioVoiceEq,
+                                colors = switchColors,
+                            )
+                        }
+                        HorizontalDivider(color = wp.line.copy(alpha = 0.6f))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

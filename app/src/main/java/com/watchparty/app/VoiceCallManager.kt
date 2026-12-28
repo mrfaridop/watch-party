@@ -102,6 +102,8 @@ class VoiceCallManager(
         private set
     var voiceQualityTier by mutableStateOf(VoiceQualityTier.SAVER)
         private set
+    var studioVoiceEqEnabled by mutableStateOf(false)
+        private set
     var pausedForExternalCall by mutableStateOf(false)
         private set
     var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
@@ -870,6 +872,9 @@ class VoiceCallManager(
             )
             engine.setDefaultAudioRoutetoSpeakerphone(useSpeaker)
             engine.adjustPlaybackSignalVolume(desiredAgoraPlaybackVolume())
+            if (studioVoiceEqEnabled) {
+                applyStudioVoiceEqToEngine(engine, true)
+            }
             applyLocalMicState(engine)
 
             val mediaOpts = ChannelMediaOptions().apply {
@@ -1066,6 +1071,47 @@ class VoiceCallManager(
             qualityController.reset(voiceQualityTier)
             if (voiceStatus == VoiceStatus.CONNECTED && !pausedForExternalCall) {
                 statusMessage = formatConnectedStatus()
+            }
+        }
+    }
+
+    private fun applyStudioVoiceEqToEngine(engine: RtcEngine, enabled: Boolean) {
+        val bands = arrayOf(
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_31 to if (enabled) -6 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_62 to if (enabled) -4 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_125 to if (enabled) 2 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_250 to if (enabled) 1 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_500 to if (enabled) -2 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_1K to 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_2K to if (enabled) 1 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_4K to if (enabled) 3 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_8K to if (enabled) 2 else 0,
+            Constants.AUDIO_EQUALIZATION_BAND_FREQUENCY.AUDIO_EQUALIZATION_BAND_16K to 0,
+        )
+        for ((band, gainDb) in bands) {
+            try {
+                engine.setLocalVoiceEqualization(band, gainDb)
+            } catch (_: Throwable) {
+            }
+        }
+        Log.i(TAG, "Studio Voice EQ -> ${if (enabled) "ON" else "OFF"}")
+    }
+
+    fun selectStudioVoiceEq(enabled: Boolean) {
+        studioVoiceEqEnabled = enabled
+        runOnAgoraThread { eng ->
+            applyStudioVoiceEqToEngine(eng, enabled)
+        }
+        // Immediate 0 ms enqueue over live Agora DataStream (~15–60 ms real network delivery).
+        sendDataStreamMessage(AgoraDataSyncCodec.encodeVoiceEq(enabled, myClientId))
+    }
+
+    fun applyRemoteStudioVoiceEq(enabled: Boolean) {
+        mainHandler.post {
+            if (!voiceEnabled) return@post
+            studioVoiceEqEnabled = enabled
+            runOnAgoraThread { eng ->
+                applyStudioVoiceEqToEngine(eng, enabled)
             }
         }
     }

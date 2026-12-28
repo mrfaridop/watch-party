@@ -80,6 +80,11 @@ sealed interface AgoraDataPacket {
         val mode: String,
         val by: String,
     ) : AgoraDataPacket
+
+    data class VoiceEq(
+        val enabled: Boolean,
+        val by: String,
+    ) : AgoraDataPacket
 }
 
 object AgoraDataSyncCodec {
@@ -244,6 +249,15 @@ object AgoraDataSyncCodec {
         }.toString()
     }
 
+    fun encodeVoiceEq(
+        enabled: Boolean,
+        by: String,
+    ): String = JSONObject().apply {
+        put("t", "veq")
+        put("on", if (enabled) 1 else 0)
+        put("by", by)
+    }.toString()
+
     fun decode(raw: String, localClientId: String): AgoraDataPacket? {
         if (raw.isBlank() || raw.length > 2048) return null
         return try {
@@ -350,6 +364,11 @@ object AgoraDataSyncCodec {
                         by = by,
                     )
                 }
+
+                "veq" -> AgoraDataPacket.VoiceEq(
+                    enabled = obj.optInt("on", 0) == 1,
+                    by = by,
+                )
 
                 "dj" -> {
                     val op = obj.optString("op", "").trim()

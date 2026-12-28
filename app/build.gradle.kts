@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 149
-        versionName = "1.1.33"
+        versionCode = 150
+        versionName = "1.1.34"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.33 (Build 149): Fixes voice breakup (Opus DTX disabled, 18->48->96 kbps adaptive startup with 12s cooldown & RTT check, serialized Agora thread calls, routing dedup, reconnect guards, 200 gain cap, live AdminLiveTalk BT mic sync) and adds instant synced Auto/Manual bitrate picker (18/48/96 kbps) with high-loss warning chip in Audio & Voice sheet.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.34 (Build 150): Adds synced Studio Voice EQ toggle (10-band Agora mic EQ for warm, crisp podcast voice tone, 0 MB APK increase) above Auto-Duck in Audio & Voice sheet with instant two-way Agora DataStream sync.")
     }
 
     val unifiedKeystoreB64 = (
