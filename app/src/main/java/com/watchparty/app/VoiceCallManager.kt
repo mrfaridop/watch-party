@@ -1,14 +1,22 @@
 package com.watchparty.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,9 +36,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 enum class VoiceStatus {
     OFF,
@@ -104,6 +114,24 @@ class VoiceCallManager(
         private set
     var studioVoiceEqEnabled by mutableStateOf(false)
         private set
+    var ainsEnabled by mutableStateOf(AppSettingsStore.getVoiceAinsEnabled(appCtx))
+        private set
+    var rawMicModeEnabled by mutableStateOf(AppSettingsStore.getVoiceRawMicEnabled(appCtx))
+        private set
+    var chatroomScenarioEnabled by mutableStateOf(AppSettingsStore.getVoiceChatroomScenario(appCtx))
+        private set
+    var micGainPercent by mutableStateOf(AppSettingsStore.getVoiceMicGainPercent(appCtx))
+        private set
+    var aecEnabled by mutableStateOf(AppSettingsStore.getVoiceAecEnabled(appCtx))
+        private set
+    var agcEnabled by mutableStateOf(AppSettingsStore.getVoiceAgcEnabled(appCtx))
+        private set
+    var voiceCheckPhase by mutableStateOf("idle")
+        private set
+    var voiceCheckProgress by mutableStateOf(0f)
+        private set
+    var voiceCheckMessage by mutableStateOf("")
+        private set
     var pausedForExternalCall by mutableStateOf(false)
         private set
     var bluetoothMicEnabled by mutableStateOf(AppSettingsStore.getBluetoothMicEnabled(appCtx))
@@ -131,6 +159,7 @@ class VoiceCallManager(
     private val qualityController = AdaptiveVoiceQualityController(VoiceQualityTier.SAVER)
     private var remoteSpeechWatchdogJob: Job? = null
     private var audioDeviceDebounceJob: Job? = null
+    private var voiceCheckJob: Job? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var audioModeListener: AudioManager.OnModeChangedListener? = null
     @Volatile private var latestPeers: List<Peer> = emptyList()
@@ -172,6 +201,56 @@ class VoiceCallManager(
                 if (bluetoothMicEnabled != enabled) {
                     bluetoothMicEnabled = enabled
                     refreshAudioRouting()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceAinsEnabledFlow.collect { enabled ->
+                if (ainsEnabled != enabled) {
+                    ainsEnabled = enabled
+                    applyVoiceProcessingLive()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceRawMicEnabledFlow.collect { enabled ->
+                if (rawMicModeEnabled != enabled) {
+                    rawMicModeEnabled = enabled
+                    applyVoiceProcessingLive()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceChatroomScenarioFlow.collect { enabled ->
+                if (chatroomScenarioEnabled != enabled) {
+                    chatroomScenarioEnabled = enabled
+                    applyVoiceProcessingLive()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceMicGainPercentFlow.collect { pct ->
+                if (micGainPercent != pct) {
+                    micGainPercent = pct
+                    runOnAgoraThread { eng ->
+                        eng.adjustRecordingSignalVolume(pct.coerceIn(50, 200))
+                    }
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceAecEnabledFlow.collect { enabled ->
+                if (aecEnabled != enabled) {
+                    aecEnabled = enabled
+                    applyVoiceProcessingLive()
+                }
+            }
+        }
+        scope.launch {
+            AppSettingsStore.voiceAgcEnabledFlow.collect { enabled ->
+                if (agcEnabled != enabled) {
+                    agcEnabled = enabled
+                    applyVoiceProcessingLive()
                 }
             }
         }
@@ -363,6 +442,7 @@ class VoiceCallManager(
     }
 
     private fun startVoiceMode() {
+        stopVoiceCheck()
         if (roomCode.isBlank() || !AgoraTokenProvider.isConfigured()) {
             voiceEnabled = false
             voiceStatus = VoiceStatus.ERROR
@@ -822,11 +902,16 @@ class VoiceCallManager(
                 }
             }
 
+            val initialScenario = if (chatroomScenarioEnabled) {
+                Constants.AUDIO_SCENARIO_CHATROOM
+            } else {
+                Constants.AUDIO_SCENARIO_GAME_STREAMING
+            }
             val config = RtcEngineConfig().apply {
                 mContext = appCtx
                 mAppId = bundle.appId
                 mAreaCode = RtcEngineConfig.AreaCode.AREA_CODE_IN
-                mAudioScenario = Constants.AUDIO_SCENARIO_GAME_STREAMING
+                mAudioScenario = initialScenario
                 mEventHandler = eventHandler
             }
             val engine = RtcEngine.create(config) ?: return@withContext false
@@ -834,29 +919,13 @@ class VoiceCallManager(
             // Publish the engine immediately so join callbacks (which post to the main thread)
             // can apply mute/speaker routing instead of racing a null agoraEngine.
             agoraEngine = engine
-            // Use LIVE_BROADCASTING + GAME_STREAMING so Android keeps media/A2DP stereo audio
-            // quality intact instead of forcing VOICE_COMMUNICATION narrowband DSP onto YouTube music.
+            // Use LIVE_BROADCASTING + GAME_STREAMING (or optional CHATROOM) so Android keeps
+            // media/A2DP stereo audio quality intact instead of narrowband VOICE_COMMUNICATION DSP.
             engine.setChannelProfile(Constants.CHANNEL_PROFILE_LIVE_BROADCASTING)
             engine.setClientRole(Constants.CLIENT_ROLE_BROADCASTER)
             engine.setAudioProfile(qualityController.currentTier.agoraProfile)
-            engine.setAudioScenario(Constants.AUDIO_SCENARIO_GAME_STREAMING)
             engine.enableAudio()
-            try {
-                engine.setAINSMode(true, 1)
-            } catch (_: Throwable) {
-            }
-            for (param in arrayOf(
-                "{\"che.audio.enable.ns\":true}",
-                "{\"che.audio.enable.aec\":true}",
-                "{\"che.audio.enable.agc\":true}",
-                "{\"che.audio.opus.fec\":true}",
-                "{\"che.audio.opus.dtx\":false}",
-            )) {
-                try {
-                    engine.setParameters(param)
-                } catch (_: Throwable) {
-                }
-            }
+            applyVoiceProcessingToEngine(engine)
             engine.enableAudioVolumeIndication(250, 3, true)
             val btConnected = hasBluetoothAudioOutputDevice()
             val useSpeaker = !btConnected && !hasWiredOrUsbAudioOutputDevice()
@@ -1116,6 +1185,416 @@ class VoiceCallManager(
         }
     }
 
+    private fun applyVoiceProcessingToEngine(engine: RtcEngine) {
+        val scenario = if (chatroomScenarioEnabled) {
+            Constants.AUDIO_SCENARIO_CHATROOM
+        } else {
+            Constants.AUDIO_SCENARIO_GAME_STREAMING
+        }
+        val effectiveAins = ainsEnabled && !rawMicModeEnabled
+        val effectiveNs = !rawMicModeEnabled
+        val effectiveAec = if (rawMicModeEnabled) false else aecEnabled
+        val effectiveAgc = agcEnabled
+        val gainPct = micGainPercent.coerceIn(50, 200)
+        try {
+            engine.setAudioScenario(scenario)
+        } catch (_: Throwable) {
+        }
+        try {
+            // Always Balance mode (0) to keep voice natural; never Aggressive mode (1).
+            engine.setAINSMode(effectiveAins, 0)
+        } catch (_: Throwable) {
+        }
+        for (param in arrayOf(
+            "{\"che.audio.enable.ns\":$effectiveNs}",
+            "{\"che.audio.enable.aec\":$effectiveAec}",
+            "{\"che.audio.enable.agc\":$effectiveAgc}",
+            "{\"che.audio.opus.fec\":true}",
+            "{\"che.audio.opus.dtx\":false}",
+        )) {
+            try {
+                engine.setParameters(param)
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            engine.adjustRecordingSignalVolume(gainPct)
+        } catch (_: Throwable) {
+        }
+        Log.i(
+            TAG,
+            "Voice Lab applied -> scenario=${if (chatroomScenarioEnabled) "CHATROOM" else "GAME_STREAMING"} " +
+                "ains=$effectiveAins(mode=0) ns=$effectiveNs aec=$effectiveAec agc=$effectiveAgc gain=$gainPct%",
+        )
+    }
+
+    private fun applyVoiceProcessingLive() {
+        runOnAgoraThread { eng ->
+            applyVoiceProcessingToEngine(eng)
+        }
+    }
+
+    private fun broadcastVoiceLabState() {
+        // Immediate 0 ms enqueue over live Agora DataStream (~15–60 ms real network delivery).
+        sendDataStreamMessage(
+            AgoraDataSyncCodec.encodeVoiceLab(
+                ains = ainsEnabled,
+                raw = rawMicModeEnabled,
+                chatroom = chatroomScenarioEnabled,
+                micGainPercent = micGainPercent,
+                aec = aecEnabled,
+                agc = agcEnabled,
+                by = myClientId,
+            ),
+        )
+    }
+
+    fun applyRemoteVoiceLab(
+        ains: Boolean,
+        raw: Boolean,
+        chatroom: Boolean,
+        gainPct: Int,
+        aec: Boolean,
+        agc: Boolean,
+    ) {
+        mainHandler.post {
+            if (!voiceEnabled) return@post
+            val nextRaw = raw
+            val nextAins = if (nextRaw) false else ains
+            val nextAec = if (nextRaw) false else aec
+            val nextGain = gainPct.coerceIn(50, 200)
+            ainsEnabled = nextAins
+            rawMicModeEnabled = nextRaw
+            chatroomScenarioEnabled = chatroom
+            micGainPercent = nextGain
+            aecEnabled = nextAec
+            agcEnabled = agc
+            AppSettingsStore.setVoiceAinsEnabled(appCtx, nextAins)
+            AppSettingsStore.setVoiceRawMicEnabled(appCtx, nextRaw)
+            AppSettingsStore.setVoiceChatroomScenario(appCtx, chatroom)
+            AppSettingsStore.setVoiceMicGainPercent(appCtx, nextGain)
+            AppSettingsStore.setVoiceAecEnabled(appCtx, nextAec)
+            AppSettingsStore.setVoiceAgcEnabled(appCtx, agc)
+            applyVoiceProcessingLive()
+        }
+    }
+
+    fun selectAinsEnabled(enabled: Boolean) {
+        ainsEnabled = enabled
+        AppSettingsStore.setVoiceAinsEnabled(appCtx, enabled)
+        if (enabled && rawMicModeEnabled) {
+            rawMicModeEnabled = false
+            AppSettingsStore.setVoiceRawMicEnabled(appCtx, false)
+            if (!aecEnabled) {
+                aecEnabled = true
+                AppSettingsStore.setVoiceAecEnabled(appCtx, true)
+            }
+        }
+        applyVoiceProcessingLive()
+        broadcastVoiceLabState()
+    }
+
+    fun selectRawMicMode(enabled: Boolean) {
+        rawMicModeEnabled = enabled
+        AppSettingsStore.setVoiceRawMicEnabled(appCtx, enabled)
+        if (enabled) {
+            if (ainsEnabled) {
+                ainsEnabled = false
+                AppSettingsStore.setVoiceAinsEnabled(appCtx, false)
+            }
+            aecEnabled = false
+            AppSettingsStore.setVoiceAecEnabled(appCtx, false)
+        } else {
+            aecEnabled = true
+            AppSettingsStore.setVoiceAecEnabled(appCtx, true)
+        }
+        applyVoiceProcessingLive()
+        broadcastVoiceLabState()
+    }
+
+    fun selectChatroomScenario(enabled: Boolean) {
+        chatroomScenarioEnabled = enabled
+        AppSettingsStore.setVoiceChatroomScenario(appCtx, enabled)
+        applyVoiceProcessingLive()
+        broadcastVoiceLabState()
+    }
+
+    fun selectMicGainPercent(percent: Int) {
+        val clamped = percent.coerceIn(50, 200)
+        if (micGainPercent == clamped) return
+        micGainPercent = clamped
+        AppSettingsStore.setVoiceMicGainPercent(appCtx, clamped)
+        runOnAgoraThread { eng ->
+            eng.adjustRecordingSignalVolume(clamped)
+        }
+        broadcastVoiceLabState()
+    }
+
+    fun selectAecEnabled(enabled: Boolean) {
+        if (rawMicModeEnabled) return
+        aecEnabled = enabled
+        AppSettingsStore.setVoiceAecEnabled(appCtx, enabled)
+        applyVoiceProcessingLive()
+        broadcastVoiceLabState()
+    }
+
+    fun selectAgcEnabled(enabled: Boolean) {
+        agcEnabled = enabled
+        AppSettingsStore.setVoiceAgcEnabled(appCtx, enabled)
+        applyVoiceProcessingLive()
+        broadcastVoiceLabState()
+    }
+
+    fun applyVoiceLabPreset(preset: String) {
+        when (preset) {
+            "quiet" -> {
+                ainsEnabled = false
+                rawMicModeEnabled = true
+                chatroomScenarioEnabled = false
+                aecEnabled = false
+                agcEnabled = false
+                micGainPercent = 110
+            }
+            "noisy" -> {
+                ainsEnabled = true
+                rawMicModeEnabled = false
+                chatroomScenarioEnabled = true
+                aecEnabled = true
+                agcEnabled = true
+                micGainPercent = 100
+            }
+            "chat" -> {
+                ainsEnabled = false
+                rawMicModeEnabled = false
+                chatroomScenarioEnabled = true
+                aecEnabled = true
+                agcEnabled = true
+                micGainPercent = 100
+            }
+            else -> {
+                ainsEnabled = false
+                rawMicModeEnabled = false
+                chatroomScenarioEnabled = false
+                aecEnabled = true
+                agcEnabled = true
+                micGainPercent = 100
+            }
+        }
+        AppSettingsStore.setVoiceAinsEnabled(appCtx, ainsEnabled)
+        AppSettingsStore.setVoiceRawMicEnabled(appCtx, rawMicModeEnabled)
+        AppSettingsStore.setVoiceChatroomScenario(appCtx, chatroomScenarioEnabled)
+        AppSettingsStore.setVoiceAecEnabled(appCtx, aecEnabled)
+        AppSettingsStore.setVoiceAgcEnabled(appCtx, agcEnabled)
+        AppSettingsStore.setVoiceMicGainPercent(appCtx, micGainPercent)
+        applyVoiceProcessingLive()
+        broadcastVoiceLabState()
+    }
+
+    fun toggleVoiceCheck() {
+        if (voiceCheckJob?.isActive == true) {
+            stopVoiceCheck()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            voiceCheckPhase = "blocked"
+            voiceCheckProgress = 0f
+            voiceCheckMessage = "Allow microphone permission first"
+            return
+        }
+        if (voiceEnabled && (agoraActive || agoraConnecting)) {
+            voiceCheckPhase = "blocked"
+            voiceCheckProgress = 0f
+            voiceCheckMessage = "Stop live call first to test mic"
+            return
+        }
+
+        val gainMultiplier = micGainPercent.coerceIn(50, 200) / 100f
+        voiceCheckPhase = "recording"
+        voiceCheckProgress = 0f
+        voiceCheckMessage = "Recording 3s · speak softly or whisper into phone mic"
+
+        voiceCheckJob = scope.launch(Dispatchers.IO) {
+            var recorder: AudioRecord? = null
+            var player: AudioTrack? = null
+            try {
+                val sampleRates = intArrayOf(48000, 44100, 16000)
+                var chosenRate = 16000
+                var minBuf = 0
+                for (rate in sampleRates) {
+                    val bufSize = AudioRecord.getMinBufferSize(
+                        rate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                    )
+                    if (bufSize <= 0) continue
+                    val candidate = try {
+                        AudioRecord(
+                            MediaRecorder.AudioSource.MIC,
+                            rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            bufSize * 2,
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        recorder = candidate
+                        chosenRate = rate
+                        minBuf = bufSize
+                        break
+                    } else {
+                        try {
+                            candidate?.release()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                val rec = recorder
+                if (rec == null) {
+                    mainHandler.post {
+                        voiceCheckPhase = "blocked"
+                        voiceCheckProgress = 0f
+                        voiceCheckMessage = "Mic busy or unavailable"
+                    }
+                    return@launch
+                }
+
+                val totalSamples = chosenRate * 3
+                val recorded = ShortArray(totalSamples)
+                val readChunk = ShortArray((minBuf / 2).coerceIn(256, 2048))
+                var offset = 0
+                rec.startRecording()
+                while (isActive && offset < totalSamples) {
+                    val toRead = minOf(readChunk.size, totalSamples - offset)
+                    val n = rec.read(readChunk, 0, toRead)
+                    if (n <= 0) {
+                        if (n < 0) break
+                        continue
+                    }
+                    for (i in 0 until n) {
+                        val scaled = (readChunk[i] * gainMultiplier).roundToInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        recorded[offset + i] = scaled.toShort()
+                    }
+                    offset += n
+                    val p = (offset.toFloat() / totalSamples.toFloat()) * 0.5f
+                    mainHandler.post {
+                        if (voiceCheckPhase == "recording") voiceCheckProgress = p
+                    }
+                }
+                try {
+                    rec.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    rec.release()
+                } catch (_: Throwable) {
+                }
+                recorder = null
+
+                if (!isActive || offset <= 0) {
+                    mainHandler.post {
+                        voiceCheckPhase = "idle"
+                        voiceCheckProgress = 0f
+                        voiceCheckMessage = ""
+                    }
+                    return@launch
+                }
+
+                mainHandler.post {
+                    voiceCheckPhase = "playing"
+                    voiceCheckProgress = 0.5f
+                    voiceCheckMessage = "Playing back your mic (${micGainPercent}% gain)…"
+                }
+
+                val outMinBuf = AudioTrack.getMinBufferSize(
+                    chosenRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(2048)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(chosenRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(outMinBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                player = track
+                track.play()
+
+                var written = 0
+                val chunk = 1024
+                while (isActive && written < offset) {
+                    val count = minOf(chunk, offset - written)
+                    val w = track.write(recorded, written, count)
+                    if (w <= 0) break
+                    written += w
+                    val p = 0.5f + (written.toFloat() / offset.toFloat()) * 0.5f
+                    mainHandler.post {
+                        if (voiceCheckPhase == "playing") voiceCheckProgress = p
+                    }
+                }
+                delay(180L)
+                mainHandler.post {
+                    voiceCheckPhase = "done"
+                    voiceCheckProgress = 0f
+                    voiceCheckMessage = "Test complete · Tap Test 3s to check again"
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Voice check failed", t)
+                mainHandler.post {
+                    voiceCheckPhase = "blocked"
+                    voiceCheckProgress = 0f
+                    voiceCheckMessage = "Mic test failed · Try again"
+                }
+            } finally {
+                try {
+                    recorder?.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    recorder?.release()
+                } catch (_: Throwable) {
+                }
+                try {
+                    player?.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    player?.release()
+                } catch (_: Throwable) {
+                }
+                if (voiceCheckJob === this.coroutineContext[Job]) {
+                    voiceCheckJob = null
+                }
+            }
+        }
+    }
+
+    fun stopVoiceCheck() {
+        val job = voiceCheckJob
+        voiceCheckJob = null
+        job?.cancel()
+        if (voiceCheckPhase == "recording" || voiceCheckPhase == "playing") {
+            voiceCheckPhase = "idle"
+            voiceCheckProgress = 0f
+            voiceCheckMessage = ""
+        }
+    }
+
     private fun applyAdaptiveQualityTier(tier: VoiceQualityTier) {
         voiceQualityTier = tier
         runOnAgoraThread { eng ->
@@ -1247,6 +1726,7 @@ class VoiceCallManager(
     }
 
     fun destroy() {
+        stopVoiceCheck()
         remoteSpeechWatchdogJob?.cancel(); remoteSpeechWatchdogJob = null
         agoraPrefetchJob?.cancel(); agoraPrefetchJob = null
         if (voiceEnabled) {

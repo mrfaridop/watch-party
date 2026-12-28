@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 150
-        versionName = "1.1.34"
+        versionCode = 151
+        versionName = "1.1.35"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.34 (Build 150): Adds synced Studio Voice EQ toggle (10-band Agora mic EQ for warm, crisp podcast voice tone, 0 MB APK increase) above Auto-Duck in Audio & Voice sheet with instant two-way Agora DataStream sync.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.35 (Build 151): Adds collapsible Voice Lab · Mic & Clarity card in Audio & Voice sheet with Balance-mode AI Noise Suppression (mode 0), Raw / Natural Mic Mode, Chatroom Audio Scenario, Mic Gain slider (50-200%), AEC & AGC toggles, presets, instant 2-way Agora DataStream sync (0 ms send delay), and local 3s Voice Check mic test.")
     }
 
     val unifiedKeystoreB64 = (
@@ -224,13 +224,13 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
-            // Strip unused optional Agora dynamic extension plugins (~38 MB uncompressed)
-            // while keeping core libagora-rtc-sdk, libaosl, fdkaac, ffmpeg, soundtouch intact.
+            // Strip unused optional Agora dynamic extension plugins (~32 MB uncompressed)
+            // while keeping core libagora-rtc-sdk, libaosl, fdkaac, ffmpeg, soundtouch,
+            // and AI Noise Suppression (optional default-OFF Balance mode toggle) intact.
             excludes += listOf(
                 "**/libagora_lip_sync_extension.so",
                 "**/libagora_spatial_audio_extension.so",
                 "**/libagora_audio_beauty_extension.so",
-                "**/libagora_ai_noise_suppression_extension.so",
                 "**/libagora_ai_echo_cancellation_extension.so",
             )
         }

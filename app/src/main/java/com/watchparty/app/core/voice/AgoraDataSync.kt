@@ -85,6 +85,16 @@ sealed interface AgoraDataPacket {
         val enabled: Boolean,
         val by: String,
     ) : AgoraDataPacket
+
+    data class VoiceLab(
+        val ains: Boolean,
+        val raw: Boolean,
+        val chatroom: Boolean,
+        val micGainPercent: Int,
+        val aec: Boolean,
+        val agc: Boolean,
+        val by: String,
+    ) : AgoraDataPacket
 }
 
 object AgoraDataSyncCodec {
@@ -258,6 +268,25 @@ object AgoraDataSyncCodec {
         put("by", by)
     }.toString()
 
+    fun encodeVoiceLab(
+        ains: Boolean,
+        raw: Boolean,
+        chatroom: Boolean,
+        micGainPercent: Int,
+        aec: Boolean,
+        agc: Boolean,
+        by: String,
+    ): String = JSONObject().apply {
+        put("t", "vl")
+        put("ai", if (ains && !raw) 1 else 0)
+        put("rw", if (raw) 1 else 0)
+        put("ch", if (chatroom) 1 else 0)
+        put("gn", micGainPercent.coerceIn(50, 200))
+        put("ae", if (raw) 0 else if (aec) 1 else 0)
+        put("ag", if (agc) 1 else 0)
+        put("by", by)
+    }.toString()
+
     fun decode(raw: String, localClientId: String): AgoraDataPacket? {
         if (raw.isBlank() || raw.length > 2048) return null
         return try {
@@ -369,6 +398,20 @@ object AgoraDataSyncCodec {
                     enabled = obj.optInt("on", 0) == 1,
                     by = by,
                 )
+
+                "vl" -> {
+                    val raw = obj.optInt("rw", 0) == 1
+                    val ains = !raw && obj.optInt("ai", 0) == 1
+                    AgoraDataPacket.VoiceLab(
+                        ains = ains,
+                        raw = raw,
+                        chatroom = obj.optInt("ch", 0) == 1,
+                        micGainPercent = obj.optInt("gn", 100).coerceIn(50, 200),
+                        aec = if (raw) false else obj.optInt("ae", 1) == 1,
+                        agc = obj.optInt("ag", 1) == 1,
+                        by = by,
+                    )
+                }
 
                 "dj" -> {
                     val op = obj.optString("op", "").trim()

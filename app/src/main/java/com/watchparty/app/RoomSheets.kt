@@ -73,6 +73,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import com.watchparty.app.core.drive.GoogleDriveManager
 import com.watchparty.app.feature.drive.DriveTriangleLogo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -164,6 +165,24 @@ internal fun AudioMixerBottomSheet(
     autoDuckEnabled: Boolean,
     studioVoiceEqEnabled: Boolean = false,
     onToggleStudioVoiceEq: (Boolean) -> Unit = {},
+    ainsEnabled: Boolean = false,
+    rawMicModeEnabled: Boolean = false,
+    chatroomScenarioEnabled: Boolean = false,
+    micGainPercent: Int = 100,
+    aecEnabled: Boolean = true,
+    agcEnabled: Boolean = true,
+    voiceCheckPhase: String = "idle",
+    voiceCheckProgress: Float = 0f,
+    voiceCheckMessage: String = "",
+    onToggleAins: (Boolean) -> Unit = {},
+    onToggleRawMicMode: (Boolean) -> Unit = {},
+    onToggleChatroomScenario: (Boolean) -> Unit = {},
+    onMicGainPercentChange: (Int) -> Unit = {},
+    onToggleAec: (Boolean) -> Unit = {},
+    onToggleAgc: (Boolean) -> Unit = {},
+    onApplyVoiceLabPreset: (String) -> Unit = {},
+    onToggleVoiceCheck: () -> Unit = {},
+    onStopVoiceCheck: () -> Unit = {},
     volumeNormalizationEnabled: Boolean,
     crossfadeMode: Int,
     crossfadeSeconds: Int,
@@ -233,6 +252,10 @@ internal fun AudioMixerBottomSheet(
     val isLive = voiceEnabled && voiceStatus == VoiceStatus.CONNECTED
     var showingCrossfade by remember { mutableStateOf(false) }
     var showingQualityPicker by remember { mutableStateOf(false) }
+    var voiceLabExpanded by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose { onStopVoiceCheck() }
+    }
     val qualityTint = when (voiceQualityKbps) {
         96 -> Color(0xFF4ADE80)
         48 -> Color(0xFF60A5FA)
@@ -840,6 +863,433 @@ internal fun AudioMixerBottomSheet(
                                 tint = wp.muted,
                                 modifier = Modifier.size(20.dp),
                             )
+                        }
+                    }
+
+                    // Collapsible Voice Lab card (all 7 mic & clarity controls, collapsed by default)
+                    val voiceLabModeLabel = when {
+                        rawMicModeEnabled -> "Raw Mic"
+                        ainsEnabled -> "AI NS Balance"
+                        chatroomScenarioEnabled -> "Chatroom"
+                        else -> "Standard"
+                    }
+                    val voiceLabBadgeTint = when {
+                        rawMicModeEnabled -> Color(0xFF4ADE80)
+                        ainsEnabled -> Color(0xFFFBBF24)
+                        chatroomScenarioEnabled -> Color(0xFF60A5FA)
+                        else -> wp.muted
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .iosGlassSurface(
+                                shape = RoundedCornerShape(22.dp),
+                                dark = dark,
+                                accentBorder = if (rawMicModeEnabled || ainsEnabled || chatroomScenarioEnabled) {
+                                    voiceLabBadgeTint.copy(alpha = 0.45f)
+                                } else null,
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    voiceLabExpanded = !voiceLabExpanded
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voice Lab · Mic & Clarity",
+                                    color = wp.ink,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "AI NS, Raw Mic, Chatroom, Gain & Check · Synced",
+                                    color = wp.muted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Text(
+                                text = "$voiceLabModeLabel · ${micGainPercent}% " + if (voiceLabExpanded) "▴" else "▾",
+                                color = voiceLabBadgeTint,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(voiceLabBadgeTint.copy(alpha = 0.14f))
+                                    .border(1.dp, voiceLabBadgeTint.copy(alpha = 0.42f), CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = voiceLabExpanded,
+                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.6f))
+                                // Quick scenario presets
+                                val activePreset = when {
+                                    !ainsEnabled && !rawMicModeEnabled && !chatroomScenarioEnabled &&
+                                        aecEnabled && agcEnabled && micGainPercent == 100 -> "default"
+                                    !ainsEnabled && rawMicModeEnabled && !chatroomScenarioEnabled &&
+                                        !aecEnabled && !agcEnabled && micGainPercent == 110 -> "quiet"
+                                    ainsEnabled && !rawMicModeEnabled && chatroomScenarioEnabled &&
+                                        aecEnabled && agcEnabled && micGainPercent == 100 -> "noisy"
+                                    !ainsEnabled && !rawMicModeEnabled && chatroomScenarioEnabled &&
+                                        aecEnabled && agcEnabled && micGainPercent == 100 -> "chat"
+                                    else -> ""
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(
+                                        "default" to "Default",
+                                        "quiet" to "Quiet Earbuds",
+                                        "noisy" to "Fan / Street",
+                                        "chat" to "Fast Chat",
+                                    ).forEach { (id, label) ->
+                                        val selected = activePreset == id
+                                        val tint = if (selected) accent else wp.muted
+                                        Text(
+                                            text = label,
+                                            color = if (selected) accent else wp.ink.copy(alpha = 0.8f),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (selected) accent.copy(alpha = 0.18f)
+                                                    else wp.field,
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (selected) tint.copy(alpha = 0.6f)
+                                                    else wp.line.copy(alpha = 0.65f),
+                                                    CircleShape,
+                                                )
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onApplyVoiceLabPreset(id)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.5f))
+                                // #1 AI Noise Suppression (Balance Mode 0)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleAins(!ainsEnabled) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "AI Noise Suppression",
+                                            color = wp.ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Balance mode (0) · Removes fan/traffic, keeps voice natural",
+                                            color = wp.muted,
+                                            fontSize = 10.5.sp,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = ainsEnabled,
+                                        onCheckedChange = onToggleAins,
+                                        colors = switchColors,
+                                    )
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // #2 Raw / Natural Mic Mode
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleRawMicMode(!rawMicModeEnabled) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Raw / Natural Mic Mode",
+                                            color = wp.ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "NS & AEC off · Preserves soft laughs & whispers on earbuds",
+                                            color = wp.muted,
+                                            fontSize = 10.5.sp,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = rawMicModeEnabled,
+                                        onCheckedChange = onToggleRawMicMode,
+                                        colors = switchColors,
+                                    )
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // #3 Chatroom Audio Scenario
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleChatroomScenario(!chatroomScenarioEnabled) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Chatroom Audio Scenario",
+                                            color = wp.ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Low-latency speech tuning · Music stays on ExoPlayer",
+                                            color = wp.muted,
+                                            fontSize = 10.5.sp,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = chatroomScenarioEnabled,
+                                        onCheckedChange = onToggleChatroomScenario,
+                                        colors = switchColors,
+                                    )
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // #4 Mic Sensitivity / Gain Slider
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Mic Sensitivity / Gain",
+                                                color = wp.ink,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "Boost quiet speech without AGC pumping",
+                                                color = wp.muted,
+                                                fontSize = 10.5.sp,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${micGainPercent}%",
+                                            color = accent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(accent.copy(alpha = 0.14f))
+                                                .border(1.dp, accent.copy(alpha = 0.38f), CircleShape)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Slider(
+                                        value = micGainPercent.toFloat(),
+                                        onValueChange = { raw ->
+                                            val snapped = ((raw / 10f).roundToInt() * 10).coerceIn(50, 200)
+                                            onMicGainPercentChange(snapped)
+                                        },
+                                        valueRange = 50f..200f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = accent,
+                                            activeTrackColor = accent,
+                                            inactiveTrackColor = wp.line.copy(alpha = 0.7f),
+                                        ),
+                                    )
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // #5 Voice Check (Hear Yourself)
+                                val checkingNow = voiceCheckPhase == "recording" || voiceCheckPhase == "playing"
+                                val checkTint = if (checkingNow) Color(0xFFF87171) else accent
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleVoiceCheck() }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Voice Check (Hear Yourself)",
+                                                color = wp.ink,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = voiceCheckMessage.ifBlank {
+                                                    "3s raw mic loopback test (with gain applied)"
+                                                },
+                                                color = if (voiceCheckPhase == "blocked") Color(0xFFFBBF24) else wp.muted,
+                                                fontSize = 10.5.sp,
+                                            )
+                                        }
+                                        Text(
+                                            text = if (checkingNow) "Stop" else "Test 3s",
+                                            color = checkTint,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(checkTint.copy(alpha = 0.16f))
+                                                .border(1.dp, checkTint.copy(alpha = 0.48f), CircleShape)
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                    if (checkingNow) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                                .background(wp.line.copy(alpha = 0.6f)),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(voiceCheckProgress.coerceIn(0f, 1f))
+                                                    .height(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (voiceCheckPhase == "recording") accent
+                                                        else Color(0xFF4ADE80),
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // #6 Echo Cancellation (AEC)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer { alpha = if (rawMicModeEnabled) 0.45f else 1f }
+                                        .clickable(enabled = !rawMicModeEnabled) { onToggleAec(!aecEnabled) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Echo Cancellation (AEC)",
+                                            color = wp.ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = if (rawMicModeEnabled) {
+                                                "Bypassed by Raw / Natural Mic Mode"
+                                            } else {
+                                                "Turn OFF on BT earbuds for cleaner raw tone"
+                                            },
+                                            color = wp.muted,
+                                            fontSize = 10.5.sp,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = if (rawMicModeEnabled) false else aecEnabled,
+                                        onCheckedChange = { if (!rawMicModeEnabled) onToggleAec(it) },
+                                        enabled = !rawMicModeEnabled,
+                                        colors = switchColors,
+                                    )
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // #7 Auto-Gain Control (AGC)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleAgc(!agcEnabled) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Auto-Gain Control (AGC)",
+                                            color = wp.ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Turn OFF in quiet rooms to stop hiss pumping",
+                                            color = wp.muted,
+                                            fontSize = 10.5.sp,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = agcEnabled,
+                                        onCheckedChange = onToggleAgc,
+                                        colors = switchColors,
+                                    )
+                                }
+
+                                HorizontalDivider(color = wp.line.copy(alpha = 0.45f))
+                                // Compact live Agora param readout
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    val effNs = !rawMicModeEnabled
+                                    val effAec = if (rawMicModeEnabled) false else aecEnabled
+                                    val effAins = ainsEnabled && !rawMicModeEnabled
+                                    listOf(
+                                        "dtx:false" to Color(0xFF4ADE80),
+                                        "ains:${if (effAins) "mode0" else "off"}" to if (effAins) Color(0xFF4ADE80) else wp.muted,
+                                        "ns:$effNs" to if (effNs) Color(0xFF4ADE80) else Color(0xFFF87171),
+                                        "aec:$effAec" to if (effAec) Color(0xFF4ADE80) else Color(0xFFF87171),
+                                        "agc:$agcEnabled" to if (agcEnabled) Color(0xFF4ADE80) else Color(0xFFF87171),
+                                        "gain:${micGainPercent}%" to accent,
+                                        (if (chatroomScenarioEnabled) "CHATROOM" else "GAME_STREAMING") to Color(0xFF60A5FA),
+                                    ).forEach { (txt, tint) ->
+                                        Text(
+                                            text = txt,
+                                            color = tint,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(tint.copy(alpha = 0.12f))
+                                                .border(1.dp, tint.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
