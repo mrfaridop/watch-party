@@ -2,46 +2,57 @@ package com.watchparty.app.core.dj
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.abs
 
 data class DjSubtitleCue(
     val startMs: Long,
     val text: String,
 )
 
+data class DjSubtitleResult(
+    val cues: List<DjSubtitleCue>,
+    val source: String, // "YouTube" | "LRCLIB" | ""
+)
+
 /**
- * Fetches and parses YouTube WebVTT caption cues for the Manual Mix Deck so users
- * can tap any lyric/subtitle line on Deck A or Deck B to jump straight to that timestamp.
+ * Fetches timestamped cues for the Manual Mix Deck so users can tap any lyric/subtitle line
+ * on Deck A or Deck B to jump straight to that timestamp.
  *
- * Security & memory guards: HTTPS-only Google/YouTube hosts, no redirects, no cookies,
- * 256 KB max download, capped at 250 deduplicated cues, and a small LRU cache.
+ * 1) Tries YouTube WebVTT captions first (HTTPS Google/YouTube hosts only, no cookies, safe redirects).
+ * 2) If missing/empty, falls back to LRCLIB (`https://lrclib.net/api/search`) synced LRC lyrics,
+ *    preferring tracks whose duration best matches the playing song.
  */
 object DjSubtitleCueLoader {
     private const val MAX_BYTES = 256 * 1024
-    private const val MAX_CUES = 250
-    private const val MAX_CACHE_ENTRIES = 16
+    private const val MAX_CUES = 280
+    private const val MAX_CACHE_ENTRIES = 24
+    private const val USER_AGENT = "WatchParty/1.1.39 (Android)"
 
     private val lock = Any()
-    private val cache = object : LinkedHashMap<String, List<DjSubtitleCue>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<DjSubtitleCue>>?): Boolean =
+    private val cache = object : LinkedHashMap<String, DjSubtitleResult>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DjSubtitleResult>?): Boolean =
             size > MAX_CACHE_ENTRIES
     }
 
-    private val TIME_RANGE_REGEX = Regex(
-        """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->""",
-    )
+    private val VTT_TIME_REGEX = Regex("""(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->""")
+    private val LRC_TIME_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?]""")
     private val TAG_REGEX = Regex("""<[^>]+>""")
     private val SPACE_REGEX = Regex("""\s+""")
+    private val BRACKET_NOISE_REGEX = Regex("""\([^)]*\)|\[[^\]]*]|\{[^}]*}""")
+    private val TITLE_NOISE_REGEX = Regex(
+        """\b(official\s*(music\s*)?(video|audio|lyric(al)?|visualizer)|full\s*(video|audio|song)|lyrical(\s*video)?|hd|4k|8d|slowed|reverb|remastered|bass\s*boosted|status|shorts?|mp3)\b""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private fun isAllowedCaptionHost(urlStr: String): Boolean {
-        val uri = try {
-            URI(urlStr)
-        } catch (_: Throwable) {
-            return false
-        }
+        val uri = try { URI(urlStr) } catch (_: Throwable) { return false }
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase(Locale.ROOT) ?: return false
         return host == "youtube.com" ||
@@ -52,49 +63,172 @@ object DjSubtitleCueLoader {
             host.endsWith(".google.com")
     }
 
-    suspend fun fetchCues(url: String?): List<DjSubtitleCue> {
-        val clean = url?.trim().orEmpty()
-        if (clean.isEmpty() || !isAllowedCaptionHost(clean)) return emptyList()
+    suspend fun fetchCuesWithFallback(
+        captionUrl: String?,
+        trackTitle: String,
+        trackDurationMs: Long = 0L,
+    ): DjSubtitleResult {
+        val cleanUrl = captionUrl?.trim().orEmpty()
+        val cleanQuery = buildSearchQuery(trackTitle)
+        val cacheKey = "$cleanUrl|$cleanQuery"
+        if (cleanUrl.isEmpty() && cleanQuery.isEmpty()) return DjSubtitleResult(emptyList(), "")
         synchronized(lock) {
-            cache[clean]?.let { return it }
+            cache[cacheKey]?.let { return it }
         }
-        val parsed = withContext(Dispatchers.IO) {
+
+        val result = withContext(Dispatchers.IO) {
+            if (cleanUrl.isNotEmpty()) {
+                val ytCues = fetchYoutubeVtt(cleanUrl)
+                if (ytCues.isNotEmpty()) {
+                    return@withContext DjSubtitleResult(ytCues, "YouTube")
+                }
+            }
+            if (cleanQuery.length >= 3) {
+                val lrcCues = fetchLrclibSyncedLyrics(cleanQuery, trackDurationMs)
+                if (lrcCues.isNotEmpty()) {
+                    return@withContext DjSubtitleResult(lrcCues, "LRCLIB")
+                }
+            }
+            DjSubtitleResult(emptyList(), "")
+        }
+
+        if (result.cues.isNotEmpty()) {
+            synchronized(lock) { cache[cacheKey] = result }
+        }
+        return result
+    }
+
+    private fun fetchYoutubeVtt(initialUrl: String): List<DjSubtitleCue> {
+        var current = initialUrl
+        for (hop in 0..2) {
+            if (!isAllowedCaptionHost(current)) return emptyList()
             val conn = try {
-                (URL(clean).openConnection() as HttpURLConnection).apply {
+                (URL(current).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     connectTimeout = 5_000
                     readTimeout = 6_000
                     requestMethod = "GET"
+                    setRequestProperty("User-Agent", USER_AGENT)
                     setRequestProperty("Accept", "text/vtt,text/plain;q=0.9,*/*;q=0.1")
                 }
             } catch (_: Throwable) {
-                return@withContext emptyList()
+                return emptyList()
             }
             try {
-                if (conn.responseCode !in 200..299) return@withContext emptyList()
-                val raw = conn.inputStream.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(4096)
-                    var total = 0
-                    while (total < MAX_BYTES) {
-                        val n = input.read(buf, 0, minOf(buf.size, MAX_BYTES - total))
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        total += n
-                    }
-                    out.toString(Charsets.UTF_8.name())
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    if (loc.isEmpty()) return emptyList()
+                    current = try { URL(URL(current), loc).toString() } catch (_: Throwable) { return emptyList() }
+                    continue
                 }
-                parseVtt(raw)
+                if (code !in 200..299) return emptyList()
+                val raw = readCappedUtf8(conn)
+                return parseVtt(raw)
             } catch (_: Throwable) {
-                emptyList()
+                return emptyList()
             } finally {
                 try { conn.disconnect() } catch (_: Throwable) {}
             }
         }
-        if (parsed.isNotEmpty()) {
-            synchronized(lock) { cache[clean] = parsed }
+        return emptyList()
+    }
+
+    private fun fetchLrclibSyncedLyrics(query: String, trackDurationMs: Long): List<DjSubtitleCue> {
+        val encoded = try { URLEncoder.encode(query, Charsets.UTF_8.name()) } catch (_: Throwable) { return emptyList() }
+        val url = "https://lrclib.net/api/search?q=$encoded"
+        val conn = try {
+            (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json")
+            }
+        } catch (_: Throwable) {
+            return emptyList()
         }
-        return parsed
+        try {
+            if (conn.responseCode !in 200..299) return emptyList()
+            val body = readCappedUtf8(conn)
+            val arr = JSONArray(body)
+            val targetSec = if (trackDurationMs > 0L) trackDurationMs / 1000.0 else 0.0
+            var bestSynced = ""
+            var bestScore = Double.MAX_VALUE
+            for (i in 0 until arr.length().coerceAtMost(20)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val synced = obj.optString("syncedLyrics", "").trim()
+                if (synced.isEmpty()) continue
+                val dur = obj.optDouble("duration", 0.0)
+                val score = if (targetSec > 0.0 && dur > 0.0) abs(dur - targetSec) else i.toDouble()
+                if (score < bestScore) {
+                    bestScore = score
+                    bestSynced = synced
+                }
+            }
+            if (bestSynced.isEmpty()) return emptyList()
+            return parseLrc(bestSynced)
+        } catch (_: Throwable) {
+            return emptyList()
+        } finally {
+            try { conn.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun readCappedUtf8(conn: HttpURLConnection): String {
+        return conn.inputStream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (total < MAX_BYTES) {
+                val n = input.read(buf, 0, minOf(buf.size, MAX_BYTES - total))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    internal fun buildSearchQuery(rawTitle: String): String {
+        val primary = rawTitle
+            .substringBefore("||")
+            .substringBefore("|")
+            .replace("…", " ")
+            .replace("...", " ")
+            .replace(BRACKET_NOISE_REGEX, " ")
+            .replace(TITLE_NOISE_REGEX, " ")
+            .replace(SPACE_REGEX, " ")
+            .trim(' ', '-', '–', '—', '_', ':', ',', '.')
+        return primary.take(64)
+    }
+
+    internal fun parseLrc(raw: String): List<DjSubtitleCue> {
+        val out = ArrayList<DjSubtitleCue>(64)
+        for (rawLine in raw.split('\n')) {
+            val line = rawLine.trimEnd('\r').trim()
+            if (line.isEmpty()) continue
+            val matches = LRC_TIME_REGEX.findAll(line).toList()
+            if (matches.isEmpty()) continue
+            val textStart = matches.last().range.last + 1
+            val text = line.substring(textStart).replace(SPACE_REGEX, " ").trim().take(120)
+            if (text.isEmpty()) continue
+            for (m in matches) {
+                val min = m.groupValues[1].toLongOrNull() ?: 0L
+                val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                val fracRaw = m.groupValues[3]
+                val ms = when (fracRaw.length) {
+                    1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
+                    2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
+                    3 -> fracRaw.toLongOrNull() ?: 0L
+                    else -> 0L
+                }
+                val startMs = (min * 60L + sec) * 1000L + ms
+                out.add(DjSubtitleCue(startMs, text))
+            }
+        }
+        return out.sortedBy { it.startMs }.take(MAX_CUES)
     }
 
     internal fun parseVtt(raw: String): List<DjSubtitleCue> {
@@ -104,7 +238,7 @@ object DjSubtitleCueLoader {
         var lastText = ""
         while (i < lines.size && out.size < MAX_CUES) {
             val line = lines[i].trimEnd('\r')
-            val match = TIME_RANGE_REGEX.find(line)
+            val match = VTT_TIME_REGEX.find(line)
             if (match == null) {
                 i++
                 continue
@@ -120,7 +254,7 @@ object DjSubtitleCueLoader {
             while (i < lines.size) {
                 val cueLine = lines[i].trimEnd('\r')
                 if (cueLine.isBlank()) break
-                if (TIME_RANGE_REGEX.containsMatchIn(cueLine)) break
+                if (VTT_TIME_REGEX.containsMatchIn(cueLine)) break
                 val stripped = cueLine.replace(TAG_REGEX, "")
                 if (stripped.isNotBlank()) {
                     if (textBuf.isNotEmpty()) textBuf.append(' ')

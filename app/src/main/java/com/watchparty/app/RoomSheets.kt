@@ -21,11 +21,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -82,6 +85,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +103,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -850,8 +855,11 @@ internal fun AudioMixerBottomSheet(
                         var deckBCaptionUrl by remember { mutableStateOf(readDeckBCaptionUrl()) }
                         var deckACues by remember(manualMixCurrentTitle) { mutableStateOf<List<DjSubtitleCue>>(emptyList()) }
                         var deckBCues by remember(manualMixNextVideoId) { mutableStateOf<List<DjSubtitleCue>>(emptyList()) }
+                        var deckACuesSource by remember(manualMixCurrentTitle) { mutableStateOf("") }
+                        var deckBCuesSource by remember(manualMixNextVideoId) { mutableStateOf("") }
                         var deckACuesLoading by remember(manualMixCurrentTitle) { mutableStateOf(false) }
                         var deckBCuesLoading by remember(manualMixNextVideoId) { mutableStateOf(false) }
+                        val deckBTint = if (dark) IosGlass.BlueIce else Color(0xFF0066DD)
 
                         LaunchedEffect(manualMixNextVideoId, manualDeckBReady, manualMixActive, djBeatmatchEnabled) {
                             while (true) {
@@ -864,17 +872,35 @@ internal fun AudioMixerBottomSheet(
                             }
                         }
 
-                        LaunchedEffect(showSubtitlesPanel, activeSubDeck, deckACaptionUrl) {
-                            if (showSubtitlesPanel && activeSubDeck == 0 && !deckACaptionUrl.isNullOrBlank()) {
+                        LaunchedEffect(showSubtitlesPanel, activeSubDeck, deckACaptionUrl, manualMixCurrentTitle) {
+                            if (showSubtitlesPanel && activeSubDeck == 0 &&
+                                (deckACues.isEmpty() || deckACuesSource.isEmpty()) &&
+                                (!deckACaptionUrl.isNullOrBlank() || manualMixCurrentTitle.isNotBlank())
+                            ) {
                                 deckACuesLoading = true
-                                deckACues = DjSubtitleCueLoader.fetchCues(deckACaptionUrl)
+                                val res = DjSubtitleCueLoader.fetchCuesWithFallback(
+                                    captionUrl = deckACaptionUrl,
+                                    trackTitle = manualMixCurrentTitle,
+                                    trackDurationMs = deckATime.second,
+                                )
+                                deckACues = res.cues
+                                deckACuesSource = res.source
                                 deckACuesLoading = false
                             }
                         }
-                        LaunchedEffect(showSubtitlesPanel, activeSubDeck, deckBCaptionUrl) {
-                            if (showSubtitlesPanel && activeSubDeck == 1 && !deckBCaptionUrl.isNullOrBlank()) {
+                        LaunchedEffect(showSubtitlesPanel, activeSubDeck, deckBCaptionUrl, manualMixNextTitle) {
+                            if (showSubtitlesPanel && activeSubDeck == 1 &&
+                                (deckBCues.isEmpty() || deckBCuesSource.isEmpty()) &&
+                                (!deckBCaptionUrl.isNullOrBlank() || manualMixNextTitle.isNotBlank())
+                            ) {
                                 deckBCuesLoading = true
-                                deckBCues = DjSubtitleCueLoader.fetchCues(deckBCaptionUrl)
+                                val res = DjSubtitleCueLoader.fetchCuesWithFallback(
+                                    captionUrl = deckBCaptionUrl,
+                                    trackTitle = manualMixNextTitle,
+                                    trackDurationMs = deckBTime.second,
+                                )
+                                deckBCues = res.cues
+                                deckBCuesSource = res.source
                                 deckBCuesLoading = false
                             }
                         }
@@ -1087,7 +1113,7 @@ internal fun AudioMixerBottomSheet(
                                 }
                             }
 
-                            // Per-deck scrub bars: drag/tap anywhere on Deck A or Deck B to jump immediately
+                            // Slim iOS-style per-deck scrub bars: tap/drag anywhere on Deck A or Deck B
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1095,11 +1121,19 @@ internal fun AudioMixerBottomSheet(
                             ) {
                                 val aDur = deckATime.second.coerceAtLeast(1L)
                                 val aFrac = if (draggingDeckA) dragDeckAFrac else (deckATime.first.toFloat() / aDur.toFloat()).coerceIn(0f, 1f)
-                                Slider(
+                                SlimDjSlider(
                                     value = aFrac,
+                                    enabled = deckATime.second > 0L,
+                                    activeColor = accent,
+                                    inactiveColor = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f),
+                                    thumbColor = if (dark) Color.White else accent,
+                                    thumbBorderColor = accent,
+                                    trackHeight = 5.dp,
+                                    thumbSize = 14.dp,
+                                    modifier = Modifier.weight(1f),
                                     onValueChange = { f ->
                                         draggingDeckA = true
-                                        dragDeckAFrac = f.coerceIn(0f, 1f)
+                                        dragDeckAFrac = f
                                     },
                                     onValueChangeFinished = {
                                         if (deckATime.second > 0L) {
@@ -1107,22 +1141,22 @@ internal fun AudioMixerBottomSheet(
                                         }
                                         draggingDeckA = false
                                     },
-                                    enabled = deckATime.second > 0L,
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f).height(26.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = accent,
-                                        activeTrackColor = accent,
-                                        inactiveTrackColor = wp.line.copy(alpha = 0.55f),
-                                    ),
                                 )
                                 val bDur = deckBTime.second.coerceAtLeast(1L)
                                 val bFrac = if (draggingDeckB) dragDeckBFrac else (deckBTime.first.toFloat() / bDur.toFloat()).coerceIn(0f, 1f)
-                                Slider(
+                                SlimDjSlider(
                                     value = bFrac,
+                                    enabled = manualDeckBReady && deckBTime.second > 0L,
+                                    activeColor = deckBTint,
+                                    inactiveColor = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f),
+                                    thumbColor = if (dark) Color.White else deckBTint,
+                                    thumbBorderColor = deckBTint,
+                                    trackHeight = 5.dp,
+                                    thumbSize = 14.dp,
+                                    modifier = Modifier.weight(1f),
                                     onValueChange = { f ->
                                         draggingDeckB = true
-                                        dragDeckBFrac = f.coerceIn(0f, 1f)
+                                        dragDeckBFrac = f
                                     },
                                     onValueChangeFinished = {
                                         if (deckBTime.second > 0L) {
@@ -1130,24 +1164,17 @@ internal fun AudioMixerBottomSheet(
                                         }
                                         draggingDeckB = false
                                     },
-                                    enabled = manualDeckBReady && deckBTime.second > 0L,
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f).height(26.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = IosGlass.BlueIce,
-                                        activeTrackColor = IosGlass.BlueIce,
-                                        inactiveTrackColor = wp.line.copy(alpha = 0.55f),
-                                    ),
                                 )
                             }
 
-                            // Collapsible Tap-to-Jump Subtitles panel (YouTube captions for Deck A & Deck B)
+                            // Collapsible Tap-to-Jump Subtitles panel (YouTube captions + LRCLIB synced lyrics fallback)
+                            val activeSubSource = if (activeSubDeck == 0) deckACuesSource else deckBCuesSource
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(wp.field.copy(alpha = 0.55f))
-                                    .border(1.dp, wp.line.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
+                                    .background(if (dark) Color.White.copy(alpha = 0.06f) else wp.field)
+                                    .border(1.dp, wp.line.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1156,19 +1183,23 @@ internal fun AudioMixerBottomSheet(
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             showSubtitlesPanel = !showSubtitlesPanel
                                         }
-                                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                                        .padding(horizontal = 11.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "Subtitles · Tap line to jump & cue",
+                                        text = if (showSubtitlesPanel && activeSubSource.isNotEmpty()) {
+                                            "Subtitles · $activeSubSource · Tap to jump"
+                                        } else {
+                                            "Subtitles · Tap line to jump & cue"
+                                        },
                                         color = wp.ink,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
                                         text = if (showSubtitlesPanel) "Hide ▴" else "Show ▾",
-                                        color = IosGlass.BlueIce,
+                                        color = deckBTint,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -1190,27 +1221,30 @@ internal fun AudioMixerBottomSheet(
                                         ) {
                                             listOf(0 to "Deck A Subtitles", 1 to "Deck B Subtitles").forEach { (idx, lbl) ->
                                                 val sel = activeSubDeck == idx
-                                                val tint = if (idx == 0) accent else IosGlass.BlueIce
+                                                val tint = if (idx == 0) accent else deckBTint
                                                 Box(
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .clip(RoundedCornerShape(9.dp))
-                                                        .background(if (sel) tint.copy(alpha = 0.2f) else Color.Transparent)
+                                                        .background(
+                                                            if (sel) tint.copy(alpha = if (dark) 0.22f else 0.14f)
+                                                            else if (dark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.55f),
+                                                        )
                                                         .border(
                                                             1.dp,
-                                                            if (sel) tint.copy(alpha = 0.65f) else wp.line.copy(alpha = 0.5f),
+                                                            if (sel) tint.copy(alpha = 0.7f) else wp.line.copy(alpha = 0.55f),
                                                             RoundedCornerShape(9.dp),
                                                         )
                                                         .clickable {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                             activeSubDeck = idx
                                                         }
-                                                        .padding(vertical = 5.dp),
+                                                        .padding(vertical = 6.dp),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(
                                                         text = lbl,
-                                                        color = if (sel) tint else wp.muted,
+                                                        color = if (sel) tint else wp.ink.copy(alpha = 0.72f),
                                                         fontSize = 10.5.sp,
                                                         fontWeight = FontWeight.Bold,
                                                     )
@@ -1220,30 +1254,36 @@ internal fun AudioMixerBottomSheet(
 
                                         val cues = if (activeSubDeck == 0) deckACues else deckBCues
                                         val isLoadingCues = if (activeSubDeck == 0) deckACuesLoading else deckBCuesLoading
-                                        val capUrl = if (activeSubDeck == 0) deckACaptionUrl else deckBCaptionUrl
                                         val curPosMs = if (activeSubDeck == 0) deckATime.first else deckBTime.first
                                         val activeCueIdx = cues.indexOfLast { curPosMs >= it.startMs }
-                                        val tint = if (activeSubDeck == 0) accent else IosGlass.BlueIce
+                                        val tint = if (activeSubDeck == 0) accent else deckBTint
 
                                         when {
                                             isLoadingCues -> {
-                                                Box(
+                                                Row(
                                                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                                    contentAlignment = Alignment.Center,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     CircularProgressIndicator(
-                                                        modifier = Modifier.size(18.dp),
+                                                        modifier = Modifier.size(16.dp),
                                                         strokeWidth = 2.dp,
                                                         color = tint,
                                                     )
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "Loading synced lyrics…",
+                                                        color = wp.muted,
+                                                        fontSize = 10.5.sp,
+                                                    )
                                                 }
                                             }
-                                            capUrl.isNullOrBlank() || cues.isEmpty() -> {
+                                            cues.isEmpty() -> {
                                                 Text(
                                                     text = if (activeSubDeck == 1 && !manualDeckBReady) {
-                                                        "Buffering Deck B captions…"
+                                                        "Buffering Deck B track…"
                                                     } else {
-                                                        "No captions available for this track — use the scrub bar above."
+                                                        "No synced lyrics/captions found for this track — use the scrub bar above."
                                                     },
                                                     color = wp.muted,
                                                     fontSize = 10.5.sp,
@@ -1267,12 +1307,12 @@ internal fun AudioMixerBottomSheet(
                                                                 .fillMaxWidth()
                                                                 .clip(RoundedCornerShape(8.dp))
                                                                 .background(
-                                                                    if (isCurrent) tint.copy(alpha = 0.18f)
+                                                                    if (isCurrent) tint.copy(alpha = 0.2f)
                                                                     else Color.Transparent,
                                                                 )
                                                                 .border(
                                                                     width = if (isCurrent) 1.dp else 0.dp,
-                                                                    color = if (isCurrent) tint.copy(alpha = 0.5f) else Color.Transparent,
+                                                                    color = if (isCurrent) tint.copy(alpha = 0.55f) else Color.Transparent,
                                                                     shape = RoundedCornerShape(8.dp),
                                                                 )
                                                                 .clickable {
@@ -1296,7 +1336,7 @@ internal fun AudioMixerBottomSheet(
                                                             )
                                                             Text(
                                                                 text = cue.text,
-                                                                color = if (isCurrent) wp.ink else wp.ink.copy(alpha = 0.78f),
+                                                                color = if (isCurrent) wp.ink else wp.ink.copy(alpha = 0.82f),
                                                                 fontSize = 11.sp,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis,
@@ -1317,21 +1357,18 @@ internal fun AudioMixerBottomSheet(
                                 }
                             }
 
-                            // Active track (Deck A accent) | Inactive track (Deck B ice blue); disabled while Auto-Glide drives
-                            Slider(
+                            // Slim iOS-style Crossfader (Deck A accent | Deck B ice blue); disabled while Auto-Glide drives
+                            SlimDjSlider(
                                 value = manualMixPos.coerceIn(0f, 1f),
+                                enabled = !manualGliding,
+                                activeColor = accent,
+                                inactiveColor = deckBTint.copy(alpha = if (dark) 0.42f else 0.34f),
+                                thumbColor = if (manualGliding) accent else if (dark) Color.White else Color.White,
+                                thumbBorderColor = if (manualGliding) accent else accent.copy(alpha = 0.9f),
+                                trackHeight = 6.dp,
+                                thumbSize = 19.dp,
                                 onValueChange = { onManualMixPosChange(it) },
                                 onValueChangeFinished = { onManualMixPosFinished() },
-                                enabled = !manualGliding,
-                                valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = if (manualGliding) accent else if (dark) Color.White else wp.ink,
-                                    disabledThumbColor = accent,
-                                    activeTrackColor = accent,
-                                    disabledActiveTrackColor = accent.copy(alpha = 0.72f),
-                                    inactiveTrackColor = IosGlass.BlueIce.copy(alpha = if (dark) 0.45f else 0.55f),
-                                    disabledInactiveTrackColor = IosGlass.BlueIce.copy(alpha = 0.32f),
-                                ),
                             )
 
                             // Quick inline DJ mix style selector
@@ -1519,6 +1556,82 @@ internal fun AudioMixerBottomSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SlimDjSlider(
+    value: Float,
+    enabled: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+    thumbColor: Color,
+    thumbBorderColor: Color,
+    trackHeight: Dp,
+    thumbSize: Dp,
+    modifier: Modifier = Modifier,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    val curOnChange by rememberUpdatedState(onValueChange)
+    val curOnFinish by rememberUpdatedState(onValueChangeFinished)
+    val clamped = value.coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    curOnChange((offset.x / w).coerceIn(0f, 1f))
+                    curOnFinish()
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        curOnChange((offset.x / w).coerceIn(0f, 1f))
+                    },
+                    onDragEnd = { curOnFinish() },
+                    onDragCancel = { curOnFinish() },
+                ) { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    curOnChange((change.position.x / w).coerceIn(0f, 1f))
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val usableWidth = (maxWidth - thumbSize).coerceAtLeast(0.dp)
+        // Inactive track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(trackHeight)
+                .clip(CircleShape)
+                .background(inactiveColor),
+        )
+        // Active fill
+        Box(
+            modifier = Modifier
+                .width((usableWidth * clamped + thumbSize / 2).coerceIn(0.dp, maxWidth))
+                .height(trackHeight)
+                .clip(CircleShape)
+                .background(activeColor),
+        )
+        // Slim circular iOS thumb
+        Box(
+            modifier = Modifier
+                .padding(start = usableWidth * clamped)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(thumbColor)
+                .border(1.5.dp, thumbBorderColor, CircleShape),
+        )
     }
 }
 
