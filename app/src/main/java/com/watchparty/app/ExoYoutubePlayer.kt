@@ -1270,6 +1270,40 @@ class ExoYoutubePlayer(context: Context) {
         return pos to dur
     }
 
+    /** Returns preferred caption WebVTT URL for Deck A (main), if available. */
+    fun readDeckACaptionUrl(): String? = currentStreams?.captions?.firstOrNull()?.url
+
+    /** Returns preferred caption WebVTT URL for Deck B (standby), if available. */
+    fun readDeckBCaptionUrl(): String? = standbyStreams?.captions?.firstOrNull()?.url
+
+    /** Seeks Deck B directly to [positionMs] (optionally auto-starting Cue B preview). */
+    fun seekManualDeckB(positionMs: Long, videoId: String, isSpotifyTrack: Boolean = false, autoCue: Boolean = false) {
+        val bExo = standbyPlayer ?: return
+        val dur = try { bExo.duration.takeIf { it > 0L } ?: Long.MAX_VALUE } catch (_: Throwable) { Long.MAX_VALUE }
+        val target = positionMs.coerceIn(0L, dur)
+        try {
+            bExo.seekTo(target)
+        } catch (_: Throwable) {
+            return
+        }
+        if (autoCue && !manualDeckBPlaying && videoId.isNotBlank() && videoId != currentVideoId) {
+            manualCuePending = false
+            manualDeckBFailed = false
+            manualMixActive = true
+            manualMixVideoId = videoId
+            manualDeckBPlaying = true
+            if (manualMixPos <= 0.01f) {
+                manualDeckBCueAudible = true
+                manualGainA = 0.72f
+                manualGainB = 0.55f
+            }
+            syncManualDeckBTempo(bExo)
+            try { bExo.playWhenReady = true } catch (_: Throwable) {}
+            applyVolume()
+            notifyManualMixState()
+        }
+    }
+
     fun isManualCueWanted(): Boolean = manualDeckBPlaying || manualCuePending
 
     private fun isSupportedPlaybackId(videoId: String?): Boolean {

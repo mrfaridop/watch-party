@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 153
-        versionName = "1.1.37"
+        versionCode = 154
+        versionName = "1.1.38"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.37 (Build 153): Fixes DjAudioProcessor biquad Nyquist frequency clamp (prevents filter instability/noise on low sample rates <= 16.4 kHz).")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.38 (Build 154): Adds per-deck Deck A & Deck B scrub bars and collapsible tap-to-jump Subtitles panel (powered by YouTube WebVTT captions) inside Manual Mix Deck so users can jump Deck B straight to any lyric/timestamp and auto-cue the mix.")
     }
 
     val unifiedKeystoreB64 = (

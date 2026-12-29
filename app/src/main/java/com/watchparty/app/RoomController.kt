@@ -275,6 +275,32 @@ class RoomPlaybackController(
 
     fun readDeckBpms(): Pair<Int, Int> = player.readDeckBpms()
 
+    fun readDeckACaptionUrl(): String? = player.readDeckACaptionUrl()
+
+    fun readDeckBCaptionUrl(): String? = player.readDeckBCaptionUrl()
+
+    fun seekDeckA(positionMs: Long) {
+        seekTo((positionMs.coerceAtLeast(0L)) / 1000.0)
+    }
+
+    fun seekDeckB(positionMs: Long, nextVideoId: String, autoCue: Boolean = false) {
+        val wasCue = player.isManualCueWanted()
+        player.seekManualDeckB(
+            positionMs = positionMs,
+            videoId = nextVideoId,
+            isSpotifyTrack = nextVideoId in vm.spotifyVideoIds.value,
+            autoCue = autoCue,
+        )
+        if (autoCue && !wasCue && player.isManualCueWanted() && nextVideoId.isNotBlank()) {
+            vm.sendDjPacketFast(
+                op = "cue",
+                videoId = nextVideoId,
+                style = djMixStyle,
+                cueOn = true,
+            )
+        }
+    }
+
     fun toggleManualDeckBCue(nextVideoId: String) {
         if (nextVideoId.isBlank()) return
         player.toggleManualDeckBCue(
