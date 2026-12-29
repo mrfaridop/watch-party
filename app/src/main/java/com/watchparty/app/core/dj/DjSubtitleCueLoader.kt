@@ -9,6 +9,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 
 data class DjSubtitleCue(
@@ -27,13 +28,18 @@ data class DjSubtitleResult(
  *
  * 1) Tries YouTube WebVTT captions first (HTTPS Google/YouTube hosts only, no cookies, safe redirects).
  * 2) If missing/empty, falls back to LRCLIB (`https://lrclib.net/api/search`) synced LRC lyrics,
- *    preferring tracks whose duration best matches the playing song.
+ *    with a 2 MB JSON cap (popular Hindi searches return 300–900 KB), gzip handling,
+ *    multi-query smart fallback (incl. Devanagari -> Latin), and duration-closest matching.
+ *
+ * Note: Applies automatically to BOTH YouTube and Spotify tracks (Spotify songs play via resolved
+ * YouTube Music metadata with clean English titles).
  */
 object DjSubtitleCueLoader {
-    private const val MAX_BYTES = 256 * 1024
+    private const val MAX_VTT_BYTES = 256 * 1024
+    private const val MAX_JSON_BYTES = 2 * 1024 * 1024
     private const val MAX_CUES = 280
     private const val MAX_CACHE_ENTRIES = 24
-    private const val USER_AGENT = "WatchParty/1.1.40 (Android)"
+    private const val USER_AGENT = "WatchParty/1.1.41 (Android)"
 
     private val lock = Any()
     private val cache = object : LinkedHashMap<String, DjSubtitleResult>(24, 0.75f, true) {
@@ -41,15 +47,20 @@ object DjSubtitleCueLoader {
             size > MAX_CACHE_ENTRIES
     }
 
+    // All literal closing ']' and '}' outside character classes MUST be escaped for Android ICU regex.
     private val VTT_TIME_REGEX = Regex("""(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->""")
     private val LRC_TIME_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]""")
     private val TAG_REGEX = Regex("""<[^>]+>""")
     private val SPACE_REGEX = Regex("""\s+""")
     private val BRACKET_NOISE_REGEX = Regex("""\([^)]*\)|\[[^\]]*\]|\{[^}]*\}""")
     private val TITLE_NOISE_REGEX = Regex(
-        """\b(official\s*(music\s*)?(video|audio|lyric(al)?|visualizer)|full\s*(video|audio|song)|lyrical(\s*video)?|hd|4k|8d|slowed|reverb|remastered|bass\s*boosted|status|shorts?|mp3)\b""",
+        """\b(official\s*(music\s*)?(video|audio|lyric(al)?|visualizer)|full\s*(video|audio|song)|lyrical(\s*video)?|video\s*song|hd|4k|8d|slowed|reverb|remastered|bass\s*boosted|status|shorts?|mp3|jukebox|ft\.?|feat\.?)\b""",
         RegexOption.IGNORE_CASE,
     )
+    private val LEADING_FILLER_REGEX = Regex("""^(o|oh|ae|ey|aye|hey|are|ye)\s+""", RegexOption.IGNORE_CASE)
+    private val NON_WORD_SPLIT_REGEX = Regex("""\s*(?:\|\||\||–|—| - |:|/)\s*""")
+    private val HAS_DEVANAGARI_REGEX = Regex("""[\u0900-\u097F]""")
+    private val LATIN_WORD_CLEAN_REGEX = Regex("""[^A-Za-z0-9' ]+""")
 
     private fun isAllowedCaptionHost(urlStr: String): Boolean {
         val uri = try { URI(urlStr) } catch (_: Throwable) { return false }
@@ -69,9 +80,9 @@ object DjSubtitleCueLoader {
         trackDurationMs: Long = 0L,
     ): DjSubtitleResult {
         val cleanUrl = captionUrl?.trim().orEmpty()
-        val cleanQuery = buildSearchQuery(trackTitle)
-        val cacheKey = "$cleanUrl|$cleanQuery"
-        if (cleanUrl.isEmpty() && cleanQuery.isEmpty()) return DjSubtitleResult(emptyList(), "")
+        val queries = buildSearchQueries(trackTitle)
+        val cacheKey = "$cleanUrl|${queries.firstOrNull().orEmpty()}"
+        if (cleanUrl.isEmpty() && queries.isEmpty()) return DjSubtitleResult(emptyList(), "")
         synchronized(lock) {
             cache[cacheKey]?.let { return it }
         }
@@ -83,8 +94,8 @@ object DjSubtitleCueLoader {
                     return@withContext DjSubtitleResult(ytCues, "YouTube")
                 }
             }
-            if (cleanQuery.length >= 3) {
-                val lrcCues = fetchLrclibSyncedLyrics(cleanQuery, trackDurationMs)
+            for (q in queries) {
+                val lrcCues = fetchLrclibSyncedLyrics(q, trackDurationMs)
                 if (lrcCues.isNotEmpty()) {
                     return@withContext DjSubtitleResult(lrcCues, "LRCLIB")
                 }
@@ -123,7 +134,7 @@ object DjSubtitleCueLoader {
                     continue
                 }
                 if (code !in 200..299) return emptyList()
-                val raw = readCappedUtf8(conn)
+                val raw = readCappedUtf8(conn, MAX_VTT_BYTES)
                 return parseVtt(raw)
             } catch (_: Throwable) {
                 return emptyList()
@@ -141,17 +152,19 @@ object DjSubtitleCueLoader {
             (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 5_000
-                readTimeout = 7_000
+                readTimeout = 8_000
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Encoding", "gzip")
             }
         } catch (_: Throwable) {
             return emptyList()
         }
         try {
             if (conn.responseCode !in 200..299) return emptyList()
-            val body = readCappedUtf8(conn)
+            val body = readCappedUtf8(conn, MAX_JSON_BYTES)
+            if (body.length < 3) return emptyList()
             val arr = JSONArray(body)
             val targetSec = if (trackDurationMs > 0L) trackDurationMs / 1000.0 else 0.0
             var bestSynced = ""
@@ -176,13 +189,19 @@ object DjSubtitleCueLoader {
         }
     }
 
-    private fun readCappedUtf8(conn: HttpURLConnection): String {
-        return conn.inputStream.use { input ->
+    private fun readCappedUtf8(conn: HttpURLConnection, maxBytes: Int): String {
+        val rawStream = conn.inputStream
+        val stream = if (conn.contentEncoding.equals("gzip", ignoreCase = true)) {
+            GZIPInputStream(rawStream)
+        } else {
+            rawStream
+        }
+        return stream.use { input ->
             val out = ByteArrayOutputStream()
-            val buf = ByteArray(4096)
+            val buf = ByteArray(8192)
             var total = 0
-            while (total < MAX_BYTES) {
-                val n = input.read(buf, 0, minOf(buf.size, MAX_BYTES - total))
+            while (total < maxBytes) {
+                val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
                 if (n <= 0) break
                 out.write(buf, 0, n)
                 total += n
@@ -191,17 +210,90 @@ object DjSubtitleCueLoader {
         }
     }
 
-    internal fun buildSearchQuery(rawTitle: String): String {
-        val primary = rawTitle
-            .substringBefore("||")
-            .substringBefore("|")
+    internal fun buildSearchQueries(rawTitle: String): List<String> {
+        val candidates = LinkedHashSet<String>()
+        val baseClean = rawTitle
             .replace("…", " ")
             .replace("...", " ")
             .replace(BRACKET_NOISE_REGEX, " ")
             .replace(TITLE_NOISE_REGEX, " ")
-            .replace(SPACE_REGEX, " ")
-            .trim(' ', '-', '–', '—', '_', ':', ',', '.')
-        return primary.take(64)
+
+        val segments = baseClean.split(NON_WORD_SPLIT_REGEX)
+            .map { it.replace(SPACE_REGEX, " ").trim(' ', '-', '–', '—', '_', ':', ',', '.') }
+            .filter { it.length >= 3 }
+
+        fun addVariants(seg: String) {
+            val trimmed = seg.take(64)
+            if (trimmed.length >= 3) candidates.add(trimmed)
+
+            val working = if (HAS_DEVANAGARI_REGEX.containsMatchIn(trimmed)) {
+                transliterateDevanagari(trimmed)
+            } else {
+                trimmed
+            }
+            val cleanedLatin = working
+                .replace(LATIN_WORD_CLEAN_REGEX, " ")
+                .replace(SPACE_REGEX, " ")
+                .trim()
+            if (cleanedLatin.length >= 3) candidates.add(cleanedLatin.take(64))
+
+            val noFiller = cleanedLatin.replace(LEADING_FILLER_REGEX, "").trim()
+            if (noFiller.length >= 3) candidates.add(noFiller.take(64))
+
+            val words = noFiller.split(' ').filter { it.isNotBlank() }
+            if (words.size > 5) {
+                candidates.add(words.take(5).joinToString(" "))
+            }
+            if (words.size >= 4) {
+                // Helps when the opening word has alternate Hindi transliteration (e.g. Awara vs Aawara).
+                candidates.add(words.drop(1).take(3).joinToString(" "))
+                candidates.add(words.take(4).joinToString(" "))
+            }
+        }
+
+        // Try segments (if "Artist - Song", try both; typically the first non-artist song phrase hits fast).
+        segments.take(2).forEach { addVariants(it) }
+        return candidates.filter { it.length >= 3 && !HAS_DEVANAGARI_REGEX.containsMatchIn(it) || candidates.size == 1 }.take(5)
+    }
+
+    private fun transliterateDevanagari(input: String): String {
+        val matras = mapOf(
+            'ा' to "a", 'ि' to "i", 'ी' to "i", 'ु' to "u", 'ू' to "u",
+            'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
+            'ं' to "n", 'ँ' to "n", 'ः' to "h", '्' to "", '़' to "",
+        )
+        val vowels = mapOf(
+            'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "i", 'उ' to "u", 'ऊ' to "u",
+            'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au",
+        )
+        val consonants = mapOf(
+            'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'ङ' to "n",
+            'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh", 'ञ' to "n",
+            'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+            'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+            'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+            'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "w", 'श' to "sh",
+            'ष' to "sh", 'स' to "s", 'ह' to "h", 'ळ' to "l",
+        )
+        val sb = StringBuilder(input.length * 2)
+        for (idx in input.indices) {
+            val ch = input[idx]
+            when {
+                vowels.containsKey(ch) -> sb.append(vowels[ch])
+                matras.containsKey(ch) -> sb.append(matras[ch])
+                consonants.containsKey(ch) -> {
+                    sb.append(consonants[ch])
+                    val next = input.getOrNull(idx + 1)
+                    val nextIsMatraOrHalant = next != null && matras.containsKey(next)
+                    val nextIsEndOrSpace = next == null || next.isWhitespace() || !consonants.containsKey(next)
+                    if (!nextIsMatraOrHalant && !nextIsEndOrSpace) {
+                        sb.append('a')
+                    }
+                }
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     internal fun parseLrc(raw: String): List<DjSubtitleCue> {
