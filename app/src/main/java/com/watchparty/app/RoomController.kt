@@ -273,6 +273,8 @@ class RoomPlaybackController(
 
     fun readDeckBTimeMs(): Pair<Long, Long> = player.readDeckBTimeMs()
 
+    fun readDeckBVideoId(): String = player.readStandbyVideoId()
+
     fun readDeckBpms(): Pair<Int, Int> = player.readDeckBpms()
 
     fun readDeckACaptionUrl(): String? = player.readDeckACaptionUrl()
@@ -1005,10 +1007,16 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                                 }
                             }
                         } else {
-                            controller.microSyncActive = false
-                            player.setMicroSyncMultiplier(1.0f)
-                            if (!controller.paused) controller.doPause(cmd.t)
-                            else if (dur > 0.0 && abs(pos - cmd.t) > 1.5) controller.doSeek(cmd.t)
+                            val djBusy = controller.manualMixActive ||
+                                controller.manualGliding ||
+                                controller.manualDeckBPlaying ||
+                                controller.manualCuePending
+                            if (!djBusy) {
+                                controller.microSyncActive = false
+                                player.setMicroSyncMultiplier(1.0f)
+                                if (!controller.paused) controller.doPause(cmd.t)
+                                else if (dur > 0.0 && abs(pos - cmd.t) > 1.5) controller.doSeek(cmd.t)
+                            }
                         }
                     }
                 }
@@ -1031,6 +1039,21 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
 
     LaunchedEffect(currentVideoId, videoQueue.firstOrNull()) {
         val nextId = videoQueue.firstOrNull()
+        val djHold = controller.manualMixActive ||
+            controller.manualGliding ||
+            controller.manualDeckBPlaying ||
+            controller.manualCuePending
+        if (nextId.isNullOrBlank() && djHold) {
+            // Protect live Deck B from transient empty queue snapshots during sync.
+            delay(2_000L)
+            val stillProtected = (controller.manualMixActive && controller.manualMixPos > 0.05f) ||
+                controller.manualGliding ||
+                controller.manualDeckBPlaying
+            if (vm.videoQueue.value.firstOrNull().isNullOrBlank() && !stillProtected) {
+                player.clearStandbyIfNot(null)
+            }
+            return@LaunchedEffect
+        }
         player.clearStandbyIfNot(nextId)
         if (currentVideoId.isNotBlank() && !nextId.isNullOrBlank()) {
             delay(1_200L)
@@ -1253,8 +1276,13 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 val isLeaderOrSoloNow = controller.leaderId.isBlank() ||
                     controller.leaderId == vm.clientId ||
                     !friendOnline
+                val manualDjBusy = controller.manualMixActive ||
+                    controller.manualGliding ||
+                    controller.manualDeckBPlaying ||
+                    controller.manualCuePending
                 if (
                     isLeaderOrSoloNow &&
+                    !manualDjBusy &&
                     !p &&
                     !controller.showReplay &&
                     dur > 15.0 &&

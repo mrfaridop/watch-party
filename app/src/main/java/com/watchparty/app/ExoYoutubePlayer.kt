@@ -1262,6 +1262,9 @@ class ExoYoutubePlayer(context: Context) {
         return pos to dur
     }
 
+    /** Returns Deck B (standby) video ID currently buffered or being resolved. */
+    fun readStandbyVideoId(): String = standbyVideoId
+
     /** Returns Deck B (standby) current position and duration in milliseconds. */
     fun readDeckBTimeMs(): Pair<Long, Long> {
         val p = standbyPlayer ?: return 0L to 0L
@@ -2653,6 +2656,10 @@ class ExoYoutubePlayer(context: Context) {
 
     /** Releases the standby deck if the next queued song changed or was removed. */
     fun clearStandbyIfNot(expectedNextVideoId: String?) {
+        // Never tear down an audible in-progress mix or active Auto-Glide on a queue flicker.
+        if ((manualMixActive && manualMixPos > 0.05f) || manualGliding) {
+            return
+        }
         if (standbyVideoId != expectedNextVideoId) {
             manualDeckBFailed = false
         }

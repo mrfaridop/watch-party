@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 157
-        versionName = "1.1.41"
+        versionCode = 158
+        versionName = "1.1.42"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.41 (Build 157): Fixes missing synced lyrics for popular Hindi/Bollywood and Spotify tracks by raising LRCLIB JSON limit from 256 KB to 2 MB with gzip, adding multi-query smart fallback (strips leading filler words, splits artist/title, tries shorter phrases), and basic Devanagari-to-Latin transliteration.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.42 (Build 158): Keeps the DJ Manual Mix Deck visible when the queue empties with live Deck A controls and subtitles, guards active mixes against Auto-Crossfade and transient queue/sync resets, inserts single-song Add Queue items at position #1 at the top of the queue, and adds a + Queue button on chat song history cards.")
     }
 
     val unifiedKeystoreB64 = (

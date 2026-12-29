@@ -873,6 +873,9 @@ fun RoomScreen(
                                 controller.startLocalPlayback(vid)
                             }
                         },
+                        onQueueSongHistory = { msg ->
+                            vm.queueSongHistoryMessage(msg)
+                        },
                         onToggleVoiceNotePlay = { path -> voiceNoteEngine.togglePlayback(path) },
                         onCycleVoiceNoteSpeed = { voiceNoteEngine.cycleSpeed() },
                         onStartVoiceNoteRecord = {
@@ -1144,7 +1147,16 @@ fun RoomScreen(
 
     if (showAudioMixerSheet) {
         val mixCurrentTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: currentVideoId
-        val mixNextVid = videoQueue.firstOrNull().orEmpty()
+        val queuedNextVid = videoQueue.firstOrNull().orEmpty()
+        val activeDeckBVid = if (
+            controller.manualMixActive ||
+            controller.manualGliding ||
+            controller.manualDeckBPlaying ||
+            controller.manualCuePending
+        ) {
+            controller.readDeckBVideoId()
+        } else ""
+        val mixNextVid = queuedNextVid.ifBlank { activeDeckBVid }
         val mixNextTitle = if (mixNextVid.isNotBlank()) {
             videoTitles[mixNextVid]?.takeIf { it.isNotBlank() }
                 ?: GoogleDriveManager.getCachedTitle(mixNextVid)
@@ -1220,6 +1232,10 @@ fun RoomScreen(
             onStartManualMixAutoGlide = { sec -> controller.startManualMixAutoGlide(mixNextVid, sec) },
             onCancelManualMixGlide = { controller.cancelManualMixGlide() },
             onResetManualMix = { controller.resetManualMix() },
+            onOpenAddSong = {
+                showAudioMixerSheet = false
+                showAddSongSheet = true
+            },
             onToggleVoiceMute = { voiceManager.toggleMute() },
             onEnableOrRetryVoice = { ensureVoiceStarted() },
             onDismiss = { showAudioMixerSheet = false },
@@ -2396,6 +2412,7 @@ private fun RoomChatSection(
     onLongPressMessage: (ChatMsg) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onPlaySongHistory: (ChatMsg) -> Unit = {},
+    onQueueSongHistory: (ChatMsg) -> Unit = {},
     onToggleVoiceNotePlay: (String) -> Unit,
     onCycleVoiceNoteSpeed: () -> Unit,
     onStartVoiceNoteRecord: () -> Unit,
@@ -2478,6 +2495,7 @@ private fun RoomChatSection(
                                 vnPlaySpeed = vnPlaySpeed,
                                 isHistoryLoading = loadingHistoryMsgId == msg.id,
                                 onPlaySongHistory = { onPlaySongHistory(msg) },
+                                onQueueSongHistory = { onQueueSongHistory(msg) },
                                 onSwipeReply = { onReplyToMessage(msg) },
                                 onLongPress = { onLongPressMessage(msg) },
                                 onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
@@ -3250,6 +3268,7 @@ private fun ChatMessageRow(
     vnPlaySpeed: Float = 1f,
     isHistoryLoading: Boolean = false,
     onPlaySongHistory: () -> Unit = {},
+    onQueueSongHistory: () -> Unit = {},
     onSwipeReply: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onToggleReaction: (String) -> Unit = {},
@@ -3296,7 +3315,7 @@ private fun ChatMessageRow(
             Box(rowModifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Row(
                     modifier = Modifier
-                        .widthIn(max = 316.dp)
+                        .widthIn(max = 336.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(historySurface)
                         .border(
@@ -3352,6 +3371,25 @@ private fun ChatMessageRow(
                             lineHeight = 16.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(historyAccent.copy(alpha = 0.16f))
+                            .border(1.dp, historyAccent.copy(alpha = 0.45f), CircleShape)
+                            .clickable(enabled = !isHistoryLoading) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onQueueSongHistory()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Add song to top of queue",
+                            tint = historyAccent,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }

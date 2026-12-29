@@ -1732,6 +1732,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         msg: ChatMsg,
         onPlayVideo: (String) -> Unit,
     ) {
+        resolveSongHistoryMessage(msg) { videoId, isSpotify, fallbackTitle ->
+            playResolvedHistoryVideo(
+                videoId = videoId,
+                isSpotify = isSpotify,
+                fallbackTitle = fallbackTitle,
+                onPlayVideo = onPlayVideo,
+            )
+        }
+    }
+
+    /** Resolves a chat song history card and inserts it at the very top (#1) of the shared queue. */
+    fun queueSongHistoryMessage(msg: ChatMsg) {
+        resolveSongHistoryMessage(msg) { videoId, isSpotify, fallbackTitle ->
+            if (isSpotify) markSpotifyVideo(videoId) else markYoutubeVideo(videoId)
+            if (fallbackTitle.isNotBlank() && _videoTitles.value[videoId].isNullOrBlank()) {
+                cacheVideoTitle(videoId, fallbackTitle)
+            }
+            val label = _videoTitles.value[videoId]?.takeIf { it.isNotBlank() } ?: fallbackTitle
+            when (addToQueue(videoId)) {
+                QueueAddResult.ADDED -> {
+                    addVideoSystemMessage(videoId, "Added to queue (#1)")
+                    Toast.makeText(appContext, "Queued next: ${label.take(60)}", Toast.LENGTH_SHORT).show()
+                }
+                QueueAddResult.ALREADY_IN_QUEUE -> {
+                    Toast.makeText(appContext, "Already next in queue", Toast.LENGTH_SHORT).show()
+                }
+                QueueAddResult.QUEUE_FULL -> {
+                    addSystemMessage("Queue is full (max ${effectiveQueueCap()} songs)")
+                }
+            }
+        }
+    }
+
+    private fun resolveSongHistoryMessage(
+        msg: ChatMsg,
+        onResolved: (videoId: String, isSpotify: Boolean, fallbackTitle: String) -> Unit,
+    ) {
         val parsed = ChatProtocol.parseSongHistory(msg.text) ?: return
         val targetRoomCode = _activeRoom.value?.code ?: return
         historyLoadJob?.cancel()
@@ -1741,7 +1778,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (cachedId != null) {
             _loadingHistoryMsgId.value = null
             val keepSpotify = parsed.isSpotifyHint || (cachedId in _spotifyVideoIds.value)
-            playResolvedHistoryVideo(cachedId, keepSpotify, parsed.songTitle, onPlayVideo)
+            onResolved(cachedId, keepSpotify, parsed.songTitle)
             return
         }
 
@@ -1783,17 +1820,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (resolved == null) {
                     Toast.makeText(
                         appContext,
-                        if (parsed.isDriveHint) "Open Drive to play archived Drive file" else "Couldn't find song to play",
+                        if (parsed.isDriveHint) "Open Drive to play archived Drive file" else "Couldn't find song",
                         Toast.LENGTH_SHORT,
                     ).show()
                     return@withContext
                 }
-                playResolvedHistoryVideo(
-                    videoId = resolved.first,
-                    isSpotify = resolved.second,
-                    fallbackTitle = parsed.songTitle,
-                    onPlayVideo = onPlayVideo,
-                )
+                onResolved(resolved.first, resolved.second, parsed.songTitle)
             }
         }
     }
@@ -2042,14 +2074,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun effectiveQueueCap(): Int =
         adminControls.state.value.remoteSettings.maxQueueSize.coerceIn(5, 50)
 
+    /** Inserts a single track at position #1 (top) of the shared queue, moving it up if already queued. */
     fun addToQueue(videoId: String): QueueAddResult {
         val cleanId = videoId.trim()
         if (cleanId.isBlank()) return QueueAddResult.ALREADY_IN_QUEUE
         val current = _videoQueue.value
-        if (cleanId in current) return QueueAddResult.ALREADY_IN_QUEUE
+        if (current.firstOrNull() == cleanId) return QueueAddResult.ALREADY_IN_QUEUE
         val cap = effectiveQueueCap()
-        if (current.size >= cap) return QueueAddResult.QUEUE_FULL
-        val updated = (current + cleanId).distinct().take(cap)
+        val alreadyQueued = cleanId in current
+        if (!alreadyQueued && current.size >= cap) return QueueAddResult.QUEUE_FULL
+        val updated = (listOf(cleanId) + current.filterNot { it == cleanId }).take(cap)
         _videoQueue.value = updated
         resolveVideoTitle(cleanId)
         client?.sendQueue(updated)
