@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 158
-        versionName = "1.1.42"
+        versionCode = 159
+        versionName = "1.1.43"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.42 (Build 158): Keeps the DJ Manual Mix Deck visible when the queue empties with live Deck A controls and subtitles, guards active mixes against Auto-Crossfade and transient queue/sync resets, inserts single-song Add Queue items at position #1 at the top of the queue, and adds a + Queue button on chat song history cards.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.43 (Build 159): Adds a Poweramp-style scrolling vertical waveform scrubber with fixed center playhead, subtitle cue marker dots, drag-to-scrub timestamp pills, 3-line live synced lyrics stage, and auto-scrolling tap-to-jump cue list inside the Manual Mix Deck Subtitles panel.")
     }
 
     val unifiedKeystoreB64 = (

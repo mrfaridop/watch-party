@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -90,6 +91,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -102,6 +106,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -111,8 +116,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Animated 5-bar live voice waveform indicator driven by real WebRTC audioLevel.
@@ -875,6 +883,18 @@ internal fun AudioMixerBottomSheet(
                             }
                         }
 
+                        LaunchedEffect(showSubtitlesPanel, effectiveSubDeck, hasDeckB) {
+                            if (!showSubtitlesPanel) return@LaunchedEffect
+                            while (true) {
+                                if (effectiveSubDeck == 0) {
+                                    deckATime = readDeckATimeMs()
+                                } else if (hasDeckB) {
+                                    deckBTime = readDeckBTimeMs()
+                                }
+                                delay(50L)
+                            }
+                        }
+
                         LaunchedEffect(showSubtitlesPanel, effectiveSubDeck, deckACaptionUrl, manualMixCurrentTitle) {
                             if (showSubtitlesPanel && effectiveSubDeck == 0 &&
                                 (deckACues.isEmpty() || deckACuesSource.isEmpty()) &&
@@ -1289,105 +1309,32 @@ internal fun AudioMixerBottomSheet(
 
                                         val cues = if (effectiveSubDeck == 0) deckACues else deckBCues
                                         val isLoadingCues = if (effectiveSubDeck == 0) deckACuesLoading else deckBCuesLoading
-                                        val curPosMs = if (effectiveSubDeck == 0) deckATime.first else deckBTime.first
-                                        val activeCueIdx = cues.indexOfLast { curPosMs >= it.startMs }
+                                        val deckTimePair = if (effectiveSubDeck == 0) deckATime else deckBTime
                                         val tint = if (effectiveSubDeck == 0) accent else deckBTint
-
-                                        when {
-                                            isLoadingCues -> {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                                    horizontalArrangement = Arrangement.Center,
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = tint,
-                                                    )
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Text(
-                                                        text = "Loading synced lyrics…",
-                                                        color = wp.muted,
-                                                        fontSize = 10.5.sp,
-                                                    )
-                                                }
-                                            }
-                                            cues.isEmpty() -> {
-                                                Text(
-                                                    text = if (effectiveSubDeck == 1 && !manualDeckBReady) {
-                                                        "Buffering Deck B track…"
-                                                    } else {
-                                                        "No synced lyrics/captions found for this track — use the scrub bar above."
-                                                    },
-                                                    color = wp.muted,
-                                                    fontSize = 10.5.sp,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                                                )
-                                            }
-                                            else -> {
-                                                LazyColumn(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(max = 152.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                                                ) {
-                                                    itemsIndexed(
-                                                        items = cues,
-                                                        key = { i, c -> "${c.startMs}_$i" },
-                                                    ) { idx, cue ->
-                                                        val isCurrent = idx == activeCueIdx
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .clip(RoundedCornerShape(8.dp))
-                                                                .background(
-                                                                    if (isCurrent) tint.copy(alpha = 0.2f)
-                                                                    else Color.Transparent,
-                                                                )
-                                                                .border(
-                                                                    width = if (isCurrent) 1.dp else 0.dp,
-                                                                    color = if (isCurrent) tint.copy(alpha = 0.55f) else Color.Transparent,
-                                                                    shape = RoundedCornerShape(8.dp),
-                                                                )
-                                                                .clickable {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    if (effectiveSubDeck == 0) {
-                                                                        onSeekDeckA(cue.startMs)
-                                                                    } else {
-                                                                        onSeekDeckB(cue.startMs, true)
-                                                                    }
-                                                                }
-                                                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = formatMixClock(cue.startMs, cue.startMs).substringBefore(" /"),
-                                                                color = if (isCurrent) tint else wp.muted,
-                                                                fontSize = 9.5.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                style = TextStyle(fontFeatureSettings = "tnum"),
-                                                            )
-                                                            Text(
-                                                                text = cue.text,
-                                                                color = if (isCurrent) wp.ink else wp.ink.copy(alpha = 0.82f),
-                                                                fontSize = 11.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f),
-                                                            )
-                                                            Text(
-                                                                text = if (isCurrent) "LIVE" else "Jump",
-                                                                color = if (isCurrent) tint else wp.muted,
-                                                                fontSize = 9.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        val trackKey = if (effectiveSubDeck == 0) {
+                                            manualMixCurrentTitle
+                                        } else {
+                                            manualMixNextVideoId.ifBlank { manualMixNextTitle }
                                         }
+                                        val deckWaiting = effectiveSubDeck == 1 && !manualDeckBReady
+
+                                        SubtitleWaveformStage(
+                                            trackKey = trackKey,
+                                            posMs = deckTimePair.first,
+                                            durationMs = deckTimePair.second,
+                                            cues = cues,
+                                            isLoadingCues = isLoadingCues,
+                                            waitingMessage = if (deckWaiting) "Buffering Deck B track…" else null,
+                                            tint = tint,
+                                            dark = dark,
+                                            onSeek = { targetMs ->
+                                                if (effectiveSubDeck == 0) {
+                                                    onSeekDeckA(targetMs)
+                                                } else {
+                                                    onSeekDeckB(targetMs, true)
+                                                }
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -1602,6 +1549,398 @@ internal fun AudioMixerBottomSheet(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleWaveformStage(
+    trackKey: String,
+    posMs: Long,
+    durationMs: Long,
+    cues: List<DjSubtitleCue>,
+    isLoadingCues: Boolean,
+    waitingMessage: String?,
+    tint: Color,
+    dark: Boolean,
+    onSeek: (Long) -> Unit,
+) {
+    val wp = LocalWpColors.current
+    val haptic = LocalHapticFeedback.current
+    val safeDurMs = durationMs.coerceAtLeast(0L)
+    val canScrub = safeDurMs > 0L
+
+    val bars = remember(trackKey, safeDurMs) {
+        val count = if (safeDurMs > 0L) {
+            ((safeDurMs / 1000.0) * 1.1).toInt().coerceIn(80, 420)
+        } else {
+            96
+        }
+        val seed = (trackKey.hashCode() and 0x7FFFFFFF) % 997 + 17
+        var state = seed * 9301 + 49297
+        FloatArray(count) { i ->
+            state = (state * 9301 + 49297) % 233280
+            val rand = state / 233280f
+            val p = i.toFloat() / count.toFloat()
+            val env = sin(p * PI).toFloat() * 0.55f + 0.45f
+            val section = 0.68f + 0.32f * sin(p * PI * 5.2 + seed).toFloat()
+            val pulse = 0.45f + 0.55f * rand.toDouble().pow(0.75).toFloat()
+            (env * section * pulse).coerceIn(0.14f, 0.96f)
+        }
+    }
+
+    var dragging by remember(trackKey) { mutableStateOf(false) }
+    var dragPosMs by remember(trackKey) { mutableStateOf(0L) }
+    val displayPosMs = (if (dragging) dragPosMs else posMs).coerceIn(0L, safeDurMs.coerceAtLeast(0L))
+    val activeCueIdx = cues.indexOfLast { displayPosMs >= it.startMs }
+    val curOnSeek by rememberUpdatedState(onSeek)
+    val curPosMs by rememberUpdatedState(posMs)
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(activeCueIdx, cues.size, dragging) {
+        if (!dragging && activeCueIdx >= 0 && cues.isNotEmpty()) {
+            val targetIdx = (activeCueIdx - 1).coerceAtLeast(0)
+            listState.animateScrollToItem(targetIdx)
+        }
+    }
+
+    val stageBg = if (dark) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.62f)
+    val pillBg = if (dark) Color(0xFF05070A) else Color(0xFF0F172A)
+    val pillInk = Color.White
+    val dimBar = if (dark) Color.White.copy(alpha = 0.22f) else Color(0xFF0F172A).copy(alpha = 0.18f)
+    val brightBar = if (dark) Color.White.copy(alpha = 0.92f) else Color(0xFF0F172A).copy(alpha = 0.86f)
+    val needleColor = if (dark) Color(0xFF05080C) else Color(0xFF0F172A)
+    val needleHalo = if (dark) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.72f)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // 3-line Live Synced Subtitle Stage
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(stageBg)
+                .border(1.dp, wp.line.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            when {
+                isLoadingCues -> {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = tint,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "Loading synced lyrics…",
+                            color = wp.muted,
+                            fontSize = 10.5.sp,
+                        )
+                    }
+                }
+                cues.isEmpty() -> {
+                    Text(
+                        text = waitingMessage ?: "No synced lyrics found — drag waveform to scrub",
+                        color = wp.muted,
+                        fontSize = 10.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 3.dp),
+                    )
+                }
+                else -> {
+                    val prevText = if (activeCueIdx > 0) cues[activeCueIdx - 1].text else ""
+                    val currText = if (activeCueIdx >= 0) cues[activeCueIdx].text else cues.first().text
+                    val nextText = if (activeCueIdx in 0 until cues.lastIndex) {
+                        cues[activeCueIdx + 1].text
+                    } else if (activeCueIdx < 0 && cues.size > 1) {
+                        cues[1].text
+                    } else {
+                        ""
+                    }
+                    if (prevText.isNotBlank()) {
+                        Text(
+                            text = prevText,
+                            color = wp.muted.copy(alpha = 0.70f),
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(tint),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = currText,
+                            color = wp.ink,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 16.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (nextText.isNotBlank()) {
+                        Text(
+                            text = nextText,
+                            color = wp.muted.copy(alpha = 0.70f),
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Poweramp-style Scrolling Vertical Waveform Scrubber
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(108.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.verticalGradient(
+                        if (dark) {
+                            listOf(
+                                tint.copy(alpha = 0.14f),
+                                Color.Black.copy(alpha = 0.28f),
+                            )
+                        } else {
+                            listOf(
+                                tint.copy(alpha = 0.10f),
+                                Color.White.copy(alpha = 0.50f),
+                            )
+                        },
+                    ),
+                )
+                .border(1.dp, wp.line.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .pointerInput(canScrub, safeDurMs, bars.size) {
+                    if (!canScrub) return@pointerInput
+                    val stepPx = 6.8.dp.toPx()
+                    val totalW = ((bars.size - 1).coerceAtLeast(1) * stepPx)
+                    val msPerPx = safeDurMs.toFloat() / totalW
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            dragging = true
+                            dragPosMs = curPosMs.coerceIn(0L, safeDurMs)
+                        },
+                        onDragEnd = {
+                            val target = dragPosMs.coerceIn(0L, safeDurMs)
+                            dragging = false
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            curOnSeek(target)
+                        },
+                        onDragCancel = {
+                            dragging = false
+                        },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        // Pull right -> rewind, pull left -> forward (Poweramp scrolling physics)
+                        dragPosMs = (dragPosMs - (dragAmount * msPerPx).toLong()).coerceIn(0L, safeDurMs)
+                    }
+                },
+        ) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+                val cx = w / 2f
+                val midY = h * 0.47f
+                val maxBarH = h * 0.68f
+                val barW = 3.2.dp.toPx()
+                val stepPx = 6.8.dp.toPx()
+                val corner = CornerRadius(barW / 2f, barW / 2f)
+                val totalW = ((bars.size - 1).coerceAtLeast(1) * stepPx)
+                val frac = if (safeDurMs > 0L) (displayPosMs.toFloat() / safeDurMs.toFloat()).coerceIn(0f, 1f) else 0f
+                val offsetX = cx - frac * totalW
+                val edgeFadePx = 28.dp.toPx()
+
+                for (i in bars.indices) {
+                    val bx = offsetX + i * stepPx
+                    if (bx < -stepPx || bx > w + stepPx) continue
+                    val distEdge = minOf(bx, w - bx)
+                    val edgeAlpha = (distEdge / edgeFadePx).coerceIn(0.18f, 1f)
+                    val bh = (bars[i] * maxBarH).coerceAtLeast(6.dp.toPx())
+                    val played = bx < cx
+                    drawRoundRect(
+                        color = (if (played) dimBar else brightBar).let { it.copy(alpha = it.alpha * edgeAlpha) },
+                        topLeft = Offset(bx - barW / 2f, midY - bh / 2f),
+                        size = Size(barW, bh),
+                        cornerRadius = corner,
+                    )
+                }
+
+                // Subtitle cue marker dots along the bottom edge
+                if (safeDurMs > 0L && cues.isNotEmpty()) {
+                    val dotY = h - 10.dp.toPx()
+                    for (idx in cues.indices) {
+                        val cf = (cues[idx].startMs.toFloat() / safeDurMs.toFloat()).coerceIn(0f, 1f)
+                        val dx = cx + (cf - frac) * totalW
+                        if (dx < 8.dp.toPx() || dx > w - 8.dp.toPx()) continue
+                        val isCur = idx == activeCueIdx
+                        drawCircle(
+                            color = when {
+                                isCur -> tint
+                                dx < cx -> dimBar
+                                else -> brightBar
+                            },
+                            radius = (if (isCur) 3.4.dp else 2.0.dp).toPx(),
+                            center = Offset(dx, dotY),
+                        )
+                    }
+                }
+
+                // Fixed center vertical playhead needle
+                val topPad = 7.dp.toPx()
+                val bottomPad = 18.dp.toPx()
+                val needleH = (h - topPad - bottomPad).coerceAtLeast(10f)
+                drawRect(
+                    color = needleHalo,
+                    topLeft = Offset(cx - 1.5.dp.toPx(), topPad),
+                    size = Size(3.dp.toPx(), needleH),
+                )
+                drawRect(
+                    color = needleColor,
+                    topLeft = Offset(cx - 0.85.dp.toPx(), topPad),
+                    size = Size(1.7.dp.toPx(), needleH),
+                )
+            }
+
+            if (dragging) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 5.dp)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .padding(horizontal = 9.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = formatMixClock(displayPosMs, safeDurMs).substringBefore(" /"),
+                        color = tint,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                }
+            }
+
+            // Bottom-left current position pill (Poweramp style)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = 5.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp),
+            ) {
+                Text(
+                    text = formatMixClock(displayPosMs, safeDurMs).substringBefore(" /"),
+                    color = pillInk,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+
+            // Bottom-right duration pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 5.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp),
+            ) {
+                Text(
+                    text = if (safeDurMs > 0L) formatMixClock(safeDurMs, safeDurMs).substringBefore(" /") else "--:--",
+                    color = pillInk,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+        }
+
+        // Auto-scrolling tappable cue list
+        if (cues.isNotEmpty()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 136.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                itemsIndexed(
+                    items = cues,
+                    key = { i, c -> "${c.startMs}_$i" },
+                ) { idx, cue ->
+                    val isCurrent = idx == activeCueIdx
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isCurrent) tint.copy(alpha = 0.2f)
+                                else Color.Transparent,
+                            )
+                            .border(
+                                width = if (isCurrent) 1.dp else 0.dp,
+                                color = if (isCurrent) tint.copy(alpha = 0.55f) else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                curOnSeek(cue.startMs)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Text(
+                            text = formatMixClock(cue.startMs, cue.startMs).substringBefore(" /"),
+                            color = if (isCurrent) tint else wp.muted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                        Text(
+                            text = cue.text,
+                            color = if (isCurrent) wp.ink else wp.ink.copy(alpha = 0.82f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (isCurrent) "LIVE" else "Jump",
+                            color = if (isCurrent) tint else wp.muted,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
