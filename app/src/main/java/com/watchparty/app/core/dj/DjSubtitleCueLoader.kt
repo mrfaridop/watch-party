@@ -33,7 +33,7 @@ object DjSubtitleCueLoader {
     private const val MAX_BYTES = 256 * 1024
     private const val MAX_CUES = 280
     private const val MAX_CACHE_ENTRIES = 24
-    private const val USER_AGENT = "WatchParty/1.1.39 (Android)"
+    private const val USER_AGENT = "WatchParty/1.1.40 (Android)"
 
     private val lock = Any()
     private val cache = object : LinkedHashMap<String, DjSubtitleResult>(24, 0.75f, true) {
@@ -42,10 +42,10 @@ object DjSubtitleCueLoader {
     }
 
     private val VTT_TIME_REGEX = Regex("""(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->""")
-    private val LRC_TIME_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?]""")
+    private val LRC_TIME_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]""")
     private val TAG_REGEX = Regex("""<[^>]+>""")
     private val SPACE_REGEX = Regex("""\s+""")
-    private val BRACKET_NOISE_REGEX = Regex("""\([^)]*\)|\[[^\]]*]|\{[^}]*}""")
+    private val BRACKET_NOISE_REGEX = Regex("""\([^)]*\)|\[[^\]]*\]|\{[^}]*\}""")
     private val TITLE_NOISE_REGEX = Regex(
         """\b(official\s*(music\s*)?(video|audio|lyric(al)?|visualizer)|full\s*(video|audio|song)|lyrical(\s*video)?|hd|4k|8d|slowed|reverb|remastered|bass\s*boosted|status|shorts?|mp3)\b""",
         RegexOption.IGNORE_CASE,

@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 155
-        versionName = "1.1.39"
+        versionCode = 156
+        versionName = "1.1.40"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.39 (Build 155): Adds LRCLIB synced-lyrics fallback when YouTube captions are missing (Hindi/Bollywood tracks), fixes Dark Mode Subtitles box contrast bug, improves Light Mode Deck B contrast, and replaces clunky Material3 Expressive slider bars with sleek iOS-style slim circular scrubbers and crossfader.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.40 (Build 156): Hotfix for Android ICU PatternSyntaxException crash in DjSubtitleCueLoader when opening Subtitles (escapes literal closing brackets in LRC and title-cleanup regexes).")
     }
 
     val unifiedKeystoreB64 = (
