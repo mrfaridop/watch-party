@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 152
-        versionName = "1.1.36"
+        versionCode = 153
+        versionName = "1.1.37"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.36 (Build 152): Restores exact v1.1.33 (Build 149) app and voice behavior. Removes v1.1.34 Studio Voice EQ and v1.1.35 Voice Lab (including optional AI Noise Suppression .so library), keeps voice breakup fixes and synced Auto/Manual bitrate picker (18/48/96 kbps), and bumps build number to 152 for in-place update over v1.1.35.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.37 (Build 153): Fixes DjAudioProcessor biquad Nyquist frequency clamp (prevents filter instability/noise on low sample rates <= 16.4 kHz).")
     }
 
     val unifiedKeystoreB64 = (

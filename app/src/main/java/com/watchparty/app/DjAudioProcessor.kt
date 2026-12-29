@@ -258,8 +258,9 @@ class DjAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun setLowShelf(freqHz: Double, gainDb: Double, q: Double) {
+        val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
         val a = 10.0.pow(gainDb / 40.0)
-        val w0 = 2.0 * PI * (freqHz / sampleRate)
+        val w0 = 2.0 * PI * (safeFreq / sampleRate)
         val cosW = cos(w0)
         val sinW = sin(w0)
         val alpha = sinW / (2.0 * q)
@@ -273,8 +274,9 @@ class DjAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun setHighShelf(freqHz: Double, gainDb: Double, q: Double) {
+        val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
         val a = 10.0.pow(gainDb / 40.0)
-        val w0 = 2.0 * PI * (freqHz / sampleRate)
+        val w0 = 2.0 * PI * (safeFreq / sampleRate)
         val cosW = cos(w0)
         val sinW = sin(w0)
         val alpha = sinW / (2.0 * q)
@@ -288,8 +290,9 @@ class DjAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun setPeakingEq(freqHz: Double, gainDb: Double, q: Double) {
+        val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
         val a = 10.0.pow(gainDb / 40.0)
-        val w0 = 2.0 * PI * (freqHz / sampleRate)
+        val w0 = 2.0 * PI * (safeFreq / sampleRate)
         val cosW = cos(w0)
         val alpha = sin(w0) / (2.0 * q)
         val a0 = 1.0 + alpha / a
