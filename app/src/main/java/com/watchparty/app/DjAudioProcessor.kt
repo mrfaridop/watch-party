@@ -59,6 +59,10 @@ class DjAudioProcessor : BaseAudioProcessor() {
         private set
     @Volatile var trailingSilence: Boolean = false
         private set
+    @Volatile var liveRms: Float = 0f
+        private set
+    @Volatile var livePeak: Float = 0f
+        private set
     @Volatile private var totalAnalyzedMs: Double = 0.0
     @Volatile private var introLocked: Boolean = false
 
@@ -141,6 +145,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
         detectedIntroCueMs = 0L
         estimatedBpm = 0f
         trailingSilence = false
+        liveRms = 0f
+        livePeak = 0f
         totalAnalyzedMs = 0.0
         introLocked = false
         energyBinCount = 0
@@ -381,6 +387,7 @@ class DjAudioProcessor : BaseAudioProcessor() {
         val analyzeOn = smartSkipAnalysisEnabled || bpmAnalysisEnabled
 
         if (!dspOn && !analyzeOn && sameEncoding) {
+            sampleLiveMeterFast(inputBuffer, inSampleBytes, inFrameBytes, remaining / inFrameBytes)
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
@@ -554,11 +561,44 @@ class DjAudioProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
+    private fun sampleLiveMeterFast(buffer: ByteBuffer, sampleBytes: Int, frameBytes: Int, frames: Int) {
+        if (frames <= 0 || frameBytes <= 0 || channelCount <= 0) return
+        val start = buffer.position()
+        val stride = max(1, frames / 32)
+        var sumSq = 0.0
+        var peak = 0f
+        var count = 0
+        var f = 0
+        while (f < frames) {
+            val off = start + f * frameBytes
+            val l = readSampleAt(buffer, off, inputEncoding).toFloat()
+            val s = if (channelCount >= 2) {
+                val r = readSampleAt(buffer, off + sampleBytes, inputEncoding).toFloat()
+                max(abs(l), abs(r))
+            } else {
+                abs(l)
+            }
+            sumSq += (s * s).toDouble()
+            if (s > peak) peak = s
+            count++
+            f += stride
+        }
+        if (count > 0) {
+            val rms = sqrt(sumSq / count).toFloat().coerceIn(0f, 1f)
+            liveRms = liveRms * 0.45f + rms * 0.55f
+            livePeak = max(peak.coerceIn(0f, 1f), livePeak * 0.72f)
+        }
+    }
+
     private fun feedAnalysisSample(mono: Float, samplesPerHop: Int) {
         hopSumSq += (mono * mono).toDouble()
+        val a = abs(mono)
+        if (a > livePeak) livePeak = a.coerceIn(0f, 1f)
         hopSampleCount++
         if (hopSampleCount < samplesPerHop) return
         val rms = sqrt(hopSumSq / hopSampleCount).toFloat()
+        liveRms = liveRms * 0.4f + rms.coerceIn(0f, 1f) * 0.6f
+        livePeak = max(rms.coerceIn(0f, 1f), livePeak * 0.72f)
         hopSumSq = 0.0
         hopSampleCount = 0
         totalAnalyzedMs += hopMs

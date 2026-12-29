@@ -237,6 +237,7 @@ internal fun AudioMixerBottomSheet(
     onCancelManualMixGlide: () -> Unit = {},
     onResetManualMix: () -> Unit = {},
     onOpenAddSong: () -> Unit = {},
+    onOpenDjConsole: () -> Unit = {},
     onToggleVoiceMute: () -> Unit,
     onEnableOrRetryVoice: () -> Unit,
     onDismiss: () -> Unit,
@@ -979,6 +980,28 @@ internal fun AudioMixerBottomSheet(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                     itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .iosGlassSurface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                dark = dark,
+                                                accentBorder = IosGlass.BlueIce.copy(alpha = 0.65f),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onOpenDjConsole()
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Pro DJ ↗",
+                                            color = deckBTint,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                     if (!hasDeckB) {
                                         Box(
                                             modifier = Modifier

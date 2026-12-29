@@ -288,9 +288,28 @@ class ExoYoutubePlayer(context: Context) {
     private var beatmatchGlideJob: kotlinx.coroutines.Job? = null
 
     // Manual DJ Mix Deck (crossfader slider between Deck A = player and Deck B = standbyPlayer)
+    data class DjDeckControls(
+        val fader: Float = 1.0f,
+        val lowDb: Float = 0f,
+        val midDb: Float = 0f,
+        val highDb: Float = 0f,
+        val filter: Float = 0f,
+        val echoOn: Boolean = false,
+        val reverbOn: Boolean = false,
+        val tempo: Float = 1.0f,
+        val loopBeats: Int = 0,
+        val loopStartMs: Long = 0L,
+        val loopEndMs: Long = 0L,
+    )
+
     var onManualMixStateChanged: ((active: Boolean, ready: Boolean, playingB: Boolean, gliding: Boolean, cuePending: Boolean, failedB: Boolean, pos: Float) -> Unit)? = null
     var onManualMixCompleted: ((videoId: String) -> Unit)? = null
     var onManualMixGlideStep: ((pos: Float, nextVideoId: String, gliding: Boolean) -> Unit)? = null
+    @Volatile private var deckACtrl = DjDeckControls()
+    @Volatile private var deckBCtrl = DjDeckControls()
+    private var deckALoopJob: kotlinx.coroutines.Job? = null
+    private var deckBLoopJob: kotlinx.coroutines.Job? = null
+    private var deckABrakeJob: kotlinx.coroutines.Job? = null
     @Volatile private var manualMixActive = false
     @Volatile private var manualMixPos = 0f
     @Volatile private var manualGainA = 1.0f
@@ -583,13 +602,259 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     private fun applyEffectivePlaybackSpeed() {
-        val effective = (playbackSpeed * microSyncMultiplier * djTempSpeedMultiplier).coerceIn(0.25f, 2.6f)
+        val effective = (playbackSpeed * microSyncMultiplier * djTempSpeedMultiplier * deckACtrl.tempo).coerceIn(0.25f, 2.6f)
         try {
             // Keep pitch strictly at 1.0f so micro-speed drift catch-up & BPM beatmatch sound completely transparent.
             player?.playbackParameters = PlaybackParameters(effective, 1.0f)
         } catch (_: Throwable) {
         }
     }
+
+    private fun applyDeckControlsToDsp(dj: DjAudioProcessor?, ctrl: DjDeckControls) {
+        if (dj == null) return
+        val hasBase = manualMixActive && manualMixPos > 0.01f
+        val low = (if (hasBase) dj.lowGainDb else 0f) + ctrl.lowDb
+        val mid = (if (hasBase) dj.midGainDb else 0f) + ctrl.midDb
+        val high = (if (hasBase) dj.highGainDb else 0f) + ctrl.highDb
+        dj.lowGainDb = low.coerceIn(-24f, 6f)
+        dj.midGainDb = mid.coerceIn(-24f, 6f)
+        dj.highGainDb = high.coerceIn(-24f, 6f)
+        when {
+            ctrl.filter < -0.04f -> {
+                dj.lowPassCutoffHz = (19_000.0 * (0.012).pow((-ctrl.filter).toDouble())).toFloat().coerceIn(220f, 19_000f)
+                dj.highPassCutoffHz = 0f
+            }
+            ctrl.filter > 0.04f -> {
+                dj.highPassCutoffHz = (45.0 * (120.0).pow(ctrl.filter.toDouble())).toFloat().coerceIn(45f, 5_600f)
+                dj.lowPassCutoffHz = 0f
+            }
+            !hasBase -> {
+                dj.highPassCutoffHz = 0f
+                dj.lowPassCutoffHz = 0f
+            }
+        }
+        if (ctrl.echoOn) {
+            dj.echoTimeMs = 360f
+            dj.echoFeedback = 0.50f
+            dj.echoMix = maxOf(if (hasBase) dj.echoMix else 0f, 0.46f)
+        } else if (!hasBase) {
+            dj.echoMix = 0f
+        }
+        if (ctrl.reverbOn) {
+            dj.reverbMix = maxOf(if (hasBase) dj.reverbMix else 0f, 0.36f)
+        } else if (!hasBase) {
+            dj.reverbMix = 0f
+        }
+    }
+
+    private fun reapplyStandaloneDeckDsp(deck: Int) {
+        if (deck == 0) {
+            val dj = mainDjProcessor ?: return
+            if (!(manualMixActive && manualMixPos > 0.01f)) {
+                dj.resetFx()
+            }
+            applyDeckControlsToDsp(dj, deckACtrl)
+        } else {
+            val dj = standbyDjProcessor ?: return
+            if (!(manualMixActive && manualMixPos > 0.01f)) {
+                dj.resetFx()
+            }
+            applyDeckControlsToDsp(dj, deckBCtrl)
+        }
+    }
+
+    private fun overlayUserEqOnTransition() {
+        applyDeckControlsToDsp(mainDjProcessor, deckACtrl)
+        applyDeckControlsToDsp(standbyDjProcessor, deckBCtrl)
+    }
+
+    fun getDjDeckControls(deck: Int): DjDeckControls = if (deck == 0) deckACtrl else deckBCtrl
+
+    fun setDjDeckFader(deck: Int, value: Float) {
+        val c = value.coerceIn(0f, 1f)
+        if (deck == 0) deckACtrl = deckACtrl.copy(fader = c)
+        else deckBCtrl = deckBCtrl.copy(fader = c)
+        applyVolume()
+    }
+
+    fun setDjDeckEq(deck: Int, band: Int, db: Float) {
+        val c = db.coerceIn(-24f, 6f)
+        val cur = if (deck == 0) deckACtrl else deckBCtrl
+        val next = when (band) {
+            0 -> cur.copy(lowDb = c)
+            1 -> cur.copy(midDb = c)
+            else -> cur.copy(highDb = c)
+        }
+        if (deck == 0) deckACtrl = next else deckBCtrl = next
+        reapplyStandaloneDeckDsp(deck)
+    }
+
+    fun setDjDeckFilter(deck: Int, value: Float) {
+        val c = value.coerceIn(-1f, 1f)
+        val cur = if (deck == 0) deckACtrl else deckBCtrl
+        val next = cur.copy(filter = if (kotlin.math.abs(c) < 0.04f) 0f else c)
+        if (deck == 0) deckACtrl = next else deckBCtrl = next
+        reapplyStandaloneDeckDsp(deck)
+    }
+
+    fun toggleDjDeckEcho(deck: Int) {
+        val cur = if (deck == 0) deckACtrl else deckBCtrl
+        val next = cur.copy(echoOn = !cur.echoOn)
+        if (deck == 0) deckACtrl = next else deckBCtrl = next
+        reapplyStandaloneDeckDsp(deck)
+    }
+
+    fun toggleDjDeckReverb(deck: Int) {
+        val cur = if (deck == 0) deckACtrl else deckBCtrl
+        val next = cur.copy(reverbOn = !cur.reverbOn)
+        if (deck == 0) deckACtrl = next else deckBCtrl = next
+        reapplyStandaloneDeckDsp(deck)
+    }
+
+    fun setDjDeckTempo(deck: Int, tempo: Float) {
+        val c = tempo.coerceIn(0.80f, 1.20f)
+        if (deck == 0) {
+            deckACtrl = deckACtrl.copy(tempo = c)
+            applyEffectivePlaybackSpeed()
+        } else {
+            deckBCtrl = deckBCtrl.copy(tempo = c)
+            standbyPlayer?.let { bExo ->
+                try {
+                    bExo.playbackParameters = PlaybackParameters((manualDeckBBeatmatchRatio * c).coerceIn(0.5f, 1.8f), 1.0f)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun matchDeckBBpmToA(): Float {
+        val outBpm = mainDjProcessor?.estimatedBpm ?: 0f
+        val inBpm = standbyDjProcessor?.estimatedBpm ?: 0f
+        if (outBpm !in 55f..210f || inBpm !in 55f..210f) return deckBCtrl.tempo
+        val ratio = (outBpm / inBpm).coerceIn(0.80f, 1.20f)
+        setDjDeckTempo(1, ratio)
+        return ratio
+    }
+
+    fun triggerDjBassSwap() {
+        val cutA = deckACtrl.lowDb > -12f
+        deckACtrl = deckACtrl.copy(lowDb = if (cutA) -24f else 0f)
+        deckBCtrl = deckBCtrl.copy(lowDb = if (cutA) 0f else -24f)
+        reapplyStandaloneDeckDsp(0)
+        reapplyStandaloneDeckDsp(1)
+    }
+
+    fun triggerDjBrakeStop(onPaused: (() -> Unit)? = null) {
+        val p = player ?: return
+        deckABrakeJob?.cancel()
+        deckABrakeJob = scope.launch(Dispatchers.Main) {
+            val steps = 18
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps.toFloat()
+                val sp = (1.0f - 0.86f * frac).coerceIn(0.14f, 1.0f)
+                val pt = (1.0f - 0.50f * frac).coerceIn(0.45f, 1.0f)
+                try {
+                    p.playbackParameters = PlaybackParameters(sp, pt)
+                } catch (_: Throwable) {}
+                delay(48L)
+            }
+            try {
+                p.playWhenReady = false
+            } catch (_: Throwable) {}
+            applyEffectivePlaybackSpeed()
+            onPaused?.invoke()
+        }
+    }
+
+    fun toggleDjDeckLoop(deck: Int, beats: Int, bpmHint: Int) {
+        val targetBeats = if (beats == 4 || beats == 8) beats else 0
+        val p = if (deck == 0) player else standbyPlayer
+        val cur = if (deck == 0) deckACtrl else deckBCtrl
+        if (targetBeats == 0 || cur.loopBeats == targetBeats || p == null) {
+            if (deck == 0) {
+                deckALoopJob?.cancel(); deckALoopJob = null
+                deckACtrl = deckACtrl.copy(loopBeats = 0, loopStartMs = 0L, loopEndMs = 0L)
+            } else {
+                deckBLoopJob?.cancel(); deckBLoopJob = null
+                deckBCtrl = deckBCtrl.copy(loopBeats = 0, loopStartMs = 0L, loopEndMs = 0L)
+            }
+            return
+        }
+        val bpm = (if (bpmHint in 55..210) bpmHint else 120).toDouble()
+        val loopLenMs = ((60_000.0 / bpm) * targetBeats).toLong().coerceIn(800L, 12_000L)
+        val durMs = try { p.duration.takeIf { it > 0L } ?: Long.MAX_VALUE } catch (_: Throwable) { Long.MAX_VALUE }
+        val startMs = try { p.currentPosition.coerceAtLeast(0L) } catch (_: Throwable) { 0L }
+        val endMs = (startMs + loopLenMs).coerceAtMost(durMs)
+        if (endMs - startMs < 400L) return
+        val next = cur.copy(loopBeats = targetBeats, loopStartMs = startMs, loopEndMs = endMs)
+        if (deck == 0) {
+            deckACtrl = next
+            deckALoopJob?.cancel()
+            deckALoopJob = scope.launch(Dispatchers.Main) {
+                while (deckACtrl.loopBeats == targetBeats) {
+                    val active = player ?: break
+                    val pos = try { active.currentPosition } catch (_: Throwable) { break }
+                    if (pos >= deckACtrl.loopEndMs) {
+                        try { active.seekTo(deckACtrl.loopStartMs) } catch (_: Throwable) {}
+                    }
+                    delay(55L)
+                }
+            }
+        } else {
+            deckBCtrl = next
+            deckBLoopJob?.cancel()
+            deckBLoopJob = scope.launch(Dispatchers.Main) {
+                while (deckBCtrl.loopBeats == targetBeats) {
+                    val active = standbyPlayer ?: break
+                    val pos = try { active.currentPosition } catch (_: Throwable) { break }
+                    if (pos >= deckBCtrl.loopEndMs) {
+                        try { active.seekTo(deckBCtrl.loopStartMs) } catch (_: Throwable) {}
+                    }
+                    delay(55L)
+                }
+            }
+        }
+    }
+
+    fun nudgeDeckPosition(deck: Int, deltaMs: Long) {
+        val p = (if (deck == 0) player else standbyPlayer) ?: return
+        try {
+            val dur = p.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val target = (p.currentPosition + deltaMs).coerceIn(0L, dur)
+            p.seekTo(target)
+        } catch (_: Throwable) {}
+    }
+
+    fun resetDjDeckControls(deck: Int = -1) {
+        if (deck == -1 || deck == 0) {
+            deckALoopJob?.cancel(); deckALoopJob = null
+            deckABrakeJob?.cancel(); deckABrakeJob = null
+            deckACtrl = DjDeckControls()
+            reapplyStandaloneDeckDsp(0)
+            applyEffectivePlaybackSpeed()
+        }
+        if (deck == -1 || deck == 1) {
+            deckBLoopJob?.cancel(); deckBLoopJob = null
+            deckBCtrl = DjDeckControls()
+            reapplyStandaloneDeckDsp(1)
+            standbyPlayer?.let { bExo ->
+                try { bExo.playbackParameters = PlaybackParameters(manualDeckBBeatmatchRatio.coerceIn(0.5f, 1.8f), 1.0f) } catch (_: Throwable) {}
+            }
+        }
+        applyVolume()
+    }
+
+    /** Returns live real peak levels (0..1) from Deck A and Deck B DSP processors. */
+    fun readLiveMeters(): Pair<Float, Float> {
+        val aPlaying = player?.playWhenReady == true && player?.playbackState == Player.STATE_READY
+        val bPlaying = standbyPlayer?.playWhenReady == true && standbyPlayer?.playbackState == Player.STATE_READY
+        val a = if (aPlaying) (mainDjProcessor?.livePeak ?: 0f).coerceIn(0f, 1f) else 0f
+        val b = if (bPlaying) (standbyDjProcessor?.livePeak ?: 0f).coerceIn(0f, 1f) else 0f
+        return a to b
+    }
+
+    fun readDeckAVideoId(): String = currentVideoId
+
+    fun isDeckAPlaying(): Boolean = player?.playWhenReady == true && player?.playbackState == Player.STATE_READY
 
     fun setDjMixStyle(style: Int) {
         val coerced = DjMixStyle.coerce(style)
@@ -1250,7 +1515,7 @@ class ExoYoutubePlayer(context: Context) {
         )
         manualDeckBBeatmatchRatio = ratio
         try {
-            bExo.playbackParameters = PlaybackParameters(ratio, 1.0f)
+            bExo.playbackParameters = PlaybackParameters((ratio * deckBCtrl.tempo).coerceIn(0.5f, 1.8f), 1.0f)
         } catch (_: Throwable) {}
     }
 
@@ -1632,6 +1897,7 @@ class ExoYoutubePlayer(context: Context) {
             outExo = if (activeGlide) player else null,
             useBrake = activeGlide && manualMixStyle == DjMixStyle.ECHO_CUT && djBrakeEnabled,
         )
+        overlayUserEqOnTransition()
         manualGainA = gainA
         manualGainB = gainB
         applyVolume()
@@ -1832,6 +2098,11 @@ class ExoYoutubePlayer(context: Context) {
         manualDeckBPlaying = false
         manualDeckBCueAudible = false
         manualMixVideoId = ""
+        deckALoopJob?.cancel(); deckALoopJob = null
+        deckBLoopJob?.cancel(); deckBLoopJob = null
+        deckABrakeJob?.cancel(); deckABrakeJob = null
+        deckACtrl = DjDeckControls()
+        deckBCtrl = DjDeckControls()
         pendingSurfaceSwap = false
         crossfadeInGain = 1.0f
         crossfadeOutGain = 0.0f
@@ -3588,11 +3859,11 @@ class ExoYoutubePlayer(context: Context) {
         try {
             val normGain = if (volumeNormalizationEnabled) loudnessAttenuationGain else 1.0f
             val base = if (userMuted) 0f else (musicVolume * voiceDuckFactor * normGain).coerceIn(0f, 1f)
-            val aGain = if (manualMixActive) manualGainA else crossfadeInGain
+            val aGain = (if (manualMixActive) manualGainA else crossfadeInGain) * deckACtrl.fader
             player?.volume = (base * aGain).coerceIn(0f, 1f)
             outgoingPlayer?.volume = (base * crossfadeOutGain).coerceIn(0f, 1f)
             if (manualMixActive) {
-                standbyPlayer?.volume = (base * manualGainB).coerceIn(0f, 1f)
+                standbyPlayer?.volume = (base * manualGainB * deckBCtrl.fader).coerceIn(0f, 1f)
             }
         } catch (_: Throwable) {
         }
@@ -3753,6 +4024,9 @@ class ExoYoutubePlayer(context: Context) {
 
     fun destroy() {
         resolveGen++
+        deckALoopJob?.cancel(); deckALoopJob = null
+        deckBLoopJob?.cancel(); deckBLoopJob = null
+        deckABrakeJob?.cancel(); deckABrakeJob = null
         resetManualMix(keepStandby = false)
         clearStandbyDeck()
         cancelCrossfade(snapToFull = false)

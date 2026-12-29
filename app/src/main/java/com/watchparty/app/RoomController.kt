@@ -47,6 +47,7 @@ class RoomPlaybackController(
     private var lastDjPosSentPct = -1
     private var lastDjStyleSent = -1
     private val lastRemoteDjSeqByPeer = HashMap<String, Long>()
+    private val hotCuesByVideoId = HashMap<String, LongArray>()
     private val fastDataSender: (String) -> Boolean = { json -> voiceManager.sendDataStreamMessage(json) }
 
     init {
@@ -274,6 +275,69 @@ class RoomPlaybackController(
     fun readDeckBTimeMs(): Pair<Long, Long> = player.readDeckBTimeMs()
 
     fun readDeckBVideoId(): String = player.readStandbyVideoId()
+
+    fun readDeckAVideoId(): String = player.readDeckAVideoId()
+
+    fun isDeckAPlaying(): Boolean = player.isDeckAPlaying()
+
+    fun readLiveMeters(): Pair<Float, Float> = player.readLiveMeters()
+
+    fun getDjDeckControls(deck: Int): ExoYoutubePlayer.DjDeckControls = player.getDjDeckControls(deck)
+
+    fun setDjDeckFader(deck: Int, value: Float) = player.setDjDeckFader(deck, value)
+
+    fun setDjDeckEq(deck: Int, band: Int, db: Float) = player.setDjDeckEq(deck, band, db)
+
+    fun setDjDeckFilter(deck: Int, value: Float) = player.setDjDeckFilter(deck, value)
+
+    fun toggleDjDeckEcho(deck: Int) = player.toggleDjDeckEcho(deck)
+
+    fun toggleDjDeckReverb(deck: Int) = player.toggleDjDeckReverb(deck)
+
+    fun setDjDeckTempo(deck: Int, tempo: Float) = player.setDjDeckTempo(deck, tempo)
+
+    fun matchDeckBBpmToA(): Float = player.matchDeckBBpmToA()
+
+    fun triggerDjBassSwap() = player.triggerDjBassSwap()
+
+    fun triggerDjBrakeStop() {
+        player.triggerDjBrakeStop {
+            val pos = progress.position
+            doPause(pos)
+            vm.sendPause(pos)
+        }
+    }
+
+    fun toggleDjDeckLoop(deck: Int, beats: Int, bpmHint: Int) = player.toggleDjDeckLoop(deck, beats, bpmHint)
+
+    fun nudgeDeckPosition(deck: Int, deltaMs: Long) {
+        if (deck == 0) {
+            val dur = if (progress.duration > 0.0) progress.duration else Double.MAX_VALUE
+            val target = (progress.position + deltaMs / 1000.0).coerceIn(0.0, dur)
+            seekTo(target)
+        } else {
+            player.nudgeDeckPosition(1, deltaMs)
+        }
+    }
+
+    fun resetDjDeckControls(deck: Int = -1) = player.resetDjDeckControls(deck)
+
+    fun getHotCues(videoId: String): List<Long> {
+        if (videoId.isBlank()) return listOf(-1L, -1L, -1L)
+        val arr = hotCuesByVideoId[videoId] ?: return listOf(-1L, -1L, -1L)
+        return arr.toList()
+    }
+
+    fun setHotCue(videoId: String, slot: Int, posMs: Long) {
+        if (videoId.isBlank() || slot !in 0..2) return
+        val arr = hotCuesByVideoId.getOrPut(videoId) { longArrayOf(-1L, -1L, -1L) }
+        arr[slot] = posMs.coerceAtLeast(0L)
+    }
+
+    fun clearHotCue(videoId: String, slot: Int) {
+        if (videoId.isBlank() || slot !in 0..2) return
+        hotCuesByVideoId[videoId]?.set(slot, -1L)
+    }
 
     fun readDeckBpms(): Pair<Int, Int> = player.readDeckBpms()
 

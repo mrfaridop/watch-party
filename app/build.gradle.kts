@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 159
-        versionName = "1.1.43"
+        versionCode = 160
+        versionName = "1.1.44"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.43 (Build 159): Adds a Poweramp-style scrolling vertical waveform scrubber with fixed center playhead, subtitle cue marker dots, drag-to-scrub timestamp pills, 3-line live synced lyrics stage, and auto-scrolling tap-to-jump cue list inside the Manual Mix Deck Subtitles panel.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.44 (Build 160): Adds a dedicated full-screen Pro DJ Deck Console launched from the Manual Mix Deck with stacked real-peak scrolling waveforms, spinning vinyl jog platters with nudge, 3 Hot Cue pads, 4B/8B beat loops, tape-stop Brake, per-deck 3-band EQ with Kill buttons, LPF/HPF filter sweep, Echo/Reverb/Bass Swap FX pads, BPM Sync and Tempo sliders, vertical channel faders with live LED VU meters, and a synced lyrics drawer.")
     }
 
     val unifiedKeystoreB64 = (

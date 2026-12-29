@@ -141,6 +141,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.watchparty.app.core.chat.ChatProtocol
 import com.watchparty.app.core.chat.ChatWallpaper
 import com.watchparty.app.core.drive.GoogleDriveManager
+import com.watchparty.app.feature.dj.DjConsoleOverlay
 import com.watchparty.app.core.voice.VoiceNoteEngine
 import com.watchparty.app.feature.chat.ChatWallpaperBackdrop
 import com.watchparty.app.feature.chat.EditMessageDialog
@@ -261,6 +262,7 @@ fun RoomScreen(
 
     var showClearChatDialog by remember { mutableStateOf(false) }
     var showAudioMixerSheet by remember { mutableStateOf(false) }
+    var showDjConsole by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAddSongSheet by remember { mutableStateOf(false) }
     var showDriveSheet by remember { mutableStateOf(false) }
@@ -1236,9 +1238,44 @@ fun RoomScreen(
                 showAudioMixerSheet = false
                 showAddSongSheet = true
             },
+            onOpenDjConsole = {
+                showAudioMixerSheet = false
+                showDjConsole = true
+            },
             onToggleVoiceMute = { voiceManager.toggleMute() },
             onEnableOrRetryVoice = { ensureVoiceStarted() },
             onDismiss = { showAudioMixerSheet = false },
+        )
+    }
+
+    if (showDjConsole && !inPipMode) {
+        val consoleCurrentTitle = videoTitles[currentVideoId]?.takeIf { it.isNotBlank() } ?: currentVideoId
+        val queuedNext = videoQueue.firstOrNull().orEmpty()
+        val activeB = if (
+            controller.manualMixActive ||
+            controller.manualGliding ||
+            controller.manualDeckBPlaying ||
+            controller.manualCuePending
+        ) {
+            controller.readDeckBVideoId()
+        } else ""
+        val consoleNextVid = queuedNext.ifBlank { activeB }
+        val consoleNextTitle = if (consoleNextVid.isNotBlank()) {
+            videoTitles[consoleNextVid]?.takeIf { it.isNotBlank() }
+                ?: GoogleDriveManager.getCachedTitle(consoleNextVid)
+                ?: consoleNextVid
+        } else ""
+        DjConsoleOverlay(
+            controller = controller,
+            currentVideoId = currentVideoId,
+            currentTitle = consoleCurrentTitle,
+            nextVideoId = consoleNextVid,
+            nextTitle = consoleNextTitle,
+            onOpenAddSong = {
+                showDjConsole = false
+                showAddSongSheet = true
+            },
+            onDismiss = { showDjConsole = false },
         )
     }
 
