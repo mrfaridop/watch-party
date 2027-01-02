@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - experiment/smart-mix
     tags:
       - 'v*'
   workflow_dispatch:
@@ -153,6 +154,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
+        if: github.ref != 'refs/heads/experiment/smart-mix'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
