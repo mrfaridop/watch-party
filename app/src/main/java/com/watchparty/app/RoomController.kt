@@ -1183,7 +1183,8 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 waitedMs += 250L
             }
             delay(1_500L)
-            if ((!controller.paused || controller.intendedPlaying) && nextId != currentVideoId) {
+            // Highlight Mix buffers actual media near the transition (metadata may warm early).
+            if (!controller.highlightMixEnabled && (!controller.paused || controller.intendedPlaying) && nextId != currentVideoId) {
                 player.prebufferNext(
                     videoId = nextId,
                     isSpotifyTrack = nextId in vm.spotifyVideoIds.value,
@@ -1367,7 +1368,10 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 }
                 // Pre-download & buffer the next queued song on a silent standby deck ~20s before
                 // it starts playing (crossfade lead-in + 20s), on BOTH host and friend devices!
-                val nextQueuedId = vm.videoQueue.value.firstOrNull()
+                val nextQueuedId = if (controller.highlightMixEnabled) {
+                    vm.videoQueue.value.firstOrNull { it.isNotBlank() && it != currentVideoId }
+                } else vm.videoQueue.value.firstOrNull()
+                if (!controller.highlightMixEnabled) player.clearHighlightQueueCue()
                 if (
                     !p &&
                     !controller.showReplay &&
@@ -1379,12 +1383,18 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     val trackIsSpotifyPre = currentVideoId in vm.spotifyVideoIds.value
                     val cfSecPre = controller.computeCrossfadeSeconds(trackIsSpotifyPre, isManualSkip = false)
                     val remainingSecPre = dur - t
-                    val prebufferLeadSec = cfSecPre + 20.0
-                    if (remainingSecPre <= prebufferLeadSec && remainingSecPre > 0.5) {
+                    val prebufferLeadSec = cfSecPre + if (controller.highlightMixEnabled) 30.0 else 20.0
+                    val manualBusy = controller.manualMixActive || controller.manualGliding ||
+                        controller.manualDeckBPlaying || controller.manualCuePending
+                    if (remainingSecPre <= prebufferLeadSec && remainingSecPre > 0.5 &&
+                        (!controller.highlightMixEnabled || !manualBusy)
+                    ) {
                         player.prebufferNext(
                             videoId = nextQueuedId,
                             isSpotifyTrack = nextQueuedId in vm.spotifyVideoIds.value,
+                            highlightPreload = controller.highlightMixEnabled,
                         )
+                        if (controller.highlightMixEnabled) player.prepareHighlightQueueCue(nextQueuedId)
                     }
                 }
                 // Automatic Apple Music-style crossfade lead-in trigger when a queued track is up next
@@ -1434,7 +1444,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                             lyricTailReady ||
                             lowEnergyOutroReady
                         )
-                    if (triggerReady) {
+                    // Do not take an early Smart Skip transition until the pinned B cue has
+                    // enough buffered audio. At the natural tail retain the original fallback.
+                    val cueReady = !controller.highlightMixEnabled ||
+                        player.isHighlightQueueCueBuffered(nextQueuedId) ||
+                        remainingSec <= cfSec + 0.35
+                    if (triggerReady && cueReady) {
                         controller.crossfadeTriggeredForVideoId = currentVideoId
                         val next = controller.advanceQueue(cfSec, skipVerifiedIntro = true)
                         if (next != null) {

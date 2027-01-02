@@ -373,6 +373,8 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var standbyIsSpotify: Boolean = false
     @Volatile private var standbyGen: Long = 0L
     private var standbyJob: kotlinx.coroutines.Job? = null
+    // Pinned only for automatic Highlight Mix; reset on standby replacement or manual seek.
+    private var preparedHighlightCueMs: Long? = null
 
     private val root = FrameLayout(uiCtx)
 
@@ -416,7 +418,7 @@ class ExoYoutubePlayer(context: Context) {
         proc.bpmAnalysisEnabled = djBeatmatchEnabled
     }
 
-    private fun createDeck(isStandby: Boolean = false): Triple<DefaultTrackSelector?, ExoPlayer?, DjAudioProcessor> {
+    private fun createDeck(isStandby: Boolean = false, highlightPreload: Boolean = false): Triple<DefaultTrackSelector?, ExoPlayer?, DjAudioProcessor> {
         val djProc = DjAudioProcessor().also { configureDjAnalysisFlags(it) }
         val ts = try {
             DefaultTrackSelector(appCtx).apply {
@@ -447,7 +449,7 @@ class ExoYoutubePlayer(context: Context) {
             }
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 15_000,
+                    /* minBufferMs = */ if (isStandby && highlightPreload) 25_000 else 15_000,
                     /* maxBufferMs = */ if (isStandby) 45_000 else 60_000,
                     /* bufferForPlaybackMs = */ 1_000,
                     /* bufferForPlaybackAfterRebufferMs = */ 2_000,
@@ -913,6 +915,9 @@ class ExoYoutubePlayer(context: Context) {
     internal fun queueStartMs(videoId: String, highlight: Boolean, skipVerifiedIntro: Boolean): Long {
         if (!highlight && !(skipVerifiedIntro && djSmartSkipEnabled)) return 0L
         val deck = standbyPlayer?.takeIf { standbyVideoId == videoId }
+        if (highlight && deck != null && !manualMixActive && !manualDeckBPlaying && !manualCuePending && !manualGliding) {
+            preparedHighlightCueMs?.let { return it }
+        }
         if (deck != null && !deck.currentTimeline.isEmpty &&
             (deck.isCurrentMediaItemLive || !deck.isCurrentMediaItemSeekable)
         ) return 0L
@@ -921,6 +926,44 @@ class ExoYoutubePlayer(context: Context) {
             (SmartSkipResolver.safeIntroSkipSec(videoId, next.durationMs / 1000.0) * 1000).toLong()
         } else 0L
         return SmartMixPlanner.cueMs(next, highlight, introMs)
+    }
+
+    /** Pick a cue once after standby duration is known, seek silently, and buffer there. */
+    internal fun prepareHighlightQueueCue(videoId: String) {
+        val deck = standbyPlayer?.takeIf { standbyVideoId == videoId } ?: return
+        if (manualMixActive || manualGliding || manualDeckBPlaying || manualCuePending || deck.playWhenReady) return
+        if (deck.currentTimeline.isEmpty || deck.duration <= 0L) return
+        val cue = preparedHighlightCueMs ?: queueStartMs(videoId, highlight = true, skipVerifiedIntro = true)
+        if (preparedHighlightCueMs == null || (deck.playbackState == Player.STATE_READY && kotlin.math.abs(deck.currentPosition - cue) > 50L)) {
+            try {
+                if (kotlin.math.abs(deck.currentPosition - cue) > 5L) {
+                    standbyReady = false
+                    deck.seekTo(cue)
+                }
+                preparedHighlightCueMs = cue
+            } catch (_: Throwable) {
+                preparedHighlightCueMs = null
+            }
+        }
+    }
+
+    /** When leaving Highlight Mix, discard its pinned cue without changing an active manual deck. */
+    internal fun clearHighlightQueueCue() {
+        val cue = preparedHighlightCueMs ?: return
+        preparedHighlightCueMs = null
+        val deck = standbyPlayer ?: return
+        if (!manualMixActive && !manualGliding && !manualDeckBPlaying && !manualCuePending &&
+            !deck.playWhenReady && cue > 0L && kotlin.math.abs(deck.currentPosition - cue) <= 50L
+        ) {
+            try { standbyReady = false; deck.seekTo(0L) } catch (_: Throwable) {}
+        }
+    }
+
+    internal fun isHighlightQueueCueBuffered(videoId: String?): Boolean {
+        val deck = standbyPlayer?.takeIf { standbyVideoId == videoId } ?: return false
+        val cue = preparedHighlightCueMs ?: return false
+        return deck.playbackState == Player.STATE_READY &&
+            SmartMixPlanner.bufferedAtCue(cue, deck.currentPosition, deck.bufferedPosition, deck.duration)
     }
 
     private fun resolveSmartIntroCueMs(videoId: String?, dj: DjAudioProcessor?): Long {
@@ -1584,6 +1627,7 @@ class ExoYoutubePlayer(context: Context) {
     /** Seeks Deck B directly to [positionMs] (optionally auto-starting Cue B preview). */
     fun seekManualDeckB(positionMs: Long, videoId: String, isSpotifyTrack: Boolean = false, autoCue: Boolean = false) {
         val bExo = standbyPlayer ?: return
+        preparedHighlightCueMs = null
         val dur = try { bExo.duration.takeIf { it > 0L } ?: Long.MAX_VALUE } catch (_: Throwable) { Long.MAX_VALUE }
         val target = positionMs.coerceIn(0L, dur)
         try {
@@ -2593,7 +2637,12 @@ class ExoYoutubePlayer(context: Context) {
             if (startAtMs > 0L) {
                 recentInternalSeekMs = startAtMs.coerceAtLeast(0L)
                 recentInternalSeekAtMs = android.os.SystemClock.elapsedRealtime()
-                try { newExo.seekTo(recentInternalSeekMs) } catch (_: Throwable) {}
+                // Do not seek again when the standby is already positioned at the pinned cue.
+                try {
+                    if (kotlin.math.abs(newExo.currentPosition - recentInternalSeekMs) > 5L) {
+                        newExo.seekTo(recentInternalSeekMs)
+                    }
+                } catch (_: Throwable) {}
             }
             applyPromotedDeckAsMain(promoted, autoStartPlay = true, preservePosition = startAtMs > 0L)
             setCrossfadeActive(true)
@@ -2776,7 +2825,7 @@ class ExoYoutubePlayer(context: Context) {
      * on a silent standby ExoPlayer deck ~20 seconds before crossfade/playback starts,
      * eliminating buffering lag during track switches and Manual Mix / Crossfade transitions.
      */
-    fun prebufferNext(videoId: String?, isSpotifyTrack: Boolean = false) {
+    fun prebufferNext(videoId: String?, isSpotifyTrack: Boolean = false, highlightPreload: Boolean = false) {
         if (!isSupportedPlaybackId(videoId)) {
             clearStandbyDeck()
             return
@@ -2818,7 +2867,7 @@ class ExoYoutubePlayer(context: Context) {
                     val source = buildDriveMediaSource(resolved)
                     withContext(Dispatchers.Main) {
                         if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@withContext
-                        val (sTs, sExo, sDj) = createDeck(isStandby = true)
+                        val (sTs, sExo, sDj) = createDeck(isStandby = true, highlightPreload = highlightPreload)
                         if (sExo == null) {
                             failStandbyBuffer(gen, nonNullId)
                             return@withContext
@@ -2885,7 +2934,7 @@ class ExoYoutubePlayer(context: Context) {
 
                 withContext(Dispatchers.Main) {
                     if (standbyGen != gen || standbyVideoId != nonNullId || currentVideoId == nonNullId) return@withContext
-                    val (sTs, sExo, sDj) = createDeck(isStandby = true)
+                    val (sTs, sExo, sDj) = createDeck(isStandby = true, highlightPreload = highlightPreload)
                     if (sExo == null) return@withContext
                     try {
                         val heightsDesc = streams.qualities.map { it.height }
@@ -2976,6 +3025,7 @@ class ExoYoutubePlayer(context: Context) {
 
     /** Stops and releases any pre-buffered standby ExoPlayer deck cleanly. */
     fun clearStandbyDeck() {
+        preparedHighlightCueMs = null
         if (manualMixActive || manualGliding || manualCuePending) {
             resetManualMix(keepStandby = false)
         }
@@ -3046,6 +3096,7 @@ class ExoYoutubePlayer(context: Context) {
             isSpotify = standbyIsSpotify,
         )
         // Clear standby references without stopping/releasing sExo!
+        preparedHighlightCueMs = null
         standbyGen++
         standbyJob?.cancel()
         standbyJob = null

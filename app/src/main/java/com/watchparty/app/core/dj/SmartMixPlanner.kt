@@ -69,6 +69,13 @@ object SmartMixPlanner {
         return Plan(cue, if (match) ratio else 1.0, overlap, match && highlight && cue in next.beatsMs)
     }
 
+    /** A ready player alone is not sufficient: count buffer from the actual cue, not time zero. */
+    internal fun bufferedAtCue(cueMs: Long, positionMs: Long, bufferedMs: Long, durationMs: Long): Boolean {
+        if (cueMs < 0L || durationMs <= cueMs || kotlin.math.abs(positionMs - cueMs) > 50L) return false
+        val neededMs = minOf(20_000L, durationMs - cueMs)
+        return bufferedMs >= cueMs && bufferedMs - cueMs >= neededMs
+    }
+
     fun gains(progress: Double): Pair<Double, Double> {
         val p = progress.coerceIn(0.0, 1.0)
         return cos(p * PI / 2) to sin(p * PI / 2)

@@ -71,6 +71,15 @@ class SmartMixQueueTest {
         assertNull(QueueAdvance.select(emptyList(), "a") { error("Queue empty") })
     }
 
+    @Test fun preparedCueRequiresBufferFromItsOwnPosition() {
+        assertEquals(false, SmartMixPlanner.bufferedAtCue(60_000L, 0L, 45_000L, 240_000L))
+        assertEquals(false, SmartMixPlanner.bufferedAtCue(60_000L, 60_000L, 79_999L, 240_000L))
+        assertEquals(true, SmartMixPlanner.bufferedAtCue(60_000L, 60_000L, 80_000L, 240_000L))
+        assertEquals(true, SmartMixPlanner.bufferedAtCue(95_000L, 95_000L, 100_000L, 100_000L))
+        assertEquals(false, SmartMixPlanner.bufferedAtCue(60_000L, 61_000L, 100_000L, 240_000L))
+        assertEquals(false, SmartMixPlanner.bufferedAtCue(0L, 0L, 30_000L, 0L))
+    }
+
     @Test fun fifteenSongQueueCarriesOneStartPositionPerTransition() {
         val ids = (1..15).map { "track-$it" }
         val durations = ids.mapIndexed { i, id -> id to (180_000L + i * 4000) }.toMap()
