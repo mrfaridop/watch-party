@@ -2157,6 +2157,132 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // Session cache of real BPM readings per track (used by Playlist Auto-DJ & Vibe Matcher)
+    private val detectedBpmByVideoId = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    fun recordDetectedBpm(videoId: String, bpm: Int) {
+        if (videoId.isNotBlank() && bpm in 55..210) {
+            detectedBpmByVideoId[videoId] = bpm
+        }
+    }
+
+    fun getDetectedBpm(videoId: String): Int = detectedBpmByVideoId[videoId] ?: 0
+
+    fun rankQueueByVibe(
+        anchorVideoId: String = _currentVideoId.value,
+        anchorTitle: String = _videoTitles.value[anchorVideoId].orEmpty(),
+        anchorBpm: Int = getDetectedBpm(anchorVideoId),
+    ): List<com.watchparty.app.core.dj.PlaylistAutoDj.RankedTrack> {
+        return com.watchparty.app.core.dj.PlaylistAutoDj.rankAgainstTrack(
+            anchorVideoId = anchorVideoId,
+            anchorTitle = anchorTitle,
+            anchorBpm = anchorBpm,
+            candidates = _videoQueue.value,
+            titleMap = _videoTitles.value,
+            bpmMap = detectedBpmByVideoId,
+        )
+    }
+
+    /** Smart-reorders the shared room queue into a smooth DJ flow based on artist, mood & live BPM. */
+    fun smartSortQueueByVibe(
+        anchorVideoId: String = _currentVideoId.value,
+        anchorTitle: String = _videoTitles.value[anchorVideoId].orEmpty(),
+        anchorBpm: Int = getDetectedBpm(anchorVideoId),
+    ): Int {
+        val currentQueue = _videoQueue.value
+        if (currentQueue.size < 2) return 0
+        val ordered = com.watchparty.app.core.dj.PlaylistAutoDj.buildSmartFlowOrder(
+            anchorVideoId = anchorVideoId,
+            anchorTitle = anchorTitle,
+            anchorBpm = anchorBpm,
+            candidates = currentQueue,
+            titleMap = _videoTitles.value,
+            bpmMap = detectedBpmByVideoId,
+        )
+        val newOrder = ordered.map { it.videoId }
+        if (newOrder.isEmpty()) return 0
+        reorderQueue(newOrder)
+        val top = ordered.firstOrNull()
+        val note = if (top != null) {
+            "Auto-DJ sorted queue (${ordered.size} songs · Next: ${top.reason} ${top.scorePct}%)"
+        } else {
+            "Auto-DJ sorted queue (${ordered.size} songs)"
+        }
+        addSystemMessage(note)
+        return ordered.size
+    }
+
+    /** Fetches a YouTube playlist (up to 50 tracks), orders it by vibe/artist/BPM flow, and loads into shared queue. */
+    fun loadAndAutoDjPlaylist(
+        rawUrlOrId: String,
+        anchorTitle: String = "",
+        anchorBpm: Int = 0,
+        onPlayVideo: ((String) -> Unit)? = null,
+        onDone: (Result<String>) -> Unit = {},
+    ) {
+        val targetRoomCode = _activeRoom.value?.code ?: run {
+            onDone(Result.failure(IllegalStateException("Open a room first")))
+            return
+        }
+        val playlistId = com.watchparty.app.core.dj.PlaylistAutoDj.extractPlaylistId(rawUrlOrId)
+        if (playlistId == null) {
+            onDone(Result.failure(IllegalArgumentException("Paste a valid YouTube playlist link or ID")))
+            return
+        }
+        playlistQueueJob?.cancel()
+        playlistQueueJob = viewModelScope.launch(Dispatchers.IO) {
+            val result = YoutubeResolver.fetchPlaylist(
+                playlistId = playlistId,
+                seedVideoId = null,
+                maxVideos = 50,
+            )
+            withContext(Dispatchers.Main) {
+                if (_activeRoom.value?.code != targetRoomCode) return@withContext
+                if (result.items.isEmpty()) {
+                    onDone(Result.failure(IllegalStateException("Could not load playlist (private or empty)")))
+                    return@withContext
+                }
+                val titleMap = HashMap<String, String>(_videoTitles.value)
+                result.items.forEach { item ->
+                    if (!item.title.isNullOrBlank()) {
+                        cacheVideoTitle(item.videoId, item.title)
+                        titleMap[item.videoId] = item.title
+                    }
+                }
+                val rawIds = result.items.map { it.videoId }.distinct()
+                markYoutubeVideos(rawIds)
+                val curVid = _currentVideoId.value
+                val effAnchorTitle = anchorTitle.ifBlank { titleMap[curVid].orEmpty() }
+                val effAnchorBpm = if (anchorBpm in 55..210) anchorBpm else getDetectedBpm(curVid)
+                val ordered = com.watchparty.app.core.dj.PlaylistAutoDj.buildSmartFlowOrder(
+                    anchorVideoId = curVid,
+                    anchorTitle = effAnchorTitle,
+                    anchorBpm = effAnchorBpm,
+                    candidates = rawIds,
+                    titleMap = titleMap,
+                    bpmMap = detectedBpmByVideoId,
+                )
+                val label = result.title?.takeIf { it.isNotBlank() } ?: "YouTube Playlist"
+                val orderedIds = ordered.map { it.videoId }
+                if (curVid.isBlank() && orderedIds.isNotEmpty() && onPlayVideo != null) {
+                    val firstId = orderedIds.first()
+                    loadVideo(firstId)
+                    onPlayVideo(firstId)
+                    val rest = orderedIds.drop(1)
+                    if (rest.isNotEmpty()) {
+                        addManyToQueue(rest, replaceExisting = true)
+                    }
+                } else if (orderedIds.isNotEmpty()) {
+                    addManyToQueue(orderedIds, replaceExisting = true)
+                }
+                val topAvg = com.watchparty.app.core.dj.PlaylistAutoDj.topAveragePct(ordered)
+                val summary = "Auto-DJ: $label (${orderedIds.size} songs · Top match $topAvg%)"
+                addSystemMessage(summary)
+                onDone(Result.success(summary))
+            }
+        }
+    }
+
     /** Resolves a YouTube playlist/Mix and appends its songs to the shared room queue. */
     fun addPlaylistToQueue(playlistId: String, seedVideoId: String?) {
         val targetRoomCode = _activeRoom.value?.code ?: return

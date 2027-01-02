@@ -2512,6 +2512,8 @@ internal fun QueueBottomSheet(
     onPlayRecommended: (YoutubeResolver.RelatedVideo) -> Unit = {},
     onQueueRecommended: (YoutubeResolver.RelatedVideo) -> Unit = {},
     onOpenAddSong: () -> Unit,
+    onSmartSortQueue: () -> Unit = {},
+    onAutoDjPlaylist: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val wp = LocalWpColors.current
@@ -2519,6 +2521,11 @@ internal fun QueueBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetScope = rememberCoroutineScope()
     val accent = wp.accent
+    var showAutoDjPanel by remember { mutableStateOf(false) }
+    var autoDjInput by remember { mutableStateOf("") }
+    var autoDjBusy by remember { mutableStateOf(false) }
+    var autoDjStatus by remember { mutableStateOf("") }
+    var autoDjError by remember { mutableStateOf(false) }
 
     fun dismissAnd(then: () -> Unit) {
         sheetScope.launch {
@@ -2592,6 +2599,22 @@ internal fun QueueBottomSheet(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
+                        .background(if (showAutoDjPanel) accent.copy(alpha = 0.22f) else wp.card)
+                        .border(1.dp, if (showAutoDjPanel) accent else wp.line, CircleShape)
+                        .clickable { showAutoDjPanel = !showAutoDjPanel }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Auto-DJ",
+                        color = if (showAutoDjPanel) accent else wp.ink,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
                         .background(accent)
                         .clickable { dismissAnd(onOpenAddSong) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -2602,6 +2625,113 @@ internal fun QueueBottomSheet(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showAutoDjPanel,
+                enter = expandVertically(tween(180)) + fadeIn(tween(160)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .iosGlassSurface(
+                            shape = RoundedCornerShape(18.dp),
+                            dark = dark,
+                            accentBorder = accent.copy(alpha = 0.42f),
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "YouTube Playlist Auto-DJ",
+                        color = wp.ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Paste a YouTube playlist link or ID — orders songs by matching artist, mood (Party/Sad/Romantic/Lo-Fi/Desi) & live BPM.",
+                        color = wp.muted,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        WaTextField(
+                            value = autoDjInput,
+                            onValueChange = {
+                                autoDjInput = it
+                                if (autoDjStatus.isNotEmpty()) autoDjStatus = ""
+                            },
+                            placeholder = "youtube.com/playlist?list=PL…",
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (autoDjBusy || autoDjInput.isBlank()) wp.field else accent)
+                                .clickable(enabled = !autoDjBusy && autoDjInput.isNotBlank()) {
+                                    autoDjBusy = true
+                                    autoDjError = false
+                                    autoDjStatus = "Matching playlist…"
+                                    onAutoDjPlaylist(autoDjInput.trim()) { res ->
+                                        autoDjBusy = false
+                                        res.onSuccess { msg ->
+                                            autoDjError = false
+                                            autoDjStatus = msg
+                                            autoDjInput = ""
+                                        }.onFailure { err ->
+                                            autoDjError = true
+                                            autoDjStatus = err.message ?: "Could not load playlist"
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (autoDjBusy) "…" else "Match",
+                                color = if (autoDjBusy || autoDjInput.isBlank()) wp.muted else accent.onAccentInk(),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (videoQueue.size >= 2) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(accent.copy(alpha = 0.16f))
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onSmartSortQueue()
+                                    autoDjError = false
+                                    autoDjStatus = "Queue sorted by vibe & BPM flow!"
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "Smart-Sort Current Queue (${videoQueue.size})",
+                                color = accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (autoDjStatus.isNotEmpty()) {
+                        Text(
+                            text = autoDjStatus,
+                            color = if (autoDjError) wp.danger else accent,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
 

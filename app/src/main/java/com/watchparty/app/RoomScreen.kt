@@ -1305,6 +1305,22 @@ fun RoomScreen(
             onPlayRecommended = { rec -> playRecommendedVideo(rec, false) },
             onQueueRecommended = { rec -> queueRecommendedVideo(rec) },
             onOpenAddSong = { showAddSongSheet = true },
+            onSmartSortQueue = {
+                vm.smartSortQueueByVibe(
+                    anchorVideoId = currentVideoId,
+                    anchorTitle = currentSongTitle,
+                    anchorBpm = controller.readDeckBpms().first,
+                )
+            },
+            onAutoDjPlaylist = { rawInput, cb ->
+                vm.loadAndAutoDjPlaylist(
+                    rawUrlOrId = rawInput,
+                    anchorTitle = currentSongTitle,
+                    anchorBpm = controller.readDeckBpms().first,
+                    onPlayVideo = { vid -> controller.startLocalPlayback(vid) },
+                    onDone = cb,
+                )
+            },
             onDismiss = { showQueueSheet = false },
         )
     }

@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -45,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +63,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -140,6 +143,13 @@ fun DjConsoleOverlay(
     var deckBCues by remember(nextVideoId) { mutableStateOf<List<DjSubtitleCue>>(emptyList()) }
     var deckALoadingCues by remember(currentTitle) { mutableStateOf(false) }
     var deckBLoadingCues by remember(nextVideoId) { mutableStateOf(false) }
+    var showAutoDjDrawer by remember { mutableStateOf(false) }
+    var autoDjInput by remember { mutableStateOf("") }
+    var autoDjBusy by remember { mutableStateOf(false) }
+    var autoDjStatus by remember { mutableStateOf("") }
+    var autoDjError by remember { mutableStateOf(false) }
+    val videoQueue by controller.vm.videoQueue.collectAsState()
+    val videoTitles by controller.vm.videoTitles.collectAsState()
 
     // Pre-buffer Deck B immediately if available when Console opens
     LaunchedEffect(nextVideoId) {
@@ -196,7 +206,10 @@ fun DjConsoleOverlay(
             }
 
             if (tick % 6 == 0) {
-                deckBpms = controller.readDeckBpms()
+                val bpms = controller.readDeckBpms()
+                deckBpms = bpms
+                if (bpms.first > 0) controller.vm.recordDetectedBpm(currentVideoId, bpms.first)
+                if (bpms.second > 0 && hasDeckB) controller.vm.recordDetectedBpm(nextVideoId, bpms.second)
                 deckACaptionUrl = controller.readDeckACaptionUrl()
                 deckBCaptionUrl = if (hasDeckB) controller.readDeckBCaptionUrl() else null
             }
@@ -319,6 +332,14 @@ fun DjConsoleOverlay(
                         deckBCtrl = controller.getDjDeckControls(1)
                     }
                 }
+                CompactConsolePill(
+                    label = "AUTO-DJ",
+                    tint = DeckAColor,
+                    filled = showAutoDjDrawer,
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showAutoDjDrawer = !showAutoDjDrawer
+                }
                 CompactConsolePill(label = "RESET", tint = WarnAmber, filled = false) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     controller.resetDjDeckControls(-1)
@@ -355,6 +376,203 @@ fun DjConsoleOverlay(
                     .padding(horizontal = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                AnimatedVisibility(
+                    visible = showAutoDjDrawer,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    val rankedQueue = remember(
+                        videoQueue,
+                        videoTitles,
+                        currentVideoId,
+                        currentTitle,
+                        deckBpms.first,
+                        showAutoDjDrawer,
+                    ) {
+                        if (showAutoDjDrawer) {
+                            controller.vm.rankQueueByVibe(
+                                anchorVideoId = currentVideoId,
+                                anchorTitle = currentTitle,
+                                anchorBpm = deckBpms.first,
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(ConsoleCard)
+                            .border(1.dp, DeckAColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "YOUTUBE PLAYLIST AUTO-DJ",
+                                color = DeckAColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.8.sp,
+                            )
+                            if (videoQueue.size >= 2) {
+                                CompactConsolePill(label = "SMART SORT", tint = DeckBColor, filled = false) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val count = controller.vm.smartSortQueueByVibe(
+                                        anchorVideoId = currentVideoId,
+                                        anchorTitle = currentTitle,
+                                        anchorBpm = deckBpms.first,
+                                    )
+                                    autoDjError = false
+                                    autoDjStatus = "Sorted $count songs by vibe & BPM flow"
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(ConsoleCardInner)
+                                    .border(1.dp, ConsoleBorder, RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                if (autoDjInput.isEmpty()) {
+                                    Text(
+                                        text = "Paste YouTube playlist link or ID…",
+                                        color = InkMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = autoDjInput,
+                                    onValueChange = {
+                                        autoDjInput = it
+                                        if (autoDjStatus.isNotEmpty()) autoDjStatus = ""
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = InkPrimary, fontSize = 11.sp),
+                                    cursorBrush = SolidColor(DeckAColor),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            CompactConsolePill(
+                                label = if (autoDjBusy) "…" else "MATCH",
+                                tint = if (autoDjBusy || autoDjInput.isBlank()) InkMuted else DeckAColor,
+                                filled = !autoDjBusy && autoDjInput.isNotBlank(),
+                            ) {
+                                if (autoDjBusy || autoDjInput.isBlank()) return@CompactConsolePill
+                                autoDjBusy = true
+                                autoDjError = false
+                                autoDjStatus = "Loading & ranking playlist…"
+                                controller.vm.loadAndAutoDjPlaylist(
+                                    rawUrlOrId = autoDjInput.trim(),
+                                    anchorTitle = currentTitle,
+                                    anchorBpm = deckBpms.first,
+                                    onPlayVideo = { vid -> controller.startLocalPlayback(vid) },
+                                ) { res ->
+                                    autoDjBusy = false
+                                    res.onSuccess { msg ->
+                                        autoDjError = false
+                                        autoDjStatus = msg
+                                        autoDjInput = ""
+                                    }.onFailure { err ->
+                                        autoDjError = true
+                                        autoDjStatus = err.message ?: "Failed to load playlist"
+                                    }
+                                }
+                            }
+                        }
+                        if (autoDjStatus.isNotEmpty()) {
+                            Text(
+                                text = autoDjStatus,
+                                color = if (autoDjError) AlertRose else DeckAColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        if (rankedQueue.isNotEmpty()) {
+                            Text(
+                                text = "BEST MATCHES FOR DECK A (Tap #1 to load onto Deck B)",
+                                color = InkMuted,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp,
+                            )
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 148.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                itemsIndexed(rankedQueue.take(15), key = { i, t -> "${t.videoId}_$i" }) { _, track ->
+                                    val isTop = videoQueue.firstOrNull() == track.videoId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isTop) DeckBColor.copy(alpha = 0.16f) else ConsoleCardInner)
+                                            .border(
+                                                1.dp,
+                                                if (isTop) DeckBColor.copy(alpha = 0.7f) else ConsoleBorder,
+                                                RoundedCornerShape(8.dp),
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title,
+                                                color = InkPrimary,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${track.reason} · ${track.scorePct}% match",
+                                                color = if (track.scorePct >= 75) DeckAColor else InkMuted,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isTop) DeckBColor else DeckAColor.copy(alpha = 0.18f))
+                                                .border(1.dp, if (isTop) DeckBColor else DeckAColor, RoundedCornerShape(6.dp))
+                                                .clickable(enabled = !isTop) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    controller.vm.addToQueue(track.videoId)
+                                                    controller.prepareManualDeckB(track.videoId)
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isTop) "NEXT" else "#1",
+                                                color = if (isTop) ConsoleBg else DeckAColor,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // Stacked Deck A & Deck B Real-Peak Scrolling Waveforms
                 Column(
                     modifier = Modifier
