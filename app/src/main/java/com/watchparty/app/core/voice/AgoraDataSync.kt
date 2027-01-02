@@ -74,6 +74,8 @@ sealed interface AgoraDataPacket {
         val gliding: Boolean = false,
         val seq: Long,
         val by: String,
+        val anchorVideoId: String = "",
+        val queueCueMs: Long? = null,
     ) : AgoraDataPacket
 
     data class VoiceQuality(
@@ -213,16 +215,22 @@ object AgoraDataSyncCodec {
         gliding: Boolean = false,
         seq: Long,
         by: String,
+        anchorVideoId: String = "",
+        queueCueMs: Long? = null,
     ): String {
         val posPct = (pos.coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100)
         return JSONObject().apply {
             put("t", "dj")
             put("op", op.take(12))
-            if (videoId.isNotBlank()) put("vid", videoId.take(32))
+            if (videoId.isNotBlank()) put("vid", videoId.take(if (op == "queuecue") 160 else 32))
             if (isSpotify) put("sp", 1)
+            if (op == "queuecue" || op == "highlight") {
+                put("a", anchorVideoId.take(160))
+                if (op == "queuecue" && queueCueMs != null) put("at", queueCueMs)
+            }
             put("st", DjMixStyle.coerce(style))
             if (op == "pos") put("p", posPct)
-            if (op == "cue") put("on", if (cueOn) 1 else 0)
+            if (op == "cue" || op == "highlight") put("on", if (cueOn) 1 else 0)
             if (gliding) put("g", 1)
             put("seq", seq)
             put("by", by)
@@ -355,7 +363,7 @@ object AgoraDataSyncCodec {
                     val op = obj.optString("op", "").trim()
                     val seq = obj.optLong("seq", 0L)
                     if (op.isBlank() || seq <= 0L) return null
-                    val vid = obj.optString("vid", "").trim().take(32)
+                    val vid = obj.optString("vid", "").trim().take(if (op == "queuecue") 160 else 32)
                     val sp = obj.optInt("sp", 0) == 1
                     val style = DjMixStyle.coerce(obj.optInt("st", DjMixStyle.BASS_SWAP))
                     val pos = (obj.optInt("p", 0).coerceIn(0, 100) / 100f)
@@ -371,6 +379,8 @@ object AgoraDataSyncCodec {
                         gliding = gliding,
                         seq = seq,
                         by = by,
+                        anchorVideoId = obj.optString("a", "").trim().take(160),
+                        queueCueMs = obj.optLong("at", -1L).takeIf { it in 0L..90_000L },
                     )
                 }
 

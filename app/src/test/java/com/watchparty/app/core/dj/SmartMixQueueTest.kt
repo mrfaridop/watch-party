@@ -71,6 +71,14 @@ class SmartMixQueueTest {
         assertNull(QueueAdvance.select(emptyList(), "a") { error("Queue empty") })
     }
 
+    @Test fun groupCueMustMatchCurrentSongAndNextQueueItem() {
+        assertEquals(true, SmartMixPlanner.matchesSharedCue("a", "b", "a", "b", 60_000L))
+        assertEquals(false, SmartMixPlanner.matchesSharedCue("c", "b", "a", "b", 60_000L))
+        assertEquals(false, SmartMixPlanner.matchesSharedCue("a", "c", "a", "b", 60_000L))
+        assertEquals(false, SmartMixPlanner.matchesSharedCue("a", "b", "a", "b", -1L))
+        assertEquals(false, SmartMixPlanner.matchesSharedCue("a", "b", "a", "b", 90_001L))
+    }
+
     @Test fun preparedCueRequiresBufferFromItsOwnPosition() {
         assertEquals(false, SmartMixPlanner.bufferedAtCue(60_000L, 0L, 45_000L, 240_000L))
         assertEquals(false, SmartMixPlanner.bufferedAtCue(60_000L, 60_000L, 79_999L, 240_000L))

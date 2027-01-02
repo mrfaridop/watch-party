@@ -1475,6 +1475,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pos: Float = 0f,
         cueOn: Boolean = false,
         gliding: Boolean = false,
+        anchorVideoId: String = "",
+        queueCueMs: Long? = null,
     ): Boolean = sendFastPacket(
         AgoraDataSyncCodec.encodeDj(
             op = op,
@@ -1486,6 +1488,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             gliding = gliding,
             seq = nextFastSeq(),
             by = clientId,
+            anchorVideoId = anchorVideoId,
+            queueCueMs = queueCueMs,
         ),
     )
 

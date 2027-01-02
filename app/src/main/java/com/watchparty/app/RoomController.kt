@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.watchparty.app.core.dj.QueueAdvance
+import com.watchparty.app.core.dj.SmartMixPlanner
 import com.watchparty.app.core.voice.AgoraDataPacket
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -48,6 +49,16 @@ class RoomPlaybackController(
     private var lastDjPosSentPct = -1
     private var lastDjStyleSent = -1
     private val lastRemoteDjSeqByPeer = HashMap<String, Long>()
+    private var remoteHighlightAnchor = ""
+    private var remoteHighlightBy = ""
+    private var remoteHighlightMode = false
+    private var remoteHighlightNext = ""
+    private var remoteHighlightCueMs: Long? = null
+    private var lastHighlightModeKey = ""
+    private var lastHighlightModeSentAtMs = 0L
+    private var lastHighlightModeRepeats = 0
+    private var lastHighlightCueKey = ""
+    private var lastHighlightCueSentAtMs = 0L
     private val hotCuesByVideoId = HashMap<String, LongArray>()
     private val fastDataSender: (String) -> Boolean = { json -> voiceManager.sendDataStreamMessage(json) }
 
@@ -409,6 +420,41 @@ class RoomPlaybackController(
         vm.sendDjPacketFast("reset", targetVid, djMixStyle)
     }
 
+    internal fun hasRemoteHighlightMode(anchorId: String): Boolean =
+        remoteHighlightMode && anchorId.isNotBlank() && remoteHighlightAnchor == anchorId &&
+            (leaderId.isBlank() || leaderId == remoteHighlightBy)
+
+    internal fun remoteHighlightCue(anchorId: String, nextId: String?): Long? =
+        remoteHighlightCueMs?.takeIf { hasRemoteHighlightMode(anchorId) && remoteHighlightNext == nextId }
+
+    /** Leader repeats small cue packets for late joins or a missed DataStream message. */
+    internal fun announceHighlightMode(anchorId: String) {
+        if (anchorId.isBlank() || !voiceManager.canSendDataStream()) return
+        val enabled = highlightMixEnabled
+        if (!enabled && lastHighlightModeKey.isBlank()) return
+        val key = "$anchorId:$enabled"
+        val now = nowMs()
+        if (key != lastHighlightModeKey) {
+            lastHighlightModeKey = key
+            lastHighlightModeRepeats = 0
+        } else if ((!enabled && lastHighlightModeRepeats >= 3) || now - lastHighlightModeSentAtMs < 5_000L) return
+        lastHighlightModeSentAtMs = now
+        if (vm.sendDjPacketFast("highlight", "", djMixStyle, cueOn = enabled, anchorVideoId = anchorId)) {
+            lastHighlightModeRepeats++
+        }
+    }
+
+    internal fun announceHighlightCue(anchorId: String, nextId: String) {
+        if (!highlightMixEnabled || !voiceManager.canSendDataStream()) return
+        val cue = player.preparedHighlightQueueCue(nextId) ?: return
+        val key = "$anchorId:$nextId:$cue"
+        val now = nowMs()
+        if (key == lastHighlightCueKey && now - lastHighlightCueSentAtMs < 2_500L) return
+        lastHighlightCueKey = key
+        lastHighlightCueSentAtMs = now
+        vm.sendDjPacketFast("queuecue", nextId, djMixStyle, anchorVideoId = anchorId, queueCueMs = cue)
+    }
+
     fun handleRemoteDjPacket(pkt: AgoraDataPacket.Dj) {
         if (pkt.by == vm.clientId) return
         val prevSeq = lastRemoteDjSeqByPeer[pkt.by] ?: 0L
@@ -417,6 +463,34 @@ class RoomPlaybackController(
         val vid = pkt.videoId.ifBlank { vm.videoQueue.value.firstOrNull().orEmpty() }
         val isSpotify = pkt.isSpotify || (vid.isNotBlank() && vid in vm.spotifyVideoIds.value)
         when (pkt.op) {
+            "highlight", "queuecue" -> {
+                val anchor = vm.currentVideoId.value
+                if (pkt.anchorVideoId != anchor || anchor.isBlank() ||
+                    (leaderId.isNotBlank() && leaderId != pkt.by)
+                ) return
+                if (pkt.op == "highlight") {
+                    if (remoteHighlightAnchor != anchor || remoteHighlightBy != pkt.by || !pkt.cueOn) {
+                        remoteHighlightCueMs = null
+                        remoteHighlightNext = ""
+                    }
+                    remoteHighlightAnchor = anchor
+                    remoteHighlightBy = pkt.by
+                    remoteHighlightMode = pkt.cueOn
+                    return
+                }
+                val expectedNext = vm.videoQueue.value.firstOrNull { it.isNotBlank() && it != anchor }
+                val cue = pkt.queueCueMs ?: return
+                if (!SmartMixPlanner.matchesSharedCue(anchor, expectedNext, pkt.anchorVideoId, pkt.videoId, cue)) return
+                remoteHighlightAnchor = anchor
+                remoteHighlightBy = pkt.by
+                remoteHighlightMode = true
+                remoteHighlightNext = vid
+                remoteHighlightCueMs = cue
+                if (!manualMixActive && !manualGliding && !manualDeckBPlaying && !manualCuePending) {
+                    player.prebufferNext(vid, isSpotify, highlightPreload = true)
+                    player.prepareHighlightQueueCue(vid, sharedCueMs = cue)
+                }
+            }
             "prep" -> if (vid.isNotBlank()) player.applyRemoteManualPrep(vid, isSpotify, pkt.style, pkt.gliding)
             "retry" -> if (vid.isNotBlank()) player.retryManualDeckB(vid, isSpotifyTrack = isSpotify)
             "cue" -> if (vid.isNotBlank()) player.applyRemoteManualCue(vid, isSpotify, pkt.cueOn, pkt.style)
@@ -1184,7 +1258,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
             }
             delay(1_500L)
             // Highlight Mix buffers actual media near the transition (metadata may warm early).
-            if (!controller.highlightMixEnabled && (!controller.paused || controller.intendedPlaying) && nextId != currentVideoId) {
+            if (!controller.highlightMixEnabled && !controller.hasRemoteHighlightMode(currentVideoId) &&
+                (!controller.paused || controller.intendedPlaying) && nextId != currentVideoId
+            ) {
                 player.prebufferNext(
                     videoId = nextId,
                     isSpotifyTrack = nextId in vm.spotifyVideoIds.value,
@@ -1368,10 +1444,17 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 }
                 // Pre-download & buffer the next queued song on a silent standby deck ~20s before
                 // it starts playing (crossfade lead-in + 20s), on BOTH host and friend devices!
-                val nextQueuedId = if (controller.highlightMixEnabled) {
+                val friendOnlinePre = vm.peers.value.any { it.id != vm.clientId }
+                val leaderForCue = !friendOnlinePre || controller.leaderId == vm.clientId ||
+                    (controller.leaderId.isBlank() && !controller.hasRemoteHighlightMode(currentVideoId))
+                val localHighlight = controller.highlightMixEnabled && leaderForCue
+                val remoteHighlight = !leaderForCue && controller.hasRemoteHighlightMode(currentVideoId)
+                val highlightPreload = localHighlight || remoteHighlight
+                if (leaderForCue && friendOnlinePre) controller.announceHighlightMode(currentVideoId)
+                val nextQueuedId = if (highlightPreload) {
                     vm.videoQueue.value.firstOrNull { it.isNotBlank() && it != currentVideoId }
                 } else vm.videoQueue.value.firstOrNull()
-                if (!controller.highlightMixEnabled) player.clearHighlightQueueCue()
+                if (!highlightPreload) player.clearHighlightQueueCue()
                 if (
                     !p &&
                     !controller.showReplay &&
@@ -1383,18 +1466,25 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     val trackIsSpotifyPre = currentVideoId in vm.spotifyVideoIds.value
                     val cfSecPre = controller.computeCrossfadeSeconds(trackIsSpotifyPre, isManualSkip = false)
                     val remainingSecPre = dur - t
-                    val prebufferLeadSec = cfSecPre + if (controller.highlightMixEnabled) 30.0 else 20.0
+                    val prebufferLeadSec = cfSecPre + if (highlightPreload) 30.0 else 20.0
                     val manualBusy = controller.manualMixActive || controller.manualGliding ||
                         controller.manualDeckBPlaying || controller.manualCuePending
                     if (remainingSecPre <= prebufferLeadSec && remainingSecPre > 0.5 &&
-                        (!controller.highlightMixEnabled || !manualBusy)
+                        (!highlightPreload || !manualBusy)
                     ) {
                         player.prebufferNext(
                             videoId = nextQueuedId,
                             isSpotifyTrack = nextQueuedId in vm.spotifyVideoIds.value,
-                            highlightPreload = controller.highlightMixEnabled,
+                            highlightPreload = highlightPreload,
                         )
-                        if (controller.highlightMixEnabled) player.prepareHighlightQueueCue(nextQueuedId)
+                        if (localHighlight) {
+                            player.prepareHighlightQueueCue(nextQueuedId)
+                            if (friendOnlinePre) controller.announceHighlightCue(currentVideoId, nextQueuedId)
+                        } else if (remoteHighlight) {
+                            controller.remoteHighlightCue(currentVideoId, nextQueuedId)?.let { cue ->
+                                player.prepareHighlightQueueCue(nextQueuedId, sharedCueMs = cue)
+                            }
+                        }
                     }
                 }
                 // Automatic Apple Music-style crossfade lead-in trigger when a queued track is up next
@@ -1408,6 +1498,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.manualCuePending
                 if (
                     isLeaderOrSoloNow &&
+                    !remoteHighlight &&
                     !manualDjBusy &&
                     !p &&
                     !controller.showReplay &&

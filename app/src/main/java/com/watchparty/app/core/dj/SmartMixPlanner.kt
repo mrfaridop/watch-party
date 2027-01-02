@@ -69,6 +69,11 @@ object SmartMixPlanner {
         return Plan(cue, if (match) ratio else 1.0, overlap, match && highlight && cue in next.beatsMs)
     }
 
+    /** Ignore stale/invalid room cues and never cue a different local queue head. */
+    internal fun matchesSharedCue(anchor: String, next: String?, sentAnchor: String, sentNext: String, cueMs: Long): Boolean =
+        anchor.isNotBlank() && anchor == sentAnchor && !next.isNullOrBlank() &&
+            next != anchor && next == sentNext && cueMs in 0L..MAX_CUE_MS
+
     /** A ready player alone is not sufficient: count buffer from the actual cue, not time zero. */
     internal fun bufferedAtCue(cueMs: Long, positionMs: Long, bufferedMs: Long, durationMs: Long): Boolean {
         if (cueMs < 0L || durationMs <= cueMs || kotlin.math.abs(positionMs - cueMs) > 50L) return false

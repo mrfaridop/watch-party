@@ -929,12 +929,15 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     /** Pick a cue once after standby duration is known, seek silently, and buffer there. */
-    internal fun prepareHighlightQueueCue(videoId: String) {
+    internal fun prepareHighlightQueueCue(videoId: String, sharedCueMs: Long? = null) {
         val deck = standbyPlayer?.takeIf { standbyVideoId == videoId } ?: return
         if (manualMixActive || manualGliding || manualDeckBPlaying || manualCuePending || deck.playWhenReady) return
         if (deck.currentTimeline.isEmpty || deck.duration <= 0L) return
-        val cue = preparedHighlightCueMs ?: queueStartMs(videoId, highlight = true, skipVerifiedIntro = true)
-        if (preparedHighlightCueMs == null || (deck.playbackState == Player.STATE_READY && kotlin.math.abs(deck.currentPosition - cue) > 50L)) {
+        val cue = if (sharedCueMs != null) {
+            if (deck.isCurrentMediaItemLive || !deck.isCurrentMediaItemSeekable || sharedCueMs >= deck.duration) 0L
+            else sharedCueMs.coerceIn(0L, SmartMixPlanner.MAX_CUE_MS)
+        } else preparedHighlightCueMs ?: queueStartMs(videoId, highlight = true, skipVerifiedIntro = true)
+        if (preparedHighlightCueMs != cue || (deck.playbackState == Player.STATE_READY && kotlin.math.abs(deck.currentPosition - cue) > 50L)) {
             try {
                 if (kotlin.math.abs(deck.currentPosition - cue) > 5L) {
                     standbyReady = false
@@ -958,6 +961,9 @@ class ExoYoutubePlayer(context: Context) {
             try { standbyReady = false; deck.seekTo(0L) } catch (_: Throwable) {}
         }
     }
+
+    internal fun preparedHighlightQueueCue(videoId: String): Long? =
+        preparedHighlightCueMs.takeIf { standbyVideoId == videoId }
 
     internal fun isHighlightQueueCueBuffered(videoId: String?): Boolean {
         val deck = standbyPlayer?.takeIf { standbyVideoId == videoId } ?: return false
