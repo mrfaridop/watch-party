@@ -88,6 +88,56 @@ class SmartMixQueueTest {
         assertEquals(false, SmartMixPlanner.bufferedAtCue(0L, 0L, 30_000L, 0L))
     }
 
+    @Test fun adaptiveMixUsesMeasuredGridsAndKeepsRequestedDuration() {
+        val a = BeatGrid(120.0, 40.0, 0.9, 0.65)
+        val b = BeatGrid(124.0, 80.0, 0.9, 0.55)
+        val cue = AdaptiveMixPlanner.cue(30_000L, 240_000L, a, b)
+        assertEquals(true, cue in 30_000L..30_900L)
+        for (ms in listOf(4_000L, 6_000L, 15_000L)) {
+            val plan = AdaptiveMixPlanner.plan(a, b, cue, 240_000L, ms, 1)
+            assertEquals(ms, plan.durationMs)
+            assertEquals(true, plan.aligned)
+            assertEquals((120.0/124.0).toFloat(), plan.speed, 0.001f)
+            assertEquals(true, plan.outgoingStartMs <= 240_000L - ms)
+            assertEquals(true, 240_000L - ms - plan.outgoingStartMs <= 500L)
+        }
+    }
+
+    @Test fun adaptiveMixFallsBackWhenTempoOrBeatDataIsUnsafe() {
+        val a = BeatGrid(120.0, 0.0, 0.9, 0.5)
+        val weak = BeatGrid(124.0, 0.0, 0.2, 0.5)
+        val fast = BeatGrid(165.0, 0.0, 0.9, 0.7)
+        for (b in listOf(null, weak, fast)) {
+            assertEquals(30_000L, AdaptiveMixPlanner.cue(30_000L, 240_000L, a, b))
+            val plan = AdaptiveMixPlanner.plan(a, b, 30_000L, 240_000L, 6_000L, 1)
+            assertEquals(false, plan.aligned)
+            assertEquals(1f, plan.speed, 0f)
+            assertEquals(234_000L, plan.outgoingStartMs)
+            assertEquals(1, plan.style)
+            assertEquals(true, plan.valid())
+        }
+        val gentle = AdaptiveMixPlanner.plan(a.copy(bassShare = 0.1), a.copy(bassShare = 0.1), 30_000L, 240_000L, 6_000L, 1)
+        assertEquals(0, gentle.style)
+        val (left, right) = AdaptiveMixPlanner.headroom(0.8f, 0.8f)
+        assertEquals(1f, left + right, 0.0001f)
+    }
+
+    @Test fun beatEnvelopeFindsRegularPulsesAndRejectsSilence() {
+        val envelope = BeatEnvelope()
+        val rate = 8000
+        repeat(rate * 12) { i ->
+            val x = if ((i / 160) % 25 == 0) 0.6f else 0.02f
+            envelope.feed(x, rate, 30_000L)
+        }
+        val grid = envelope.grid!!
+        assertEquals(120.0, grid.bpm, 1.0)
+        assertEquals(true, grid.usable())
+        assertEquals(true, grid.phaseMs >= 30_000.0)
+        envelope.reset()
+        repeat(rate * 12) { envelope.feed(0f, rate, 0L) }
+        assertNull(envelope.grid)
+    }
+
     @Test fun fifteenSongQueueCarriesOneStartPositionPerTransition() {
         val ids = (1..15).map { "track-$it" }
         val durations = ids.mapIndexed { i, id -> id to (180_000L + i * 4000) }.toMap()

@@ -3,6 +3,7 @@ package com.watchparty.app.core.dj
 /** Room-local measurements, sampled on the player thread. Stores levels only, indexed by media time. */
 internal class SmartMixHistory {
     private class MeasuredTrack(val durationMs: Long) {
+        var beatGrid: BeatGrid? = null
         val energy = DoubleArray(((SmartMixPlanner.MAX_CUE_MS + SmartMixPlanner.WINDOW_MS) / 1000).toInt()) { Double.NaN }
     }
 
@@ -22,6 +23,16 @@ internal class SmartMixHistory {
         val previous = entry.energy[i]
         if (previous.isNaN() || rms > previous) entry.energy[i] = rms.toDouble()
     }
+
+    fun recordGrid(id: String, durationMs: Long, grid: BeatGrid?) {
+        if (grid?.usable() != true || durationMs !in 90_001L..720_000L) return
+        val entry = tracks[id]?.takeIf { it.durationMs == durationMs }
+            ?: MeasuredTrack(durationMs).also { tracks[id] = it }
+        entry.beatGrid = grid
+    }
+
+    fun beatGrid(id: String, durationMs: Long): BeatGrid? =
+        tracks[id]?.takeIf { durationMs > 0L && it.durationMs == durationMs }?.beatGrid
 
     fun track(id: String, standbyDurationMs: Long): SmartMixPlanner.Track {
         val entry = tracks[id]

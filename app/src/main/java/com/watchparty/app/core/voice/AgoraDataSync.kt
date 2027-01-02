@@ -76,6 +76,10 @@ sealed interface AgoraDataPacket {
         val by: String,
         val anchorVideoId: String = "",
         val queueCueMs: Long? = null,
+        val mixDurationMs: Long? = null,
+        val mixSpeedBasis: Int? = null,
+        val mixStartMs: Long? = null,
+        val mixAligned: Boolean = false,
     ) : AgoraDataPacket
 
     data class VoiceQuality(
@@ -217,6 +221,10 @@ object AgoraDataSyncCodec {
         by: String,
         anchorVideoId: String = "",
         queueCueMs: Long? = null,
+        mixDurationMs: Long? = null,
+        mixSpeedBasis: Int? = null,
+        mixStartMs: Long? = null,
+        mixAligned: Boolean = false,
     ): String {
         val posPct = (pos.coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100)
         return JSONObject().apply {
@@ -226,7 +234,15 @@ object AgoraDataSyncCodec {
             if (isSpotify) put("sp", 1)
             if (op == "queuecue" || op == "highlight") {
                 put("a", anchorVideoId.take(160))
-                if (op == "queuecue" && queueCueMs != null) put("at", queueCueMs)
+                if (op == "queuecue" && queueCueMs != null) {
+                    put("at", queueCueMs)
+                    if (mixDurationMs != null && mixSpeedBasis != null && mixStartMs != null) {
+                        put("md", mixDurationMs)
+                        put("mr", mixSpeedBasis)
+                        put("ms", mixStartMs)
+                        if (mixAligned) put("ma", 1)
+                    }
+                }
             }
             put("st", DjMixStyle.coerce(style))
             if (op == "pos") put("p", posPct)
@@ -381,6 +397,10 @@ object AgoraDataSyncCodec {
                         by = by,
                         anchorVideoId = obj.optString("a", "").trim().take(160),
                         queueCueMs = obj.optLong("at", -1L).takeIf { it in 0L..90_000L },
+                        mixDurationMs = obj.optLong("md", -1L).takeIf { it in 1_000L..15_000L },
+                        mixSpeedBasis = obj.optInt("mr", -1).takeIf { it in 9300..10700 },
+                        mixStartMs = obj.optLong("ms", -1L).takeIf { it in 0L..7_200_000L },
+                        mixAligned = obj.optInt("ma", 0) == 1,
                     )
                 }
 

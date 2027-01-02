@@ -286,6 +286,7 @@ class ExoYoutubePlayer(context: Context) {
     @Volatile private var djBrakeEnabled = AppSettingsStore.getDjBrakeEnabled(appCtx)
     @Volatile private var djTempSpeedMultiplier = 1.0f
     @Volatile private var activeTransitionStyle = djMixStyle
+    private var activeAdaptivePlan: com.watchparty.app.core.dj.AdaptiveMixPlan? = null
     @Volatile private var beatmatchStartMultiplier = 1.0f
     private var crossfadeRampJob: kotlinx.coroutines.Job? = null
     private var crossfadeTimeoutJob: kotlinx.coroutines.Job? = null
@@ -909,6 +910,7 @@ class ExoYoutubePlayer(context: Context) {
         val dsp = mainDjProcessor ?: return
         if (deck.isPlaying && !deck.isCurrentMediaItemLive) {
             mixHistory.record(currentVideoId, deck.duration, deck.currentPosition, dsp.liveRms)
+            mixHistory.recordGrid(currentVideoId, deck.duration, dsp.measuredBeatGrid(deck.currentPosition))
         }
     }
 
@@ -936,7 +938,11 @@ class ExoYoutubePlayer(context: Context) {
         val cue = if (sharedCueMs != null) {
             if (deck.isCurrentMediaItemLive || !deck.isCurrentMediaItemSeekable || sharedCueMs >= deck.duration) 0L
             else sharedCueMs.coerceIn(0L, SmartMixPlanner.MAX_CUE_MS)
-        } else preparedHighlightCueMs ?: queueStartMs(videoId, highlight = true, skipVerifiedIntro = true)
+        } else preparedHighlightCueMs ?: queueStartMs(videoId, highlight = true, skipVerifiedIntro = true).let { base ->
+            if (!djBeatmatchEnabled) base else com.watchparty.app.core.dj.AdaptiveMixPlanner.cue(
+                base, deck.duration, currentMeasuredGrid(), incomingMeasuredGrid(videoId, deck.duration),
+            )
+        }
         if (preparedHighlightCueMs != cue || (deck.playbackState == Player.STATE_READY && kotlin.math.abs(deck.currentPosition - cue) > 50L)) {
             try {
                 if (kotlin.math.abs(deck.currentPosition - cue) > 5L) {
@@ -960,6 +966,26 @@ class ExoYoutubePlayer(context: Context) {
         ) {
             try { standbyReady = false; deck.seekTo(0L) } catch (_: Throwable) {}
         }
+    }
+
+    private fun currentMeasuredGrid(): com.watchparty.app.core.dj.BeatGrid? {
+        val p = player ?: return null
+        return mainDjProcessor?.measuredBeatGrid(p.currentPosition)
+    }
+
+    private fun incomingMeasuredGrid(videoId: String, durationMs: Long): com.watchparty.app.core.dj.BeatGrid? {
+        val deck = standbyPlayer?.takeIf { standbyVideoId == videoId }
+        return deck?.let { standbyDjProcessor?.measuredBeatGrid(it.currentPosition) }
+            ?: mixHistory.beatGrid(videoId, durationMs)
+    }
+
+    internal fun adaptiveQueuePlan(videoId: String, durationMs: Long, overlapMs: Long, style: Int): com.watchparty.app.core.dj.AdaptiveMixPlan? {
+        val cue = preparedHighlightQueueCue(videoId) ?: return null
+        val deck = standbyPlayer?.takeIf { standbyVideoId == videoId } ?: return null
+        if (overlapMs < 1000L || durationMs <= overlapMs) return null
+        val a = if (djBeatmatchEnabled) currentMeasuredGrid() else null
+        val b = if (djBeatmatchEnabled) incomingMeasuredGrid(videoId, deck.duration) else null
+        return com.watchparty.app.core.dj.AdaptiveMixPlanner.plan(a, b, cue, durationMs, overlapMs, style)
     }
 
     internal fun preparedHighlightQueueCue(videoId: String): Long? =
@@ -1177,6 +1203,10 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun attachMainPlayerListener(exo: ExoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (exo === player) mainDjProcessor?.setBeatOrigin(newPosition.positionMs)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (exo !== player) return
                 val vid = currentVideoId
@@ -1440,6 +1470,7 @@ class ExoYoutubePlayer(context: Context) {
         beatmatchGlideJob?.cancel()
         beatmatchGlideJob = null
         pendingCrossfadeSec = 0.0
+        activeAdaptivePlan = null
         val wasActive = outgoingPlayer != null || crossfadeInGain < 0.99f || crossfadeActiveNotified
         releaseOutgoingPlayer()
         mainDjProcessor?.resetFx()
@@ -2238,7 +2269,7 @@ class ExoYoutubePlayer(context: Context) {
             outRemainingMs.coerceAtLeast(1_000L),
         )
         // Compute optional rough BPM beatmatch multiplier once before ramping
-        val targetBeatRatio = computeBeatmatchMultiplier(
+        val targetBeatRatio = activeAdaptivePlan?.speed ?: computeBeatmatchMultiplier(
             outBpm = outDj?.estimatedBpm ?: 0f,
             inBpm = inDj?.estimatedBpm ?: 0f,
         )
@@ -2264,11 +2295,14 @@ class ExoYoutubePlayer(context: Context) {
                         outExo = out,
                         useBrake = useBrake,
                     )
-                    crossfadeOutGain = outGain
-                    crossfadeInGain = inGain
+                    val safeGains = if (activeAdaptivePlan != null)
+                        com.watchparty.app.core.dj.AdaptiveMixPlanner.headroom(outGain, inGain)
+                    else outGain to inGain
+                    crossfadeOutGain = safeGains.first
+                    crossfadeInGain = safeGains.second
 
                     // Gently relax BPM beatmatch multiplier in the second half so track returns seamlessly
-                    if (kotlin.math.abs(beatmatchStartMultiplier - 1.0f) >= 0.005f && pf > 0.5f) {
+                    if (activeAdaptivePlan?.aligned != true && kotlin.math.abs(beatmatchStartMultiplier - 1.0f) >= 0.005f && pf > 0.5f) {
                         val glide = ((pf - 0.5f) / 0.5f).coerceIn(0f, 1f)
                         djTempSpeedMultiplier = beatmatchStartMultiplier + (1.0f - beatmatchStartMultiplier) * glide * 0.65f
                         applyEffectivePlaybackSpeed()
@@ -2543,7 +2577,8 @@ class ExoYoutubePlayer(context: Context) {
      * seamlessly in an audio-only outgoing deck and blending them with an equal-power
      * cosine/sine crossfade over [crossfadeSec] seconds.
      */
-    fun loadWithCrossfade(videoId: String, crossfadeSec: Double, startAtMs: Long = 0L) {
+    internal fun loadWithCrossfade(videoId: String, crossfadeSec: Double, startAtMs: Long = 0L,
+        adaptivePlan: com.watchparty.app.core.dj.AdaptiveMixPlan? = null) {
         if (videoId.isBlank()) return
         if (videoId == currentVideoId && (mediaReady || resolving)) return
         val currentExo = player
@@ -2602,7 +2637,8 @@ class ExoYoutubePlayer(context: Context) {
 
         outgoingPlayer = currentExo
         outgoingDjProcessor = mainDjProcessor
-        activeTransitionStyle = djMixStyle
+        activeAdaptivePlan = adaptivePlan?.takeIf { it.valid() }
+        activeTransitionStyle = activeAdaptivePlan?.style ?: djMixStyle
         val finishEarlyOutgoing: () -> Unit = {
             crossfadeTimeoutJob?.cancel()
             crossfadeTimeoutJob = null
@@ -2734,6 +2770,10 @@ class ExoYoutubePlayer(context: Context) {
     ): Player.Listener = object : Player.Listener {
         private var appliedAdaptiveVideo = false
         private var appliedAdaptiveAudio = false
+
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (sExo === standbyPlayer && standbyGen == gen) standbyDjProcessor?.setBeatOrigin(newPosition.positionMs)
+        }
 
         override fun onPlaybackStateChanged(state: Int) {
             if (sExo !== standbyPlayer || standbyGen != gen) return

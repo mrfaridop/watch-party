@@ -145,6 +145,24 @@ class DjAudioProcessor : BaseAudioProcessor() {
         reverbMix = 0f
     }
 
+    private val adaptiveEnvelope = com.watchparty.app.core.dj.BeatEnvelope()
+    @Volatile private var beatOriginMs: Long = 0L
+    @Volatile private var beatOriginVersion: Long = 0L
+    @Volatile private var appliedBeatOriginVersion = -1L
+
+    /** Position discontinuities invalidate the old measured grid. */
+    internal fun setBeatOrigin(positionMs: Long) {
+        beatOriginMs = positionMs.coerceAtLeast(0L)
+        beatOriginVersion++
+    }
+
+    internal fun measuredBeatGrid(positionMs: Long): com.watchparty.app.core.dj.BeatGrid? {
+        if (appliedBeatOriginVersion != beatOriginVersion) return null
+        // PCM is decoded slightly ahead of the audible position; reject unknown discontinuities.
+        if (kotlin.math.abs(positionMs - (beatOriginMs + adaptiveEnvelope.elapsedMs)) > 750L) return null
+        return adaptiveEnvelope.grid
+    }
+
     /** Estimated beat phase relative to the start of the analyzed PCM segment. */
     @Volatile var estimatedBeatPhaseMs: Long = -1L
         private set
@@ -199,6 +217,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
+        adaptiveEnvelope.reset()
+        appliedBeatOriginVersion = beatOriginVersion
         lpZ1.fill(0.0); lpZ2.fill(0.0)
         hpZ1.fill(0.0); hpZ2.fill(0.0)
         lowZ1.fill(0.0); lowZ2.fill(0.0)
@@ -603,6 +623,14 @@ class DjAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun feedAnalysisSample(mono: Float, samplesPerHop: Int) {
+        if (bpmAnalysisEnabled) {
+            val version = beatOriginVersion
+            if (appliedBeatOriginVersion != version) {
+                adaptiveEnvelope.reset()
+                appliedBeatOriginVersion = version
+            }
+            adaptiveEnvelope.feed(mono, sampleRate, beatOriginMs)
+        }
         hopSumSq += (mono * mono).toDouble()
         val a = abs(mono)
         if (a > livePeak) livePeak = a.coerceIn(0f, 1f)

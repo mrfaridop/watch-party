@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.watchparty.app.core.dj.AdaptiveMixPlan
 import com.watchparty.app.core.dj.QueueAdvance
 import com.watchparty.app.core.dj.SmartMixPlanner
 import com.watchparty.app.core.voice.AgoraDataPacket
@@ -54,6 +55,33 @@ class RoomPlaybackController(
     private var remoteHighlightMode = false
     private var remoteHighlightNext = ""
     private var remoteHighlightCueMs: Long? = null
+    private var remoteAdaptivePlan: AdaptiveMixPlan? = null
+    private var localAdaptiveKey = ""
+    private var localAdaptivePlan: AdaptiveMixPlan? = null
+
+    internal fun plannedMix(anchor: String, next: String?, durationMs: Long, overlapMs: Long): AdaptiveMixPlan? {
+        if (!highlightMixEnabled || next.isNullOrBlank() || overlapMs < 1000L) return null
+        val cue = player.preparedHighlightQueueCue(next) ?: return null
+        val key = "$anchor:$next:$cue:$durationMs:$overlapMs:$djMixStyle:$djBeatmatchEnabled"
+        if (key != localAdaptiveKey) {
+            localAdaptiveKey = key
+            localAdaptivePlan = player.adaptiveQueuePlan(next, durationMs, overlapMs, djMixStyle)
+        }
+        return localAdaptivePlan
+    }
+
+    internal fun nearAlignedTransition(anchor: String): Boolean {
+        val plan = localAdaptivePlan ?: return false
+        return highlightMixEnabled && localAdaptiveKey.startsWith("$anchor:") && plan.aligned &&
+            (plan.outgoingStartMs / 1000.0 - progress.position) in -0.5..1.5
+    }
+
+    internal fun remoteMixFor(anchor: String, next: String, cueSeconds: Double, sender: String): AdaptiveMixPlan? =
+        remoteAdaptivePlan?.takeIf {
+            remoteHighlightMode && remoteHighlightAnchor == anchor && remoteHighlightBy == sender &&
+                remoteHighlightNext == next && kotlin.math.abs((remoteHighlightCueMs ?: -1L) - cueSeconds * 1000.0) <= 50.0
+        }
+
     private var lastHighlightModeKey = ""
     private var lastHighlightModeSentAtMs = 0L
     private var lastHighlightModeRepeats = 0
@@ -444,15 +472,17 @@ class RoomPlaybackController(
         }
     }
 
-    internal fun announceHighlightCue(anchorId: String, nextId: String) {
+    internal fun announceHighlightCue(anchorId: String, nextId: String, plan: AdaptiveMixPlan? = null) {
         if (!highlightMixEnabled || !voiceManager.canSendDataStream()) return
         val cue = player.preparedHighlightQueueCue(nextId) ?: return
-        val key = "$anchorId:$nextId:$cue"
+        val key = "$anchorId:$nextId:$cue:$plan"
         val now = nowMs()
         if (key == lastHighlightCueKey && now - lastHighlightCueSentAtMs < 2_500L) return
         lastHighlightCueKey = key
         lastHighlightCueSentAtMs = now
-        vm.sendDjPacketFast("queuecue", nextId, djMixStyle, anchorVideoId = anchorId, queueCueMs = cue)
+        vm.sendDjPacketFast("queuecue", nextId, plan?.style ?: djMixStyle, anchorVideoId = anchorId, queueCueMs = cue,
+            mixDurationMs = plan?.durationMs, mixSpeedBasis = plan?.let { (it.speed * 10_000).toInt() },
+            mixStartMs = plan?.outgoingStartMs, mixAligned = plan?.aligned ?: false)
     }
 
     fun handleRemoteDjPacket(pkt: AgoraDataPacket.Dj) {
@@ -471,6 +501,7 @@ class RoomPlaybackController(
                 if (pkt.op == "highlight") {
                     if (remoteHighlightAnchor != anchor || remoteHighlightBy != pkt.by || !pkt.cueOn) {
                         remoteHighlightCueMs = null
+                        remoteAdaptivePlan = null
                         remoteHighlightNext = ""
                     }
                     remoteHighlightAnchor = anchor
@@ -486,6 +517,9 @@ class RoomPlaybackController(
                 remoteHighlightMode = true
                 remoteHighlightNext = vid
                 remoteHighlightCueMs = cue
+                remoteAdaptivePlan = if (pkt.mixDurationMs != null && pkt.mixSpeedBasis != null && pkt.mixStartMs != null) {
+                    AdaptiveMixPlan(pkt.mixDurationMs, pkt.mixSpeedBasis / 10_000f, pkt.style, pkt.mixStartMs, pkt.mixAligned).takeIf { it.valid() }
+                } else null
                 if (!manualMixActive && !manualGliding && !manualDeckBPlaying && !manualCuePending) {
                     player.prebufferNext(vid, isSpotify, highlightPreload = true)
                     player.prepareHighlightQueueCue(vid, sharedCueMs = cue)
@@ -621,15 +655,15 @@ class RoomPlaybackController(
         player.pauseAtEnd()
     }
 
-    internal fun advanceQueue(crossfadeSec: Double, skipVerifiedIntro: Boolean = false): QueueAdvance? {
+    internal fun advanceQueue(crossfadeSec: Double, skipVerifiedIntro: Boolean = false, adaptivePlan: AdaptiveMixPlan? = null): QueueAdvance? {
         val next = vm.playNextFromQueue { id ->
             player.queueStartMs(id, highlightMixEnabled, skipVerifiedIntro)
         } ?: return null
-        startLocalPlayback(next.videoId, crossfadeSec, next.startSeconds)
+        startLocalPlayback(next.videoId, crossfadeSec, next.startSeconds, adaptivePlan)
         return next
     }
 
-    fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null, startPosSec: Double = 0.0) {
+    internal fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null, startPosSec: Double = 0.0, adaptivePlan: AdaptiveMixPlan? = null) {
         val safeStart = startPosSec.coerceAtLeast(0.0)
         val startAtMs = (safeStart * 1000.0).toLong().coerceAtLeast(0L)
         val prevVid = loadedVideoId
@@ -653,7 +687,7 @@ class RoomPlaybackController(
         if (safeStart >= 3.0) introSkipAppliedForVideoId = videoId
         resetForLoad()
         if (effectiveCf >= 0.8) {
-            player.loadWithCrossfade(videoId, effectiveCf, startAtMs = startAtMs)
+            player.loadWithCrossfade(videoId, effectiveCf, startAtMs = startAtMs, adaptivePlan = adaptivePlan)
         } else {
             player.load(videoId)
         }
@@ -1086,6 +1120,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     }
                 }
                 is PlayerCmd.Next -> {
+                    val sharedMix = controller.remoteMixFor(controller.loadedVideoId, cmd.videoId, cmd.t, cmd.by)
                     controller.leaderId = cmd.by
                     controller.lastLeaderSeenAt = controller.nowMs()
                     if (cmd.videoId != controller.loadedVideoId) {
@@ -1111,7 +1146,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
                         val startAtMs = (cmd.t * 1000.0).toLong().coerceAtLeast(0L)
-                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec, startAtMs = startAtMs) else player.load(cmd.videoId)
+                        val plannedCf = sharedMix?.durationMs?.div(1000.0) ?: cfSec
+                        if (wasPlaying && plannedCf >= 0.8) player.loadWithCrossfade(cmd.videoId, plannedCf, startAtMs = startAtMs, adaptivePlan = sharedMix)
+                        else player.load(cmd.videoId)
                         controller.doPlay(cmd.t)
                         vm.addVideoSystemMessage(cmd.videoId, "Next")
                     } else {
@@ -1377,7 +1414,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
     LaunchedEffect(player, currentVideoId) {
         var lastTickMs = controller.nowMs()
         while (true) {
-            delay(500)
+            delay(if (controller.nearAlignedTransition(currentVideoId)) 33L else 500L)
             if (currentVideoId.isBlank()) {
                 controller.buffering = false
                 lastTickMs = controller.nowMs()
@@ -1402,7 +1439,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     }
                     t
                 }
-                if (controller.highlightMixEnabled && !p && !isBuf) player.recordSmartMixLevel()
+                if ((controller.highlightMixEnabled || controller.hasRemoteHighlightMode(currentVideoId)) && !p && !isBuf) player.recordSmartMixLevel()
                 controller.progress.position = effectiveT
                 if (d.isFinite() && d > 0.0) controller.progress.duration = d
                 controller.progress.bufferedPosition = buf
@@ -1479,7 +1516,8 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         )
                         if (localHighlight) {
                             player.prepareHighlightQueueCue(nextQueuedId)
-                            if (friendOnlinePre) controller.announceHighlightCue(currentVideoId, nextQueuedId)
+                            val plan = controller.plannedMix(currentVideoId, nextQueuedId, (dur * 1000).toLong(), (cfSecPre * 1000).toLong())
+                            if (friendOnlinePre) controller.announceHighlightCue(currentVideoId, nextQueuedId, plan)
                         } else if (remoteHighlight) {
                             controller.remoteHighlightCue(currentVideoId, nextQueuedId)?.let { cue ->
                                 player.prepareHighlightQueueCue(nextQueuedId, sharedCueMs = cue)
@@ -1529,11 +1567,15 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         dur >= 60.0 &&
                         remainingSec in 0.4..(cfSec + 32.0) &&
                         player.isCurrentTrackTrailingLowEnergy()
-                    val triggerReady = cfSec >= 1.0 && (
+                    val adaptivePlan = controller.plannedMix(currentVideoId, nextQueuedId, (dur * 1000).toLong(), (cfSec * 1000).toLong())
+                    val aligned = adaptivePlan?.aligned == true
+                    // Wait for the measured outgoing beat, preserving the selected overlap length.
+                    // If buffering runs late retain natural-end fallback instead of blocking playback.
+                    val triggerReady = cfSec >= 1.0 && if (aligned && adaptivePlan != null) {
+                        t * 1000 >= adaptivePlan.outgoingStartMs - 20L
+                    } else (
                         remainingSec in 0.4..(cfSec + 0.35) ||
-                            sbOutroReady ||
-                            lyricTailReady ||
-                            lowEnergyOutroReady
+                            sbOutroReady || lyricTailReady || lowEnergyOutroReady
                         )
                     // Do not take an early Smart Skip transition until the pinned B cue has
                     // enough buffered audio. At the natural tail retain the original fallback.
@@ -1542,7 +1584,15 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         remainingSec <= cfSec + 0.35
                     if (triggerReady && cueReady) {
                         controller.crossfadeTriggeredForVideoId = currentVideoId
-                        val next = controller.advanceQueue(cfSec, skipVerifiedIntro = true)
+                        val actualPlan = adaptivePlan?.let { plan ->
+                            // An early smart skip or a late buffer must not pretend to be phase aligned.
+                            if (plan.aligned && kotlin.math.abs(t * 1000 - plan.outgoingStartMs) > 100.0)
+                                plan.copy(aligned = false, speed = 1f)
+                            else plan
+                        }
+                        if (actualPlan != null && !nextQueuedId.isNullOrBlank() && friendOnline)
+                            controller.announceHighlightCue(currentVideoId, nextQueuedId, actualPlan)
+                        val next = controller.advanceQueue(cfSec, skipVerifiedIntro = true, adaptivePlan = actualPlan)
                         if (next != null) {
                             val nextIntroSec = next.startSeconds
                             val mixNote = when {
