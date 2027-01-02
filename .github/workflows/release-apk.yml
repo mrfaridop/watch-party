@@ -90,7 +90,7 @@ jobs:
 
       - name: Test Smart Mix queue playback
         if: github.ref == 'refs/heads/experiment/smart-mix'
-        run: bash gradlew :app:testReleaseUnitTest --tests com.watchparty.app.core.dj.SmartMixQueueTest
+        run: bash gradlew :app:testDebugUnitTest --tests com.watchparty.app.core.dj.SmartMixQueueTest
 
       - name: Build release APK
         run: |
