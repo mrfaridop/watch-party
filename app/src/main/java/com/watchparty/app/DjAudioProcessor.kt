@@ -59,6 +59,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
         private set
     @Volatile var trailingSilence: Boolean = false
         private set
+    @Volatile var trailingLowEnergy: Boolean = false
+        private set
     @Volatile var liveRms: Float = 0f
         private set
     @Volatile var livePeak: Float = 0f
@@ -127,6 +129,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
     private var hopSumSq = 0.0
     private var hopSampleCount = 0
     private var silenceConsecutiveHops = 0
+    private var lowEnergyConsecutiveHops = 0
+    private var songBaselineRms = 0f
     private var sustainedSoundHops = 0
     private var bpmComputed = false
 
@@ -145,6 +149,7 @@ class DjAudioProcessor : BaseAudioProcessor() {
         detectedIntroCueMs = 0L
         estimatedBpm = 0f
         trailingSilence = false
+        trailingLowEnergy = false
         liveRms = 0f
         livePeak = 0f
         totalAnalyzedMs = 0.0
@@ -153,6 +158,8 @@ class DjAudioProcessor : BaseAudioProcessor() {
         hopSumSq = 0.0
         hopSampleCount = 0
         silenceConsecutiveHops = 0
+        lowEnergyConsecutiveHops = 0
+        songBaselineRms = 0f
         sustainedSoundHops = 0
         bpmComputed = false
     }
@@ -603,27 +610,46 @@ class DjAudioProcessor : BaseAudioProcessor() {
         hopSampleCount = 0
         totalAnalyzedMs += hopMs
 
-        // Smart Intro/Outro silence detection (-37 dBFS ≈ 0.014)
+        // Track running active song energy so soft fade-outs/quiet outro tails are caught reliably
+        if (totalAnalyzedMs >= 15_000.0 && rms > 0.04f) {
+            songBaselineRms = if (songBaselineRms <= 0f) rms else (songBaselineRms * 0.96f + rms * 0.04f)
+        }
+        val quietThreshold = max(0.015f, songBaselineRms * 0.24f)
+
+        // Smart Intro/Outro silence detection (-37 dBFS ≈ 0.014) + low-energy fade-out tail
         if (rms < 0.014f) {
             silenceConsecutiveHops++
+            lowEnergyConsecutiveHops++
             sustainedSoundHops = 0
             if (silenceConsecutiveHops >= 14) {
                 trailingSilence = true
             }
+            if (lowEnergyConsecutiveHops >= 22) {
+                trailingLowEnergy = true
+            }
         } else {
             silenceConsecutiveHops = 0
             trailingSilence = false
+            if (totalAnalyzedMs >= 20_000.0 && songBaselineRms > 0.04f && rms < quietThreshold) {
+                lowEnergyConsecutiveHops++
+                if (lowEnergyConsecutiveHops >= 22) {
+                    trailingLowEnergy = true
+                }
+            } else {
+                lowEnergyConsecutiveHops = 0
+                trailingLowEnergy = false
+            }
             sustainedSoundHops++
             if (!introLocked && sustainedSoundHops >= 2) {
                 val cueCandidate = (totalAnalyzedMs - (sustainedSoundHops * hopMs)).toLong()
-                    .coerceIn(0L, 12_000L)
+                    .coerceIn(0L, 28_000L)
                 if (cueCandidate >= 800L) {
                     detectedIntroCueMs = cueCandidate
                 }
                 introLocked = true
             }
         }
-        if (!introLocked && totalAnalyzedMs > 12_500.0) {
+        if (!introLocked && totalAnalyzedMs > 30_000.0) {
             introLocked = true
         }
 

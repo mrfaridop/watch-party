@@ -2365,7 +2365,7 @@ private fun CrossfadeSettingsPanel(
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = "Skips dead silence & starts on first energy hit",
+                        text = "Auto-skips non-music intros, loud trailers/credits (SponsorBlock + lyrics tail + fade detection) & blends seamlessly",
                         color = wp.muted,
                         fontSize = 11.5.sp,
                     )

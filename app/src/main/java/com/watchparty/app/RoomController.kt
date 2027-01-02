@@ -119,6 +119,10 @@ class RoomPlaybackController(
     var manualDeckBFailed by mutableStateOf(false)
     var manualMixPos by mutableFloatStateOf(0f)
     internal var crossfadeTriggeredForVideoId = ""
+    /** Cached last-vocal timestamp (ms) from synced lyrics for smart outro blending past trailers/credits. */
+    @Volatile var currentTrackLastLyricMs: Long = -1L
+    @Volatile var currentTrackLyricsForVideoId: String = ""
+    @Volatile var introSkipAppliedForVideoId: String = ""
     var autoVoiceAttempted = false
     var endedAtEndWaitingLeader = false
     var awaitingInitialBuffer = false
@@ -541,12 +545,14 @@ class RoomPlaybackController(
         player.pauseAtEnd()
     }
 
-    fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null) {
+    fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null, startPosSec: Double = 0.0) {
+        val safeStart = startPosSec.coerceAtLeast(0.0)
+        val startAtMs = (safeStart * 1000.0).toLong().coerceAtLeast(0L)
         val prevVid = loadedVideoId
         if (prevVid == videoId && player.isReady()) {
             leaderId = vm.clientId
             player.cancelCrossfade(snapToFull = true)
-            doPlay(0.0)
+            doPlay(safeStart)
             return
         }
         val wasPlayingDifferent = !paused && prevVid.isNotBlank() && prevVid != videoId
@@ -560,13 +566,14 @@ class RoomPlaybackController(
         }
         leaderId = vm.clientId
         loadedVideoId = videoId
+        if (safeStart >= 3.0) introSkipAppliedForVideoId = videoId
         resetForLoad()
         if (effectiveCf >= 0.8) {
-            player.loadWithCrossfade(videoId, effectiveCf)
+            player.loadWithCrossfade(videoId, effectiveCf, startAtMs = startAtMs)
         } else {
             player.load(videoId)
         }
-        doPlay(0.0)
+        doPlay(safeStart)
     }
 
     fun skipBy(delta: Double) {
@@ -1025,11 +1032,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         } else 0.0
                         controller.loadedVideoId = cmd.videoId
                         controller.resetForLoad()
-                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec) else player.load(cmd.videoId)
-                        controller.doPlay(0.0)
+                        val startAtMs = (cmd.t * 1000.0).toLong().coerceAtLeast(0L)
+                        if (cfSec >= 0.8) player.loadWithCrossfade(cmd.videoId, cfSec, startAtMs = startAtMs) else player.load(cmd.videoId)
+                        controller.doPlay(cmd.t)
                         vm.addVideoSystemMessage(cmd.videoId, "Next")
                     } else {
-                        controller.doPlay(0.0)
+                        controller.doPlay(cmd.t)
                     }
                 }
                 is PlayerCmd.Sync -> {
@@ -1084,6 +1092,47 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Prefetch SponsorBlock music_offtopic skip segments + last synced lyric end for smart intro/outro trimming
+    LaunchedEffect(currentVideoId, controller.djSmartSkipEnabled, videoTitles[currentVideoId]) {
+        controller.currentTrackLastLyricMs = -1L
+        controller.currentTrackLyricsForVideoId = currentVideoId
+        if (!controller.djSmartSkipEnabled || currentVideoId.isBlank()) return@LaunchedEffect
+        com.watchparty.app.core.dj.SmartSkipResolver.prefetch(currentVideoId)
+        // Only leader/solo auto-skips the fresh intro when a verified non-music intro segment exists
+        val isLeaderOrSolo = controller.leaderId.isBlank() ||
+            controller.leaderId == vm.clientId ||
+            vm.peers.value.none { it.id != vm.clientId }
+        val introSkipSec = com.watchparty.app.core.dj.SmartSkipResolver.safeIntroSkipSec(
+            currentVideoId,
+            controller.progress.duration,
+        )
+        if (
+            isLeaderOrSolo &&
+            introSkipSec >= 3.0 &&
+            controller.introSkipAppliedForVideoId != currentVideoId &&
+            controller.progress.position < (introSkipSec - 2.0) &&
+            controller.progress.position < 8.0 &&
+            !controller.paused &&
+            !controller.manualMixActive
+        ) {
+            controller.introSkipAppliedForVideoId = currentVideoId
+            controller.seekTo(introSkipSec)
+            vm.addSystemMessage("Auto-skipped ${introSkipSec.toInt()}s non-music intro")
+        }
+        val title = videoTitles[currentVideoId].orEmpty()
+        if (title.isNotBlank()) {
+            val durMs = (controller.progress.duration * 1000.0).toLong().coerceAtLeast(0L)
+            val cuesRes = com.watchparty.app.core.dj.DjSubtitleCueLoader.fetchCuesWithFallback(
+                captionUrl = controller.readDeckACaptionUrl(),
+                trackTitle = title,
+                trackDurationMs = durMs,
+            )
+            if (controller.currentTrackLyricsForVideoId == currentVideoId && cuesRes.cues.size >= 8) {
+                controller.currentTrackLastLyricMs = cuesRes.cues.last().startMs
             }
         }
     }
@@ -1357,22 +1406,60 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     val trackIsSpotify = currentVideoId in vm.spotifyVideoIds.value
                     val cfSec = controller.computeCrossfadeSeconds(trackIsSpotify, isManualSkip = false)
                     val remainingSec = dur - t
-                    val smartOutroReady = controller.djSmartSkipEnabled &&
-                        remainingSec in 0.4..(cfSec + 6.0) &&
-                        player.isCurrentTrackTrailingSilence()
+                    val sbOutroReady = controller.djSmartSkipEnabled &&
+                        com.watchparty.app.core.dj.SmartSkipResolver.shouldTriggerOutroNow(
+                            videoId = currentVideoId,
+                            posSec = t,
+                            durationSec = dur,
+                            cfSec = cfSec,
+                        )
+                    val lastLyricMs = if (controller.currentTrackLyricsForVideoId == currentVideoId) {
+                        controller.currentTrackLastLyricMs
+                    } else -1L
+                    val lyricTailReady = controller.djSmartSkipEnabled &&
+                        dur >= 90.0 &&
+                        lastLyricMs > 30_000L &&
+                        ((dur * 1000.0) - lastLyricMs) in 18_000.0..70_000.0 &&
+                        t >= ((lastLyricMs / 1000.0) + 6.0)
+                    val lowEnergyOutroReady = controller.djSmartSkipEnabled &&
+                        dur >= 60.0 &&
+                        remainingSec in 0.4..(cfSec + 32.0) &&
+                        player.isCurrentTrackTrailingLowEnergy()
                     val triggerReady = cfSec >= 1.0 && (
-                        remainingSec in 0.4..(cfSec + 0.35) || smartOutroReady
+                        remainingSec in 0.4..(cfSec + 0.35) ||
+                            sbOutroReady ||
+                            lyricTailReady ||
+                            lowEnergyOutroReady
                         )
                     if (triggerReady) {
                         controller.crossfadeTriggeredForVideoId = currentVideoId
-                        val next = vm.playNextFromQueue()
+                        val nextPeekId = vm.videoQueue.value.firstOrNull()
+                        val nextIntroSec = if (controller.djSmartSkipEnabled) {
+                            com.watchparty.app.core.dj.SmartSkipResolver.safeIntroSkipSec(nextPeekId, 0.0)
+                        } else 0.0
+                        val next = vm.playNextFromQueue(startPosSec = nextIntroSec)
                         if (next != null) {
                             controller.showReplay = false
-                            controller.startLocalPlayback(next, crossfadeSec = cfSec)
-                            vm.addVideoSystemMessage(
-                                next,
-                                "Mixing (${DjMixStyle.shortLabel(controller.djMixStyle)})",
+                            controller.startLocalPlayback(
+                                videoId = next,
+                                crossfadeSec = cfSec,
+                                startPosSec = nextIntroSec,
                             )
+                            val mixNote = when {
+                                sbOutroReady && nextIntroSec >= 3.0 ->
+                                    "Seamless mix (skipped ${remainingSec.toInt()}s outro + ${nextIntroSec.toInt()}s intro)"
+                                sbOutroReady ->
+                                    "Seamless mix (skipped ${remainingSec.toInt()}s non-music outro)"
+                                lyricTailReady ->
+                                    "Seamless mix (blended past ${remainingSec.toInt()}s outro tail)"
+                                lowEnergyOutroReady ->
+                                    "Seamless mix (blended fade-out tail)"
+                                nextIntroSec >= 3.0 ->
+                                    "Seamless mix (skipped ${nextIntroSec.toInt()}s intro)"
+                                else ->
+                                    "Mixing (${DjMixStyle.shortLabel(controller.djMixStyle)})"
+                            }
+                            vm.addVideoSystemMessage(next, mixNote)
                             return@readState
                         }
                     }

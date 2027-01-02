@@ -125,8 +125,8 @@ android {
         applicationId = "com.watchparty.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 161
-        versionName = "1.1.45"
+        versionCode = 162
+        versionName = "1.1.46"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -142,7 +142,7 @@ android {
         resValue("string", "wp_update_base_url", "")
         resValue("string", "wp_default_apk_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
         resValue("string", "wp_default_download_page_url", "https://github.com/mrfaridop/watch-party/releases/latest/download/WatchParty.apk")
-        resValue("string", "wp_release_notes", "Watch Party v1.1.45 (Build 161): Adds My YouTube Playlist Auto-DJ and Vibe Matcher inside the Queue sheet and Pro DJ Deck Console, ranking up to 50 playlist tracks by artist overlap, mood clusters (Party, Hip-Hop, Lo-Fi, Romantic, Sad, Sufi/Devotional, Retro), regional cues (Punjabi, Haryanvi, Desi, Bollywood), and live BPM proximity, with Smart-Sort Queue and one-tap #1 load onto Deck B.")
+        resValue("string", "wp_release_notes", "Watch Party v1.1.46 (Build 162): Adds 3-layer zero-key Smart Intro/Outro Auto-Skip and Seamless Mixing via SponsorBlock music_offtopic segments, synced lyrics tail detection, and upgraded acoustic fade/silence detection, with longer automatic crossfades (4.5-8s) and synced Deck B intro skip on both phones.")
     }
 
     val unifiedKeystoreB64 = (

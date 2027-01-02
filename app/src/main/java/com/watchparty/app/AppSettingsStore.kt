@@ -99,20 +99,20 @@ object CrossfadeMode {
         }
         AUTOMATIC -> {
             if (trackDurationSec <= 0.0) {
-                if (isSpotifyTrack) 5.0 else 4.0
+                if (isSpotifyTrack) 6.5 else 5.5
             } else if (trackDurationSec < 35.0 || trackDurationSec > 720.0) {
                 0.0
             } else if (isSpotifyTrack) {
                 when {
-                    trackDurationSec >= 210.0 -> 6.0
-                    trackDurationSec >= 140.0 -> 5.0
-                    else -> 4.0
+                    trackDurationSec >= 210.0 -> 8.0
+                    trackDurationSec >= 140.0 -> 7.0
+                    else -> 5.5
                 }
             } else {
                 when {
-                    trackDurationSec >= 200.0 -> 5.0
-                    trackDurationSec >= 120.0 -> 4.0
-                    else -> 3.0
+                    trackDurationSec >= 200.0 -> 7.5
+                    trackDurationSec >= 120.0 -> 6.0
+                    else -> 4.5
                 }
             }
         }

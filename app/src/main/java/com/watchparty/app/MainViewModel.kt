@@ -2654,7 +2654,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendLoadWithQueue(videoId, updatedQueue, startPosSec = startPosSec)
     }
 
-    fun playNextFromQueue(): String? {
+    fun playNextFromQueue(startPosSec: Double = 0.0): String? {
         val current = _videoQueue.value
         if (current.isEmpty()) return null
         val cur = _currentVideoId.value
@@ -2668,7 +2668,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val remaining = current.drop(idx + 1)
         _videoQueue.value = remaining
         switchCurrentVideo(next)
-        client?.sendNextWithQueue(next, remaining)
+        client?.sendNextWithQueue(next, remaining, startPosSec = startPosSec)
         return next
     }
 

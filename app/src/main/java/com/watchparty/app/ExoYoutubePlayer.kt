@@ -894,7 +894,18 @@ class ExoYoutubePlayer(context: Context) {
     }
 
     fun isCurrentTrackTrailingSilence(): Boolean =
-        djSmartSkipEnabled && (mainDjProcessor?.trailingSilence == true)
+        djSmartSkipEnabled && (mainDjProcessor?.trailingSilence == true || mainDjProcessor?.trailingLowEnergy == true)
+
+    fun isCurrentTrackTrailingLowEnergy(): Boolean =
+        djSmartSkipEnabled && (mainDjProcessor?.trailingSilence == true || mainDjProcessor?.trailingLowEnergy == true)
+
+    private fun resolveSmartIntroCueMs(videoId: String?, dj: DjAudioProcessor?): Long {
+        if (!djSmartSkipEnabled) return 0L
+        val sbMs = (com.watchparty.app.core.dj.SmartSkipResolver.safeIntroSkipSec(videoId, 0.0) * 1000.0).toLong()
+        if (sbMs in 1_000L..90_000L) return sbMs
+        val pcmMs = dj?.detectedIntroCueMs ?: 0L
+        return if (pcmMs in 800L..28_000L) pcmMs else 0L
+    }
 
     private fun computeBeatmatchMultiplier(outBpm: Float, inBpm: Float): Float {
         if (!djBeatmatchEnabled || outBpm < 60f || inBpm < 60f) return 1.0f
@@ -1681,9 +1692,7 @@ class ExoYoutubePlayer(context: Context) {
     fun restartManualDeckB() {
         val bExo = standbyPlayer ?: return
         try {
-            val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
-                standbyDjProcessor!!.detectedIntroCueMs
-            } else 0L
+            val cueMs = resolveSmartIntroCueMs(standbyVideoId, standbyDjProcessor)
             bExo.seekTo(cueMs)
         } catch (_: Throwable) {}
     }
@@ -1732,9 +1741,7 @@ class ExoYoutubePlayer(context: Context) {
             }
             syncManualDeckBTempo(bExo)
             try {
-                val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
-                    standbyDjProcessor!!.detectedIntroCueMs
-                } else 0L
+                val cueMs = resolveSmartIntroCueMs(standbyVideoId, standbyDjProcessor)
                 if (cueMs > 0L && bExo.currentPosition < 200L) bExo.seekTo(cueMs)
                 bExo.playWhenReady = true
             } catch (_: Throwable) {}
@@ -1880,9 +1887,7 @@ class ExoYoutubePlayer(context: Context) {
         if (bReady && bExo != null && !manualDeckBPlaying) {
             syncManualDeckBTempo(bExo)
             try {
-                val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
-                    standbyDjProcessor!!.detectedIntroCueMs
-                } else 0L
+                val cueMs = resolveSmartIntroCueMs(standbyVideoId, standbyDjProcessor)
                 if (cueMs > 0L && bExo.currentPosition < 200L) bExo.seekTo(cueMs)
                 bExo.playWhenReady = true
                 manualDeckBPlaying = true
@@ -2467,7 +2472,7 @@ class ExoYoutubePlayer(context: Context) {
         if (videoId == currentVideoId && (mediaReady || resolving)) return
         val currentExo = player
         val canOverlap = crossfadeSec >= 0.8 &&
-            startAtMs <= 28_000L &&
+            startAtMs <= 90_000L &&
             currentExo != null &&
             mediaReady &&
             currentExo.playWhenReady &&
@@ -2659,9 +2664,7 @@ class ExoYoutubePlayer(context: Context) {
                 } else if (manualMixActive && manualMixPos > 0.01f && !manualDeckBPlaying) {
                     syncManualDeckBTempo(sExo)
                     try {
-                        val cueMs = if (djSmartSkipEnabled && (standbyDjProcessor?.detectedIntroCueMs ?: 0L) in 800L..12_000L) {
-                            standbyDjProcessor!!.detectedIntroCueMs
-                        } else 0L
+                        val cueMs = resolveSmartIntroCueMs(standbyVideoId, standbyDjProcessor)
                         if (cueMs > 0L && sExo.currentPosition < 200L) sExo.seekTo(cueMs)
                         sExo.playWhenReady = true
                         manualDeckBPlaying = true
@@ -2764,6 +2767,12 @@ class ExoYoutubePlayer(context: Context) {
         val gen = ++standbyGen
         standbyJob = scope.launch(Dispatchers.IO) {
             try {
+                // Prefetch SponsorBlock music_offtopic segments in parallel so Deck B intro skip is ready before mixing
+                if (djSmartSkipEnabled && !isDrive) {
+                    launch {
+                        com.watchparty.app.core.dj.SmartSkipResolver.prefetch(nonNullId)
+                    }
+                }
                 AppSettingsStore.awaitLoaded()
                 val prefH = AppSettingsStore.getPreferredQuality(appCtx)
                 val prefAudio = AppSettingsStore.getPreferredAudioQuality(appCtx, isSpotify = isSpotifyTrack)
@@ -3102,11 +3111,7 @@ class ExoYoutubePlayer(context: Context) {
         if (autoStartPlay) {
             if (!preservePosition) {
                 try {
-                    val cueMs = if (djSmartSkipEnabled && promoted.djProcessor.detectedIntroCueMs in 800L..12_000L) {
-                        promoted.djProcessor.detectedIntroCueMs
-                    } else {
-                        0L
-                    }
+                    val cueMs = resolveSmartIntroCueMs(promoted.videoId, promoted.djProcessor)
                     if (cueMs > 0L) {
                         sExo.seekTo(cueMs)
                     } else if (sExo.currentPosition > 500L) {

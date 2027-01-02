@@ -74,7 +74,7 @@ sealed interface PlayerCmd {
     data class Pause(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Seek(val t: Double, val ts: Long, val by: String) : PlayerCmd
     data class Previous(val videoId: String, val by: String) : PlayerCmd
-    data class Next(val videoId: String, val by: String) : PlayerCmd
+    data class Next(val videoId: String, val by: String, val t: Double = 0.0) : PlayerCmd
     data class Sync(
         val videoId: String,
         val t: Double,
@@ -684,7 +684,7 @@ class RoomClient(
                             "pause" -> PlayerCmd.Pause(pos, now, actionBy)
                             "seek" -> PlayerCmd.Seek(pos, now, actionBy)
                             "prev" -> if (videoId.isNotBlank()) PlayerCmd.Previous(videoId, actionBy) else null
-                            "next" -> if (videoId.isNotBlank()) PlayerCmd.Next(videoId, actionBy) else null
+                            "next" -> if (videoId.isNotBlank()) PlayerCmd.Next(videoId, actionBy, t = pos.coerceAtLeast(0.0)) else null
                             "sync" -> if (videoId.isNotBlank()) PlayerCmd.Sync(videoId, adjT, playing, now, actionBy) else null
                             else -> null
                         }
@@ -1147,8 +1147,14 @@ class RoomClient(
         updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "prev", queue = queue)
     }
 
-    fun sendNextWithQueue(videoId: String, queue: List<String>) {
-        updatePlayback(videoId = videoId, playing = true, position = 0.0, action = "next", queue = queue)
+    fun sendNextWithQueue(videoId: String, queue: List<String>, startPosSec: Double = 0.0) {
+        updatePlayback(
+            videoId = videoId,
+            playing = true,
+            position = startPosSec.coerceAtLeast(0.0),
+            action = "next",
+            queue = queue,
+        )
     }
 
     fun sendState(videoId: String, t: Double, playing: Boolean) {
@@ -1392,7 +1398,7 @@ class RoomClient(
                         "pause" -> PlayerCmd.Pause(packet.position, now, packet.by)
                         "seek" -> PlayerCmd.Seek(packet.position, now, packet.by)
                         "prev" -> if (packet.videoId.isNotBlank()) PlayerCmd.Previous(packet.videoId, packet.by) else null
-                        "next" -> if (packet.videoId.isNotBlank()) PlayerCmd.Next(packet.videoId, packet.by) else null
+                        "next" -> if (packet.videoId.isNotBlank()) PlayerCmd.Next(packet.videoId, packet.by, t = packet.position.coerceAtLeast(0.0)) else null
                         "sync" -> if (packet.videoId.isNotBlank()) PlayerCmd.Sync(packet.videoId, adjT, packet.playing, now, packet.by) else null
                         else -> null
                     }
