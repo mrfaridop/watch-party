@@ -43,6 +43,9 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.watchparty.app.core.dj.SmartMixHistory
+import com.watchparty.app.core.dj.SmartMixPlanner
+import com.watchparty.app.core.dj.SmartSkipResolver
 import com.watchparty.app.core.drive.GoogleDriveManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -273,6 +276,7 @@ class ExoYoutubePlayer(context: Context) {
     private var outgoingDjProcessor: DjAudioProcessor? = null
     private var mainPlayerListener: Player.Listener? = null
     private var mainDjProcessor: DjAudioProcessor? = null
+    private val mixHistory = SmartMixHistory()
     @Volatile private var crossfadeInGain = 1.0f
     @Volatile private var crossfadeOutGain = 0.0f
     @Volatile private var pendingCrossfadeSec = 0.0
@@ -348,7 +352,6 @@ class ExoYoutubePlayer(context: Context) {
         val audioCodec: String,
         val audioUrl: String?,
         val isSpotify: Boolean,
-        val isReady: Boolean,
     )
 
     private var standbyTrackSelector: DefaultTrackSelector? = null
@@ -899,6 +902,27 @@ class ExoYoutubePlayer(context: Context) {
     fun isCurrentTrackTrailingLowEnergy(): Boolean =
         djSmartSkipEnabled && (mainDjProcessor?.trailingSilence == true || mainDjProcessor?.trailingLowEnergy == true)
 
+    internal fun recordSmartMixLevel() {
+        val deck = player ?: return
+        val dsp = mainDjProcessor ?: return
+        if (deck.isPlaying && !deck.isCurrentMediaItemLive) {
+            mixHistory.record(currentVideoId, deck.duration, deck.currentPosition, dsp.liveRms)
+        }
+    }
+
+    internal fun queueStartMs(videoId: String, highlight: Boolean, skipVerifiedIntro: Boolean): Long {
+        if (!highlight && !(skipVerifiedIntro && djSmartSkipEnabled)) return 0L
+        val deck = standbyPlayer?.takeIf { standbyVideoId == videoId }
+        if (deck != null && !deck.currentTimeline.isEmpty &&
+            (deck.isCurrentMediaItemLive || !deck.isCurrentMediaItemSeekable)
+        ) return 0L
+        val next = mixHistory.track(videoId, deck?.duration ?: 0L)
+        val introMs = if (djSmartSkipEnabled && (highlight || skipVerifiedIntro)) {
+            (SmartSkipResolver.safeIntroSkipSec(videoId, next.durationMs / 1000.0) * 1000).toLong()
+        } else 0L
+        return SmartMixPlanner.cueMs(next, highlight, introMs)
+    }
+
     private fun resolveSmartIntroCueMs(videoId: String?, dj: DjAudioProcessor?): Long {
         if (!djSmartSkipEnabled) return 0L
         val sbMs = (com.watchparty.app.core.dj.SmartSkipResolver.safeIntroSkipSec(videoId, 0.0) * 1000.0).toLong()
@@ -1171,7 +1195,9 @@ class ExoYoutubePlayer(context: Context) {
                             val dur = try { exo.duration } catch (_: Throwable) { C.TIME_UNSET }
                             val safeMs = if (dur > 1_000L) targetMs.coerceAtMost(dur - 500L) else targetMs
                             try {
-                                exo.seekTo(safeMs.coerceAtLeast(0L))
+                                if (kotlin.math.abs(exo.currentPosition - safeMs) > 5L) {
+                                    exo.seekTo(safeMs.coerceAtLeast(0L))
+                                }
                             } catch (_: Throwable) {
                             }
                         }
@@ -2571,7 +2597,7 @@ class ExoYoutubePlayer(context: Context) {
             }
             applyPromotedDeckAsMain(promoted, autoStartPlay = true, preservePosition = startAtMs > 0L)
             setCrossfadeActive(true)
-            val alreadyReady = promoted.isReady || newExo.playbackState == Player.STATE_READY
+            val alreadyReady = newExo.playbackState == Player.STATE_READY
             if (alreadyReady) {
                 // Zero-delay crossfade! Standby deck is already pre-buffered up to ~45s.
                 pendingCrossfadeSec = 0.0
@@ -3018,7 +3044,6 @@ class ExoYoutubePlayer(context: Context) {
             audioCodec = standbyAudioCodec,
             audioUrl = standbyAudioUrl,
             isSpotify = standbyIsSpotify,
-            isReady = standbyReady || sExo.playbackState == Player.STATE_READY,
         )
         // Clear standby references without stopping/releasing sExo!
         standbyGen++
@@ -3095,8 +3120,7 @@ class ExoYoutubePlayer(context: Context) {
         retrySeekMs = 0L
         failedSources.clear()
         microSyncMultiplier = 1.0f
-        val readyNow = promoted.isReady || sExo.playbackState == Player.STATE_READY
-        mediaReady = readyNow
+        mediaReady = sExo.playbackState == Player.STATE_READY
 
         releaseLoudnessEnhancer()
         trackSelector = promoted.trackSelector
@@ -3787,14 +3811,14 @@ class ExoYoutubePlayer(context: Context) {
 
     private fun isReadyForControl(): Boolean = mediaReady && pendingTarget == currentVideoId
 
-    fun play(t: Double) {
+    fun play(t: Double, advanceWhileLoading: Boolean = true) {
         val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
         if (!isReadyForControl()) {
             pendingPlayState = true
             pendingSeekMs = tMs
             // Only compensate resolve elapsed time for mid-song resumes/joins;
             // fresh 0:00 loads start cleanly from 0:00 instead of skipping the intro or desyncing peers.
-            pendingSeekAnchorMs = if (tMs >= 1_500L) android.os.SystemClock.elapsedRealtime() else 0L
+            pendingSeekAnchorMs = if (advanceWhileLoading && tMs >= 1_500L) android.os.SystemClock.elapsedRealtime() else 0L
             return
         }
         val p = player ?: return

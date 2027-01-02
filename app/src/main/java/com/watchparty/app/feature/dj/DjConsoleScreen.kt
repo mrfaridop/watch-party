@@ -433,6 +433,13 @@ fun DjConsoleOverlay(
                                 }
                             }
                         }
+                        CompactConsolePill(
+                            label = if (controller.highlightMixEnabled) "HIGHLIGHT MIX ON" else "HIGHLIGHT MIX OFF",
+                            tint = DeckAColor,
+                            filled = controller.highlightMixEnabled,
+                        ) {
+                            controller.highlightMixEnabled = !controller.highlightMixEnabled
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,

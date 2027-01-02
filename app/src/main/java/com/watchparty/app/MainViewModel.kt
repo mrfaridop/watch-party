@@ -14,6 +14,7 @@ import com.watchparty.app.core.db.CallLogRecord
 import com.watchparty.app.core.db.RoomMetaRecord
 import com.watchparty.app.core.db.StarredMessageRecord
 import com.watchparty.app.core.db.WatchPartyDb
+import com.watchparty.app.core.dj.QueueAdvance
 import com.watchparty.app.core.drive.DriveFileItem
 import com.watchparty.app.core.drive.DriveFilter
 import com.watchparty.app.core.drive.DriveUiState
@@ -2654,21 +2655,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         client?.sendLoadWithQueue(videoId, updatedQueue, startPosSec = startPosSec)
     }
 
-    fun playNextFromQueue(startPosSec: Double = 0.0): String? {
-        val current = _videoQueue.value
-        if (current.isEmpty()) return null
-        val cur = _currentVideoId.value
-        val idx = current.indexOfFirst { it != cur }
-        if (idx < 0) {
+    internal fun playNextFromQueue(startMsFor: (String) -> Long): QueueAdvance? {
+        val queue = _videoQueue.value
+        if (queue.isEmpty()) return null
+        val next = QueueAdvance.select(queue, _currentVideoId.value, startMsFor)
+        if (next == null) {
             _videoQueue.value = emptyList()
             client?.sendQueue(emptyList())
             return null
         }
-        val next = current[idx]
-        val remaining = current.drop(idx + 1)
-        _videoQueue.value = remaining
-        switchCurrentVideo(next)
-        client?.sendNextWithQueue(next, remaining, startPosSec = startPosSec)
+        _videoQueue.value = next.remaining
+        switchCurrentVideo(next.videoId)
+        client?.sendNextWithQueue(next.videoId, next.remaining, startPosSec = next.startSeconds)
         return next
     }
 

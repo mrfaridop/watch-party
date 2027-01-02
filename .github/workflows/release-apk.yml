@@ -88,6 +88,10 @@ jobs:
           fi
           echo "Using unified Watch Party keystore (alias: androiddebugkey, SHA-1: 46:27:C7:BD:FC:35:BC:1C:93:14:99:66:A3:16:B0:F3:FC:36:0D:4A)."
 
+      - name: Test Smart Mix queue playback
+        if: github.ref == 'refs/heads/experiment/smart-mix'
+        run: bash gradlew :app:testReleaseUnitTest --tests com.watchparty.app.core.dj.SmartMixQueueTest
+
       - name: Build release APK
         run: |
           chmod +x gradlew

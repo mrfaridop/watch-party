@@ -1,0 +1,91 @@
+package com.watchparty.app.core.dj
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class SmartMixQueueTest {
+    @Test fun fullSongStartsAtZeroAndAnExplicitIntroIsPreserved() {
+        val song = SmartMixPlanner.Track(durationMs = 240_000L)
+        assertEquals(0L, SmartMixPlanner.cueMs(song, highlight = false))
+        assertEquals(7_250L, SmartMixPlanner.cueMs(song, highlight = false, introMs = 7_250L))
+    }
+
+    @Test fun firstListenUsesTheDurationOfTheIncomingTrack() {
+        val history = SmartMixHistory()
+        history.record("playing", 360_000L, 40_000L, 0.8f)
+        val next = history.track("incoming", standbyDurationMs = 240_000L)
+        assertEquals(60_000L, SmartMixPlanner.cueMs(next, highlight = true))
+        assertEquals(0L, SmartMixPlanner.cueMs(history.track("other", 0L), highlight = true))
+    }
+
+    @Test fun shortUnknownAndLongFormTracksDoNotGetArbitrarySeeks() {
+        for (duration in listOf(-1L, 0L, 30_000L, 90_000L, 721_000L)) {
+            assertEquals(0L, SmartMixPlanner.cueMs(SmartMixPlanner.Track(duration), true))
+        }
+        assertEquals(10_000L, SmartMixPlanner.cueMs(SmartMixPlanner.Track(100_000L), true))
+        assertEquals(90_000L, SmartMixPlanner.cueMs(SmartMixPlanner.Track(480_000L), true))
+        assertEquals(0L, SmartMixPlanner.cueMs(SmartMixPlanner.Track(10_000L), true, introMs = 15_000L))
+    }
+
+    @Test fun replayUsesStrongestTwelveSecondsMeasuredForThatTrack() {
+        val history = SmartMixHistory()
+        for (second in 0..85) {
+            val level = if (second in 34..45) 0.9f else 0.1f
+            history.record("a", 240_000L, second * 1000L, level)
+            history.record("b", 240_000L, second * 1000L, 0.3f)
+        }
+        assertEquals(34_000L, SmartMixPlanner.cueMs(history.track("a", 0L), true))
+        assertEquals(60_000L, SmartMixPlanner.cueMs(history.track("b", 0L), true))
+        // New media with the same identifier and a changed duration cannot inherit an old cue.
+        assertEquals(50_000L, SmartMixPlanner.cueMs(history.track("a", 200_000L), true))
+    }
+
+    @Test fun seeksAndPartialWindowsDoNotManufactureAHighlight() {
+        val history = SmartMixHistory()
+        for (second in 5..15) history.record("a", 240_000L, second * 1000L, 0.9f)
+        for (second in 75..80) history.record("a", 240_000L, second * 1000L, 0.9f)
+        assertEquals(60_000L, SmartMixPlanner.cueMs(history.track("a", 0L), true))
+    }
+
+    @Test fun verifiedIntroIsALowerBoundAndBeatCandidatesUseMeasuredFrames() {
+        val energy = List(75) { if (it in 30..41) 0.9 else 0.1 }
+        val track = SmartMixPlanner.Track(240_000L, 120.0, listOf(0L, 12_000L, 30_250L, 180_000L), energy)
+        val plan = SmartMixPlanner.plan(track, track, highlight = true)
+        assertEquals(30_250L, plan.cueMs)
+        assertEquals(true, plan.beatAligned)
+        assertEquals(65_000L, SmartMixPlanner.cueMs(track, highlight = true, introMs = 65_000L))
+    }
+
+    @Test fun queueCuesTheSelectedItemOnceEvenWithDuplicatesOrEmptyEntries() {
+        val calls = mutableListOf<String>()
+        val next = QueueAdvance.select(listOf("a", "", "a", "b", "c"), "a") { id ->
+            calls += id
+            30_250L
+        }!!
+        assertEquals(listOf("b"), calls)
+        assertEquals("b", next.videoId)
+        assertEquals(listOf("c"), next.remaining)
+        assertEquals(30.25, next.startSeconds, 0.0)
+        assertNull(QueueAdvance.select(listOf("a", "a"), "a") { error("No next item") })
+        assertNull(QueueAdvance.select(emptyList(), "a") { error("Queue empty") })
+    }
+
+    @Test fun fifteenSongQueueCarriesOneStartPositionPerTransition() {
+        val ids = (1..15).map { "track-$it" }
+        val durations = ids.mapIndexed { i, id -> id to (180_000L + i * 4000) }.toMap()
+        var queue = ids
+        var current = ids.first()
+        val played = mutableListOf(current)
+        while (queue.isNotEmpty()) {
+            val next = QueueAdvance.select(queue, current) { id ->
+                SmartMixPlanner.cueMs(SmartMixPlanner.Track(durations.getValue(id)), true)
+            }!!
+            assertEquals(durations.getValue(next.videoId) / 4, (next.startSeconds * 1000).toLong())
+            played += next.videoId
+            current = next.videoId
+            queue = next.remaining
+        }
+        assertEquals(ids, played)
+    }
+}

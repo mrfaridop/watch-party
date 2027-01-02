@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.watchparty.app.core.dj.QueueAdvance
 import com.watchparty.app.core.voice.AgoraDataPacket
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -111,6 +112,7 @@ class RoomPlaybackController(
     var djBrakeEnabled by mutableStateOf(AppSettingsStore.getDjBrakeEnabled(appContext))
     var volumeNormalizationEnabled by mutableStateOf(AppSettingsStore.getVolumeNormalizationEnabled(appContext))
     var crossfadeActive by mutableStateOf(false)
+    var highlightMixEnabled by mutableStateOf(false)
     var manualMixActive by mutableStateOf(false)
     var manualDeckBReady by mutableStateOf(false)
     var manualDeckBPlaying by mutableStateOf(false)
@@ -494,7 +496,7 @@ class RoomPlaybackController(
         loadAt = nowMs()
     }
 
-    fun doPlay(t: Double) {
+    fun doPlay(t: Double, advanceWhileLoading: Boolean = true) {
         suppressUntil = nowMs() + 1500
         pendingSince = nowMs()
         intendedPlaying = true
@@ -506,7 +508,7 @@ class RoomPlaybackController(
         refT = t
         refAt = nowMs()
         refPlaying = true
-        player.play(t)
+        player.play(t, advanceWhileLoading)
     }
 
     fun doPause(t: Double) {
@@ -545,6 +547,14 @@ class RoomPlaybackController(
         player.pauseAtEnd()
     }
 
+    internal fun advanceQueue(crossfadeSec: Double, skipVerifiedIntro: Boolean = false): QueueAdvance? {
+        val next = vm.playNextFromQueue { id ->
+            player.queueStartMs(id, highlightMixEnabled, skipVerifiedIntro)
+        } ?: return null
+        startLocalPlayback(next.videoId, crossfadeSec, next.startSeconds)
+        return next
+    }
+
     fun startLocalPlayback(videoId: String, crossfadeSec: Double? = null, startPosSec: Double = 0.0) {
         val safeStart = startPosSec.coerceAtLeast(0.0)
         val startAtMs = (safeStart * 1000.0).toLong().coerceAtLeast(0L)
@@ -573,7 +583,7 @@ class RoomPlaybackController(
         } else {
             player.load(videoId)
         }
-        doPlay(safeStart)
+        doPlay(safeStart, advanceWhileLoading = false)
     }
 
     fun skipBy(delta: Double) {
@@ -691,11 +701,7 @@ class RoomPlaybackController(
         val wasPlaying = !paused && loadedVideoId.isNotBlank()
         val isSpotify = loadedVideoId in vm.spotifyVideoIds.value
         val cfSec = if (wasPlaying) computeCrossfadeSeconds(isSpotify, isManualSkip = true) else 0.0
-        val next = vm.playNextFromQueue()
-        if (next != null) {
-            startLocalPlayback(next, crossfadeSec = cfSec)
-            vm.addVideoSystemMessage(next, "Next")
-        }
+        advanceQueue(cfSec)?.let { vm.addVideoSystemMessage(it.videoId, "Next") }
     }
 
     fun handleSelectQuality(height: Int) {
@@ -914,11 +920,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     controller.leaderId == vm.clientId ||
                     !friendOnline
                 if (isLeaderOrSolo) {
-                    val next = vm.playNextFromQueue()
+                    val next = controller.advanceQueue(crossfadeSec = 0.0)
                     if (next != null) {
-                        controller.showReplay = false
-                        controller.startLocalPlayback(next, crossfadeSec = 0.0)
-                        vm.addVideoSystemMessage(next, "Next from queue")
+                        vm.addVideoSystemMessage(next.videoId, "Next from queue")
                     } else {
                         controller.markVideoEnded()
                     }
@@ -1281,11 +1285,9 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                 controller.leaderId = vm.clientId
                 if (controller.endedAtEndWaitingLeader) {
                     controller.endedAtEndWaitingLeader = false
-                    val next = vm.playNextFromQueue()
+                    val next = controller.advanceQueue(crossfadeSec = 0.0)
                     if (next != null) {
-                        controller.showReplay = false
-                        controller.startLocalPlayback(next, crossfadeSec = 0.0)
-                        vm.addVideoSystemMessage(next, "Next from queue")
+                        vm.addVideoSystemMessage(next.videoId, "Next from queue")
                     } else {
                         controller.markVideoEnded()
                     }
@@ -1323,6 +1325,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                     }
                     t
                 }
+                if (controller.highlightMixEnabled && !p && !isBuf) player.recordSmartMixLevel()
                 controller.progress.position = effectiveT
                 if (d.isFinite() && d > 0.0) controller.progress.duration = d
                 controller.progress.bufferedPosition = buf
@@ -1433,19 +1436,12 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                         )
                     if (triggerReady) {
                         controller.crossfadeTriggeredForVideoId = currentVideoId
-                        val nextPeekId = vm.videoQueue.value.firstOrNull()
-                        val nextIntroSec = if (controller.djSmartSkipEnabled) {
-                            com.watchparty.app.core.dj.SmartSkipResolver.safeIntroSkipSec(nextPeekId, 0.0)
-                        } else 0.0
-                        val next = vm.playNextFromQueue(startPosSec = nextIntroSec)
+                        val next = controller.advanceQueue(cfSec, skipVerifiedIntro = true)
                         if (next != null) {
-                            controller.showReplay = false
-                            controller.startLocalPlayback(
-                                videoId = next,
-                                crossfadeSec = cfSec,
-                                startPosSec = nextIntroSec,
-                            )
+                            val nextIntroSec = next.startSeconds
                             val mixNote = when {
+                                controller.highlightMixEnabled && next.startMs > 0L ->
+                                    "Highlight mix (started at ${next.startMs / 1000}s)"
                                 sbOutroReady && nextIntroSec >= 3.0 ->
                                     "Seamless mix (skipped ${remainingSec.toInt()}s outro + ${nextIntroSec.toInt()}s intro)"
                                 sbOutroReady ->
@@ -1459,7 +1455,7 @@ fun RoomSyncEffects(controller: RoomPlaybackController) {
                                 else ->
                                     "Mixing (${DjMixStyle.shortLabel(controller.djMixStyle)})"
                             }
-                            vm.addVideoSystemMessage(next, mixNote)
+                            vm.addVideoSystemMessage(next.videoId, mixNote)
                             return@readState
                         }
                     }
