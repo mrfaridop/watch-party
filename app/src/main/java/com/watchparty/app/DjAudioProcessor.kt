@@ -145,7 +145,12 @@ class DjAudioProcessor : BaseAudioProcessor() {
         reverbMix = 0f
     }
 
+    /** Estimated beat phase relative to the start of the analyzed PCM segment. */
+    @Volatile var estimatedBeatPhaseMs: Long = -1L
+        private set
+
     fun resetAnalysis() {
+        estimatedBeatPhaseMs = -1L
         detectedIntroCueMs = 0L
         estimatedBpm = 0f
         trailingSilence = false
@@ -660,12 +665,26 @@ class DjAudioProcessor : BaseAudioProcessor() {
                 val bpm = estimateBpmFromEnvelope(energyBins, energyBinCount, hopMs.toFloat())
                 if (bpm in 70f..175f) {
                     estimatedBpm = bpm
+                    estimatedBeatPhaseMs = estimateBeatPhase(energyBins, energyBinCount, bpm, hopMs.toDouble())
                 }
                 if (energyBinCount >= maxBpmBins || bpm > 0f) {
                     bpmComputed = true
                 }
             }
         }
+    }
+
+    private fun estimateBeatPhase(env: FloatArray, count: Int, bpm: Float, hop: Double): Long {
+        val period = 60000.0 / bpm
+        val bins = 32
+        val scores = DoubleArray(bins)
+        for (i in 1 until count) {
+            val onset = max(0f, env[i] - env[i - 1]).toDouble()
+            val phase = ((i * hop) % period / period * bins).toInt().coerceIn(0, bins - 1)
+            scores[phase] += onset
+        }
+        val best = scores.indices.maxByOrNull { scores[it] } ?: return -1L
+        return if (scores[best] > 0.0) (best * period / bins).toLong() else -1L
     }
 
     private fun estimateBpmFromEnvelope(env: FloatArray, count: Int, hopDurationMs: Float): Float {
